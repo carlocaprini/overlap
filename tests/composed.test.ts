@@ -1,0 +1,198 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { fixture } from "./support";
+import { Connections } from "../src/runtime/connections";
+import { Ledger } from "../src/runtime/bookings";
+import { random } from "../src/runtime/security";
+const ok = () => {};
+test("selected Google and Apple sources protect display and commit; historical destinations remain authoritative", async (t) => {
+  const { db, id, input } = fixture();
+  db.run("DELETE FROM connections");
+  const env = {
+    PUBLIC_ORIGIN: "https://example.invalid",
+    CAPABILITY_KEY: random(),
+    CREDENTIAL_KEY: random(),
+  };
+  const service = new Connections(db, env),
+    google = ["original", "new", "shared"].map((id) => ({
+      id,
+      label: id,
+      owner: id !== "shared",
+    }));
+  const sources = ["selected", "idle"].map((id) => ({
+    id: "https://caldav.icloud.com/" + id + "/",
+    label: id,
+    owner: false,
+  }));
+  await service.connect(
+    "google",
+    "account",
+    { write: true, access: "synthetic", expires: Date.now() + 3600000 },
+    google,
+    0,
+    ok,
+  );
+  await service.connect(
+    "icloud",
+    "sample@example.invalid",
+    { password: "synthetic" },
+    sources,
+    0,
+    ok,
+  );
+  const local = (provider: string, label: string) =>
+    service
+      .list()
+      .find((row) => row.provider === provider)!
+      .sources.find((s) => s.label === label)!.id;
+  const { file, revision } = db.config();
+  file.host.calendars = {
+    destination: local("google", "original"),
+    google: [local("google", "shared")],
+    icloud: [local("icloud", "selected")],
+  };
+  db.save(file, revision, "owner", "select");
+  const ledger = new Ledger(
+    db,
+    env.CAPABILITY_KEY,
+    env.PUBLIC_ORIGIN,
+    (d) => service.provider(d),
+    async () => {},
+  );
+  const m = input(),
+    start = m.start!,
+    stamp = (n: number) =>
+      new Date(n)
+        .toISOString()
+        .replaceAll("-", "")
+        .replaceAll(":", "")
+        .replace(".000", "");
+  let appleMode = "free",
+    googlePartial = false,
+    event: Record<string, unknown> | null = null;
+  const writes: string[] = [];
+  t.mock.method(globalThis, "fetch", async (raw: string, init: RequestInit) => {
+    const u = new URL(raw);
+    if (u.hostname === "caldav.icloud.com") {
+      assert.equal(u.pathname, "/selected/");
+      assert.equal(init.method, "REPORT");
+      if (appleMode === "failure") return new Response(null, { status: 503 });
+      const data = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "BEGIN:VEVENT",
+        "UID:synthetic",
+        "DTSTART:" + stamp(start),
+        "DTEND:" + stamp(start + 30 * 60000),
+        "END:VEVENT",
+        "END:VCALENDAR",
+      ].join("\r\n");
+      const item =
+        appleMode === "busy"
+          ? "<d:response><d:href>/selected/item</d:href><d:propstat><d:prop><c:calendar-data>" +
+            data +
+            "</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+          : "";
+      return new Response(
+        '<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">' +
+          item +
+          "</d:multistatus>",
+        { status: 207 },
+      );
+    }
+    assert.equal(u.hostname, "www.googleapis.com");
+    if (u.pathname.endsWith("/freeBusy")) {
+      const body = JSON.parse(String(init.body));
+      assert.deepEqual(body.items.map((v: { id: string }) => v.id).sort(), [
+        "original",
+        "shared",
+      ]);
+      return Response.json({
+        ...body,
+        calendars: {
+          original: { busy: [] },
+          shared: googlePartial ? { errors: [{}] } : { busy: [] },
+        },
+      });
+    }
+    assert.ok(u.pathname.includes("/calendars/original/events"));
+    if (init.method === "POST") {
+      event = {
+        ...JSON.parse(String(init.body)),
+        etag: "v1",
+        status: "confirmed",
+      };
+      writes.push("insert");
+    }
+    if (init.method === "DELETE") {
+      event = { id: event!.id, status: "cancelled", etag: "v2" };
+      writes.push("delete");
+      return new Response(null, { status: 204 });
+    }
+    return Response.json(event);
+  });
+  const range: [number, number] = [start, start + 1];
+  assert.deepEqual((await ledger.available(id, range)).slots, [start]);
+  appleMode = "busy";
+  assert.equal(
+    (await ledger.submit(m, "guest", "status", ok)).error,
+    "slot_changed",
+  );
+  ledger.cache.clear();
+  assert.deepEqual((await ledger.available(id, range)).slots, []);
+  appleMode = "failure";
+  ledger.cache.clear();
+  await assert.rejects(ledger.available(id, range));
+  const status = (p: string, label: string) =>
+    service
+      .list()
+      .find((c) => c.provider === p)!
+      .sources.find((c) => c.label === label)!.health;
+  assert.equal(status("icloud", "selected"), "unavailable");
+  assert.equal(status("icloud", "idle"), "unknown");
+  assert.equal(
+    (
+      await ledger.submit(
+        { ...m, request: crypto.randomUUID() },
+        "guest",
+        "status",
+        ok,
+      )
+    ).error,
+    "booking_unavailable",
+  );
+  googlePartial = true;
+  await assert.rejects(ledger.available(id, range));
+  assert.equal(status("google", "shared"), "unavailable");
+  assert.equal(status("google", "original"), "verified");
+  appleMode = "free";
+  googlePartial = false;
+  const created = await ledger.submit(
+    { ...m, request: crypto.randomUUID() },
+    "guest",
+    "status",
+    ok,
+  );
+  assert.equal(created.phase, "done");
+  const b = ledger.booking(created.id)!;
+  const next = db.config();
+  next.file.host.calendars.destination = local("google", "new");
+  db.save(next.file, next.revision, "owner", "switch");
+  appleMode = "failure";
+  const cancel = await ledger.submit(
+    {
+      kind: "cancel",
+      request: crypto.randomUUID(),
+      link: id,
+      revision: db.config().revision,
+      booking: b.id,
+      version: b.version,
+      confirmed: true,
+    },
+    "owner",
+    "",
+    ok,
+  );
+  assert.equal(cancel.phase, "done");
+  assert.deepEqual(writes, ["insert", "delete"]);
+});

@@ -740,3 +740,32 @@ fieldset {
     padding-block: 0.8rem;
   }
 }
+
+.preview-viewport {
+  container-type: inline-size;
+}
+@media (max-width: 600px) {
+  .guest-shell .invite-panel {
+    padding: 1rem;
+  }
+  .invite-panel > img {
+    width: 2rem;
+    height: 2rem;
+  }
+  .invite-panel h1 {
+    font-size: clamp(1.6rem, 6vw, 2.1rem);
+    margin: 0.4rem 0;
+  }
+  .invite-panel p,
+  .invite-panel dl {
+    margin: 0.35rem 0;
+  }
+  .invite-panel dl {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem 1rem;
+  }
+  .guest-work h2 {
+    margin: 0.35rem 0 0.65rem;
+  }
+}

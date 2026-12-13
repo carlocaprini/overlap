@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { defaultLink } from "../../src/domain/config";
-const origin = "http://127.0.0.1:8791";
+
 test("localized public demo works without API traffic and supports reduced motion", async ({
   page,
 }) => {
@@ -42,7 +42,9 @@ test("localized public demo works without API traffic and supports reduced motio
 test("owner setup, crawler previews, real Worker booking, MCP scope, move and cancel", async ({
   page,
   browser,
+  baseURL,
 }) => {
+  const origin = baseURL!;
   await page.goto("/admin");
   await page
     .getByLabel("Owner password")
@@ -81,6 +83,7 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   file.host.schedule.weekly = Array.from({ length: 7 }, () => [[480, 1080]]);
   file.host.calendars.destination = st.health[0].sources[0].id;
   const config = defaultLink();
+  config.slug = "demo";
   config.notice = 0;
   config.enabled = true;
   config.text.en.title = "Design consultation";
@@ -89,10 +92,18 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   await post("config", { revision: st.revision, dry: true, file });
   await post("config", { revision: st.revision, dry: false, file });
   st = await state();
-  const share = "/b/" + st.links[0].key,
+  const share = "/b/" + st.links[0].key + "/demo",
     html = await (await req.get(share + "?lang=it")).text();
   expect(html).toContain('property="og:title" content="Consulenza"');
   expect(html).not.toContain("fixture");
+  const missing = await req.get("/b/unavailable?lang=it");
+  expect(await missing.text()).toContain(
+    'property="og:image" content="' + origin + '/project.png"',
+  );
+  expect(
+    (await req.get("/card/unavailable", { maxRedirects: 0 })).headers()
+      .location,
+  ).toBe(origin + "/project.png");
   const img = await req.get(
     "/card/" + st.links[0].key + "?lang=it&v=" + st.revision,
   );
@@ -129,24 +140,96 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   await guest
     .getByLabel("Email", { exact: true })
     .fill("sample@example.invalid");
+  await guest.route(
+    "**/book",
+    (r) => r.fulfill({ status: 409, json: { error: "slot_changed" } }),
+    { times: 1 },
+  );
+  await guest.getByRole("button", { name: "Confirm booking" }).click();
+  await expect(
+    guest.getByText("That time changed. Choose an available time again."),
+  ).toBeVisible();
+  await guest.getByRole("button", { name: /Pick earliest time/ }).click();
+  await expect(guest.getByLabel("Name", { exact: true })).toHaveValue(
+    "Sample Guest",
+  );
+  await expect(
+    guest.getByRole("heading", { name: "Your details" }),
+  ).toBeFocused();
+  await guest.getByRole("button", { name: "Change time" }).click();
+  await expect(guest.locator("[data-slot]:focus, h2:focus")).toHaveCount(1);
+  await guest.getByRole("button", { name: /Pick earliest time/ }).click();
   await guest.getByRole("button", { name: "Confirm booking" }).click();
   await expect(
     guest.getByRole("heading", { name: "Booking confirmed" }),
   ).toBeVisible();
+  const firstUrl = guest.url(),
+    firstManagement = await guest
+      .getByRole("link", { name: "Manage booking" })
+      .getAttribute("href");
+  const second = await ctx.newPage();
+  await second.goto(share + "?lang=en");
+  await second.getByRole("button", { name: /Pick earliest time/ }).click();
+  await second.getByLabel("Name", { exact: true }).fill("Another Guest");
+  await second
+    .getByLabel("Email", { exact: true })
+    .fill("another@example.invalid");
+  await second.getByRole("button", { name: "Confirm booking" }).click();
+  await expect(
+    second.getByRole("heading", { name: "Booking confirmed" }),
+  ).toBeVisible();
+  expect(second.url()).not.toBe(firstUrl);
+  const secondManagement = await second
+    .getByRole("link", { name: "Manage booking" })
+    .getAttribute("href");
+  expect(secondManagement).not.toBe(firstManagement);
   await guest.reload();
+  await expect(
+    guest.getByRole("link", { name: "Manage booking" }),
+  ).toHaveAttribute("href", firstManagement!);
   await guest.getByRole("link", { name: "Manage booking" }).click();
   await expect(guest.getByRole("button", { name: "Reschedule" })).toBeVisible();
   expect(new URL(guest.url()).hash).toBe("");
   await guest.getByRole("button", { name: "Reschedule" }).click();
+  await guest.getByRole("button", { name: /Pick earliest time/ }).click();
+  await guest.route(
+    "**/manage/mutate*",
+    (r) => r.fulfill({ status: 409, json: { error: "slot_changed" } }),
+    { times: 1 },
+  );
+  await guest.getByRole("button", { name: "Confirm booking" }).click();
+  await expect(
+    guest.getByText("That time changed. Choose an available time again."),
+  ).toBeVisible();
   await guest.getByRole("button", { name: /Pick earliest time/ }).click();
   await guest.getByRole("button", { name: "Confirm booking" }).click();
   await expect(
     guest.getByRole("button", { name: "Cancel booking" }),
   ).toBeVisible();
   await guest.getByRole("button", { name: "Cancel booking" }).click();
+  const cancellation = guest.waitForRequest(
+    (r) => r.url().includes("/manage/mutate") && r.method() === "POST",
+  );
   await guest.getByRole("button", { name: "Confirm cancellation" }).click();
   await expect(
     guest.getByRole("heading", { name: "Booking cancelled" }),
   ).toBeVisible();
+  const sent = await cancellation,
+    payload = sent.postDataJSON(),
+    cancelHeaders = { Origin: origin, "X-CSRF": sent.headers()["x-csrf"] };
+  const replay = await ctx.request.post(sent.url(), {
+    headers: cancelHeaders,
+    data: payload,
+  });
+  expect(replay.status()).toBe(200);
+  expect((await replay.json()).phase).toBe("done");
+  expect(
+    (
+      await ctx.request.post(sent.url(), {
+        headers: cancelHeaders,
+        data: { ...payload, request: crypto.randomUUID() },
+      })
+    ).status(),
+  ).toBe(401);
   await ctx.close();
 });

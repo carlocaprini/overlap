@@ -377,6 +377,18 @@ export function Links({
         )}
         {tab === "Scheduling" && (
           <>
+            <div className="segments" aria-label="Meeting length presets">
+              {[15, 30, 45, 60].map((minutes) => (
+                <button
+                  type="button"
+                  key={minutes}
+                  aria-pressed={draft.duration === minutes}
+                  onClick={() => set({ ...draft, duration: minutes })}
+                >
+                  {minutes} min
+                </button>
+              ))}
+            </div>
             <div className="controls">
               {(
                 [
@@ -443,7 +455,10 @@ export function Links({
               {narrow ? "Wide preview" : "Mobile preview"}
             </button>
           </div>
-          <div style={{ maxWidth: narrow ? 390 : undefined }}>
+          <div
+            className="preview-viewport"
+            style={{ maxWidth: narrow ? 390 : undefined }}
+          >
             <Guest preview={draft} previewLang={lang} previewHost={host} />
           </div>
         </div>

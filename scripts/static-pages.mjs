@@ -60,7 +60,14 @@ for (const lang of ["en", "it"])
       (it ? "/it/demo/" : "/demo/") +
       '">' +
       (it ? "Prova la demo" : "Try the demo") +
-      "</a></main>";
+      "</a></main>" +
+      (demo
+        ? ""
+        : '<footer><a href="https://github.com/carlocaprini/overlap/graphs/contributors">' +
+          (it
+            ? "Realizzato dai contributori di Overlap"
+            : "Built by Overlap contributors") +
+          "</a></footer>");
     const html = shell
       .replace(
         /<!--overlap-meta-->[\s\S]*?<\/title>/,

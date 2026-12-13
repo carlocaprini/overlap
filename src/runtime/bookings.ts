@@ -75,8 +75,27 @@ export interface Op {
   delete_ack: number;
   error: string;
 }
+const pendingConferences =
+  "FROM conference JOIN bookings ON bookings.id=conference.booking WHERE conference.state='pending' AND bookings.state='confirmed'";
 export class Ledger {
-  cache = new Map<string, { expires: number; promise: Promise<Interval[]> }>();
+  dueConferences(now: number) {
+    return this.db.rows<{ booking: string }>(
+      "SELECT booking " +
+        pendingConferences +
+        " AND due<=? ORDER BY due LIMIT 4",
+      now,
+    );
+  }
+  nextWork() {
+    return this.db.one<{ due: number | null }>(
+      "SELECT min(due) due FROM (SELECT due FROM ops WHERE phase IN ('prepared','intent') UNION ALL SELECT due " +
+        pendingConferences +
+        ")",
+    )?.due;
+  }
+  cache = new Map<string, { expires: number; busy: Interval[] }>();
+  loads = new Map<string, Promise<Interval[]>>();
+  preflights = new Set<string>();
   constructor(
     public db: Store,
     public key: string,
@@ -115,22 +134,25 @@ export class Ledger {
       range[1] + (link.duration + link.after) * MIN,
     ];
     const key = [revision, ...window].join(":");
-    let cached = this.cache.get(key);
-    if (!cached || cached.expires <= Date.now()) {
-      if (this.cache.size >= 16)
-        this.cache.delete(this.cache.keys().next().value!);
-      cached = {
-        expires: Date.now() + 15000,
-        promise: this.provider(dest).then((p) => p.busy(window)),
-      };
-      this.cache.set(key, cached);
-    }
+    const cached = this.cache.get(key);
     let busy: Interval[];
-    try {
-      busy = await cached.promise;
-    } catch (e) {
-      if (this.cache.get(key) === cached) this.cache.delete(key);
-      throw e;
+    if (cached && cached.expires > Date.now()) busy = cached.busy;
+    else {
+      let load = this.loads.get(key);
+      if (!load) {
+        check(this.loads.size < 4, "availability_busy", 429);
+        load = this.provider(dest)
+          .then((p) => p.busy(window))
+          .then((result) => {
+            if (this.cache.size >= 16)
+              this.cache.delete(this.cache.keys().next().value!);
+            this.cache.set(key, { expires: Date.now() + 15000, busy: result });
+            return result;
+          })
+          .finally(() => this.loads.delete(key));
+        this.loads.set(key, load);
+      }
+      busy = await load;
     }
     check(this.db.config().revision === revision, "stale_revision", 409);
     return {
@@ -275,9 +297,21 @@ export class Ledger {
       this.db.audit(actor, m.kind, id, "prepared", m.request);
       return false;
     });
-    if (!replay) await this.execute(m.request, authorize);
+    if (!replay) {
+      this.preflights.add(m.request);
+      try {
+        await this.execute(m.request, authorize);
+      } finally {
+        this.preflights.delete(m.request);
+      }
+    }
     const op = this.operation(m.request)!;
-    return { id: op.booking, operation: op.id, phase: op.phase };
+    return {
+      id: op.booking,
+      operation: op.id,
+      phase: op.phase,
+      ...(op.error ? { error: op.error } : {}),
+    };
   }
   async intent(b: Booking, o: Op): Promise<EventIntent> {
     const guest: Guest = JSON.parse(b.guest),
@@ -316,7 +350,7 @@ export class Ledger {
       e.etag
     );
   }
-  failPrepared(o: Op) {
+  failPrepared(o: Op, reason = "booking_unavailable") {
     if (o.kind === "create" || o.kind === "move")
       this.db.run(
         "DELETE FROM holds WHERE booking=? AND start=?",
@@ -329,7 +363,11 @@ export class Ledger {
         Date.now(),
         o.booking,
       );
-    this.db.run("UPDATE ops SET phase='failed' WHERE id=?", o.id);
+    this.db.run(
+      "UPDATE ops SET phase='failed',error=? WHERE id=?",
+      reason,
+      o.id,
+    );
     this.db.audit(o.actor, o.kind, o.booking, "failed", o.id);
   }
   async execute(id: string, authorize?: () => void) {
@@ -338,6 +376,14 @@ export class Ledger {
     const b = this.booking(o.booking)!;
     let acknowledgedDelete = Boolean(o.delete_ack),
       claim = o.fence;
+    if (!authorize && o.phase === "prepared" && this.preflights.has(id)) {
+      this.db.run(
+        "UPDATE ops SET due=? WHERE id=? AND phase='prepared'",
+        Date.now() + 15000,
+        id,
+      );
+      return;
+    }
     if (o.phase === "intent") {
       this.db.run("UPDATE ops SET fence=fence+1 WHERE id=?", id);
       claim++;
@@ -425,18 +471,7 @@ export class Ledger {
         const current = this.operation(id);
         if (current?.phase !== "intent" || current.fence !== claim) return;
         if (o.kind === "cancel") {
-          this.db.run("DELETE FROM holds WHERE booking=?", b.id);
-          this.db.run(
-            "UPDATE bookings SET state='cancelled',manage='',salt='',meet='',ended=?,version=version+1 WHERE id=?",
-            Date.now(),
-            b.id,
-          );
-          this.db.run("DELETE FROM conference WHERE booking=?", b.id);
-          this.db.run(
-            "UPDATE sessions SET expires=min(expires,?) WHERE kind='manage' AND subject=?",
-            Date.now() + 3600000,
-            b.id,
-          );
+          this.closeCancelled(b);
         } else {
           this.db.run(
             "DELETE FROM holds WHERE booking=? AND start<>?",
@@ -474,7 +509,13 @@ export class Ledger {
           cur.phase === "prepared" ||
           (cur.phase === "intent" && error instanceof RejectedWrite)
         )
-          return this.failPrepared(o);
+          return this.failPrepared(
+            o,
+            error instanceof Error &&
+              ["slot_changed", "stale_revision"].includes(error.message)
+              ? error.message
+              : "booking_unavailable",
+          );
         if (cur.phase === "intent" && cur.attempt >= 7) {
           this.db.run(
             "UPDATE bookings SET state='needs_review' WHERE id=?",
@@ -491,6 +532,21 @@ export class Ledger {
           );
       });
     }
+  }
+  closeCancelled(b: Booking) {
+    this.db.run("DELETE FROM holds WHERE booking=?", b.id);
+    this.db.run(
+      "UPDATE bookings SET state='cancelled',manage='',salt='',meet='',ended=?,version=version+1 WHERE id=?",
+      Date.now(),
+      b.id,
+    );
+    this.db.run("DELETE FROM conference WHERE booking=?", b.id);
+    this.db.run(
+      "UPDATE sessions SET expires=min(expires,?) WHERE kind='manage' AND subject=?",
+      Date.now() + 3600000,
+      b.id,
+    );
+    this.cache.clear();
   }
   async pollConference(id: string) {
     const b = this.booking(id),
@@ -558,11 +614,26 @@ export class Ledger {
   async reconcile(id: string) {
     const op = this.operation(id);
     check(op, "unknown_operation", 404);
+    if (op.phase === "done" || op.phase === "failed") return;
     if (op.error === "prior_event_changed" && op.phase === "review") {
       const b = this.booking(op.booking)!,
         intent = await this.intent(b, { ...op, target: b.start });
       const p = await this.provider(b.destination),
         event = await p.observe(intent);
+      if (event?.cancelled && event.id === b.event) {
+        this.db.tx(() => {
+          if (this.operation(id)?.phase !== "review") return;
+          this.closeCancelled(b);
+          this.db.run(
+            "UPDATE ops SET phase=?,error=? WHERE id=?",
+            op.kind === "cancel" ? "done" : "failed",
+            "external_cancellation",
+            id,
+          );
+          this.db.audit("owner", "reconcile_cancelled", b.id, "success", id);
+        });
+        return;
+      }
       check(this.verify(event, intent, false), "external_change", 409);
       this.db.tx(() => {
         if (this.operation(id)?.phase !== "review") return;

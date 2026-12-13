@@ -15,6 +15,7 @@ type Health = {
     available: boolean;
     health: string;
     checked: number | null;
+    lastSuccess: number | null;
   }[];
 };
 type Brief = {
@@ -56,6 +57,9 @@ type B = {
   guest: { name?: string; email?: string; note?: string; zone?: string };
   presentation: { title: string };
   meet: string;
+  destination: string;
+  conference: string;
+  operation?: { kind: string; phase: string; error?: string };
 };
 function Connections({
   state,
@@ -117,6 +121,10 @@ function Connections({
                 {s.label}{" "}
                 <small>
                   {!s.available ? "Unavailable" : s.health}
+                  {s.lastSuccess
+                    ? " · Last success " +
+                      new Date(s.lastSuccess).toLocaleString()
+                    : ""}
                   {s.checked
                     ? " · " + new Date(s.checked).toLocaleString()
                     : ""}
@@ -263,6 +271,8 @@ function Connections({
   );
 }
 function Bookings({ state, post }: { state: State; post: Post }) {
+  const [listState, setListState] = useState("loading"),
+    [retry, setRetry] = useState(0);
   const [rows, set] = useState<B[]>([]),
     [history, setHist] = useState(false),
     [filter, setFilter] = useState(""),
@@ -270,21 +280,30 @@ function Bookings({ state, post }: { state: State; post: Post }) {
     [selected, setSelected] = useState("");
   useEffect(() => {
     let active = true;
+    setListState("loading");
     void api<B[]>(
       "/admin/tools/list_bookings",
       { offset, limit: 20, history, ...(filter ? { state: filter } : {}) },
       state.csrf,
     )
       .then((r) => {
-        if (active) set(r);
+        if (active) {
+          set(r);
+          setListState("ready");
+        }
       })
-      .catch(() => {
-        if (active) set([]);
+      .catch((e) => {
+        if (active) {
+          set([]);
+          setListState(
+            e instanceof ApiError && e.status === 401 ? "expired" : "failed",
+          );
+        }
       });
     return () => {
       active = false;
     };
-  }, [state, history, filter, offset]);
+  }, [state, history, filter, offset, retry]);
   return (
     <section>
       <h2>Bookings</h2>
@@ -308,7 +327,14 @@ function Bookings({ state, post }: { state: State; post: Post }) {
               setOffset(0);
             }}
           >
-            {["", "pending", "confirmed", "cancelled", "failed"].map((v) => (
+            {[
+              "",
+              "pending",
+              "confirmed",
+              "cancelled",
+              "failed",
+              "needs_review",
+            ].map((v) => (
               <option key={v} value={v}>
                 {v || "All states"}
               </option>
@@ -316,7 +342,21 @@ function Bookings({ state, post }: { state: State; post: Post }) {
           </select>
         </Field>
       </div>
-      {!rows.length && <p>No bookings in this view.</p>}
+      {listState === "loading" && <Notice>Loading bookings…</Notice>}
+      {listState === "failed" && (
+        <Notice>
+          Bookings could not be loaded.{" "}
+          <button onClick={() => setRetry((r) => r + 1)}>Retry</button>
+        </Notice>
+      )}
+      {listState === "expired" && (
+        <Notice>
+          Your session expired. <a href="/admin">Sign in again</a>
+        </Notice>
+      )}
+      {listState === "ready" && !rows.length && (
+        <p>No bookings in this view.</p>
+      )}
       {rows.map((b) => (
         <article className="row-card" key={b.id}>
           <button onClick={() => setSelected(selected === b.id ? "" : b.id)}>
@@ -333,7 +373,17 @@ function Bookings({ state, post }: { state: State; post: Post }) {
               <p>
                 {b.guest.name} {b.guest.email} · {b.guest.zone}
               </p>
-              <p>{b.guest.note}</p>
+              {b.guest.note && <p>{b.guest.note}</p>}
+              <p>
+                Original destination ·{" "}
+                {state.health
+                  .flatMap((h) => h.sources)
+                  .find((s) => s.id === b.destination)?.label ?? b.destination}
+              </p>
+              <p>
+                Conference · {b.conference}. Operation · {b.operation?.kind}{" "}
+                {b.operation?.phase}.
+              </p>
               {b.meet && <a href={b.meet}>Google Meet</a>}
               {b.state === "confirmed" && (
                 <div className="actions">
@@ -550,6 +600,10 @@ function Activity() {
       {
         id: number;
         at: number;
+        resource: string;
+        correlation: string;
+        channel: string;
+        label: string;
         actor: string;
         action: string;
         outcome: string;
@@ -589,8 +643,9 @@ function Activity() {
       </div>
       {rows.map((r) => (
         <p key={r.id}>
-          {new Date(r.at).toLocaleString()} · {r.actor} · {r.action} ·{" "}
-          {r.outcome}
+          {new Date(r.at).toLocaleString()} · {r.channel} · {r.label} ·{" "}
+          {r.action} · {r.outcome} · {r.resource}{" "}
+          {r.correlation && <small>Reference {r.correlation}</small>}
         </p>
       ))}
       <div className="actions">
@@ -643,6 +698,53 @@ function ConfigFiles({ state, post }: { state: State; post: Post }) {
       setMsg("Check the JSON, revision and references.");
     }
   }
+  const part = async (action: string, payload: unknown) => {
+    for (let n = 0; ; n++) {
+      try {
+        return await api<{
+          manifest: string;
+          pages: number;
+          received: number;
+          envelope: string;
+        }>("/admin/archive/" + action, payload, state.csrf);
+      } catch (e) {
+        if (!(e instanceof ApiError) || e.status !== 429 || n >= 3) throw e;
+        await new Promise((resolve) => setTimeout(resolve, 61000));
+      }
+    }
+  };
+  async function exportArchive() {
+    const { manifest, pages } = await part("export-start", {});
+    const chunks: string[] = [];
+    for (let page = 0; page < pages; page++) {
+      setMsg("Exporting part " + (page + 1) + " of " + pages);
+      chunks.push((await part("export-page", { manifest, page })).envelope);
+    }
+    download("overlap-backup.json", { version: 2, manifest, chunks });
+    await part("export-end", { manifest });
+    setMsg("Backup downloaded.");
+  }
+  async function importArchive(f: File) {
+    const data = JSON.parse(await f.text());
+    if (data.version !== 2) {
+      await post("/restore", { ...data, confirmIsolation: true });
+      return;
+    }
+    const { received } = await part("import-start", {
+      manifest: data.manifest,
+      confirmIsolation: true,
+    });
+    for (let page = received; page < data.chunks.length; page++) {
+      setMsg("Verifying part " + (page + 1) + " of " + data.chunks.length);
+      await part("import-page", {
+        manifest: data.manifest,
+        page,
+        envelope: data.chunks[page],
+      });
+    }
+    await part("import-end", { manifest: data.manifest });
+    location.reload();
+  }
   return (
     <section>
       <h2>Configuration files</h2>
@@ -678,10 +780,15 @@ function ConfigFiles({ state, post }: { state: State; post: Post }) {
       </div>
       <Notice>{message}</Notice>
       <h3>Operational backup</h3>
+      {state.quarantine && (
+        <a href="/api/v1/admin/recovery-directory">
+          Inspect original event and calendar identities
+        </a>
+      )}
       <button
         onClick={() =>
-          void post("/backup", {}).then((x) =>
-            download("overlap-backup.json", x),
+          void exportArchive().catch(() =>
+            setMsg("Backup interrupted. Start a new export."),
           )
         }
       >
@@ -694,14 +801,9 @@ function ConfigFiles({ state, post }: { state: State; post: Post }) {
           onChange={(e) => {
             const f = e.target.files?.[0];
             if (f && confirm("Import into read-only quarantine?"))
-              void f
-                .text()
-                .then((text) =>
-                  post("/restore", {
-                    ...JSON.parse(text),
-                    confirmIsolation: true,
-                  }),
-                );
+              void importArchive(f).catch(() =>
+                setMsg("Restore interrupted. Select the same file to resume."),
+              );
           }}
         />
       </Field>

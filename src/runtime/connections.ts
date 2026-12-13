@@ -22,6 +22,7 @@ export interface Settings {
   TURNSTILE_SECRET?: string;
   TURNSTILE_SITE_KEY?: string;
   LOCAL_FIXTURES?: string;
+  READINESS_TOKEN?: string;
 }
 interface Row {
   provider: "google" | "icloud";
@@ -106,6 +107,7 @@ export class Connections {
     );
     this.db.tx(() => {
       authorize();
+      this.db.writable();
       const old = this.row(provider);
       check(
         this.epoch(provider) === generation &&
@@ -117,10 +119,7 @@ export class Connections {
       if (provider === "google" && !credential.write)
         check(
           !this.db.config().file.host.calendars.destination &&
-            !this.db.one(
-              "SELECT 1 FROM bookings WHERE state IN ('confirmed','pending') AND start+duration*60000>? LIMIT 1",
-              Date.now(),
-            ),
+            !this.requiresWriteGrant(),
           "destination_dependencies",
           409,
         );
@@ -131,6 +130,7 @@ export class Connections {
           owner: s.owner && provider === "google" && credential.write === true,
         })),
       );
+      if (provider === "google") this.rememberDestinations(identity, directory);
       this.advance(provider);
       this.db.run(
         "INSERT INTO connections VALUES(?,?,?,?,?,'verified',?) ON CONFLICT(provider) DO UPDATE SET secret=excluded.secret,generation=excluded.generation,sources=excluded.sources,health=excluded.health,checked=excluded.checked",
@@ -144,6 +144,15 @@ export class Connections {
       this.db.run("UPDATE config SET revision=revision+1");
       this.db.audit("owner", "connect", provider);
     });
+  }
+  rememberDestinations(account: string, sources: DirectorySource[]) {
+    for (const source of sources)
+      this.db.run(
+        "INSERT OR IGNORE INTO destinations VALUES(?,?,?)",
+        source.id,
+        account,
+        source.external,
+      );
   }
   directory(old: Row | undefined, sources: Source[]): DirectorySource[] {
     const known: DirectorySource[] = JSON.parse(old?.sources ?? "[]");
@@ -198,12 +207,15 @@ export class Connections {
     );
     this.db.tx(() => {
       authorize();
+      this.db.writable();
       check(
         this.row(provider)?.generation === row.generation,
         "stale_grant",
         409,
       );
       this.advance(provider);
+      if (provider === "google")
+        this.rememberDestinations(row.identity, directory);
       this.db.run(
         "UPDATE connections SET sources=?,generation=generation+1 WHERE provider=?",
         JSON.stringify(directory),
@@ -214,6 +226,7 @@ export class Connections {
     });
   }
   async start(session: string, write: boolean) {
+    this.db.writable();
     check(!this.synthetic, "synthetic_environment", 409);
     check(
       this.env.GOOGLE_CLIENT_ID && this.env.GOOGLE_CLIENT_SECRET,
@@ -254,6 +267,7 @@ export class Connections {
     session: string,
     authorize: () => void,
   ) {
+    this.db.writable();
     check(!this.synthetic, "synthetic_environment", 409);
     const hash = await digest(state);
     const tx = this.db.tx(() => {
@@ -384,6 +398,14 @@ export class Connections {
       authorize,
     );
   }
+  requiresWriteGrant() {
+    return Boolean(
+      this.db.one(
+        "SELECT 1 FROM bookings WHERE (state IN ('confirmed','pending') AND start+duration*60000>?) OR id IN(SELECT booking FROM ops WHERE phase NOT IN ('done','failed')) LIMIT 1",
+        Date.now(),
+      ),
+    );
+  }
   disconnect(provider: string, revision: number) {
     this.db.tx(() => {
       const { revision: rev, file } = this.db.config();
@@ -396,14 +418,7 @@ export class Connections {
         409,
       );
       if (provider === "google")
-        check(
-          !this.db.one(
-            "SELECT 1 FROM bookings WHERE (state='confirmed' AND start+duration*60000>?) OR id IN(SELECT booking FROM ops WHERE phase NOT IN ('done','failed')) LIMIT 1",
-            Date.now(),
-          ),
-          "destination_dependencies",
-          409,
-        );
+        check(!this.requiresWriteGrant(), "destination_dependencies", 409);
       this.advance(provider);
       this.db.run("DELETE FROM connections WHERE provider=?", provider);
       this.db.run("UPDATE config SET revision=revision+1");
@@ -463,27 +478,41 @@ export class Connections {
             throw e;
           }
         };
-        const intervals = await tracked("google", () =>
-          google.busy(
-            [...new Set([...c.google, c.destination!])].map((id) =>
-              this.external("google", id),
-            ),
-            range,
-          ),
-        );
-        if (c.icloud.length)
-          intervals.push(
-            ...(await tracked("icloud", async () => {
-              const r = this.row("icloud");
-              check(r, "unavailable", 503);
-              const creds = await this.credentials(r);
-              return new Apple(r.identity, creds.password!).busy(
-                c.icloud.map((id) => this.external("icloud", id)),
-                range,
-                file.host.profile.zone,
-              );
-            })),
+        const googleIds = [...new Set([...c.google, c.destination])];
+        const source = (id: string, complete: boolean) => {
+          if (this.db.config().revision === revision)
+            this.sourceHealth(id, complete ? "verified" : "unavailable");
+        };
+        const intervals = await tracked("google", () => {
+          const sources = new Map(
+            googleIds.map((id) => [this.external("google", id), id]),
           );
+          return google.busy([...sources.keys()], range, (external, complete) =>
+            source(sources.get(external)!, complete),
+          );
+        });
+        if (c.icloud.length)
+          await tracked("icloud", async () => {
+            const row = this.row("icloud");
+            check(row, "unavailable", 503);
+            const creds = await this.credentials(row);
+            const apple = new Apple(row.identity, creds.password!);
+            for (const id of c.icloud) {
+              try {
+                intervals.push(
+                  ...(await apple.busy(
+                    [this.external("icloud", id)],
+                    range,
+                    file.host.profile.zone,
+                  )),
+                );
+                source(id, true);
+              } catch (e) {
+                source(id, false);
+                throw e;
+              }
+            }
+          });
         return intervals;
       },
       observe: (i) =>
@@ -505,20 +534,16 @@ export class Connections {
       },
     };
   }
+  sourceHealth(id: string, health: string) {
+    this.db.run(
+      "INSERT INTO source_health VALUES(?,?,?,?) ON CONFLICT(source) DO UPDATE SET health=excluded.health,checked=excluded.checked,last_success=coalesce(excluded.last_success,source_health.last_success)",
+      id,
+      health,
+      Date.now(),
+      health === "verified" ? Date.now() : null,
+    );
+  }
   health(provider: "google" | "icloud", health: string) {
-    const c = this.db.config().file.host.calendars;
-    const ids = new Set([
-      ...c[provider],
-      ...(provider === "google" && c.destination ? [c.destination] : []),
-    ]);
-    for (const id of ids)
-      this.db.run(
-        "INSERT INTO source_health VALUES(?,?,?,?) ON CONFLICT(source) DO UPDATE SET health=excluded.health,checked=excluded.checked,last_success=coalesce(excluded.last_success,source_health.last_success)",
-        id,
-        health,
-        Date.now(),
-        health === "verified" ? Date.now() : null,
-      );
     this.db.run(
       "UPDATE connections SET health=?,checked=? WHERE provider=?",
       health,

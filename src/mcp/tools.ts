@@ -367,7 +367,13 @@ export function catalog(
       }
       return connections
         .list()
-        .map(({ provider, health, checked }) => ({
+        .map(({ provider, health, checked, sources }) => ({
+          sources: sources.map(({ id, health, checked, lastSuccess }) => ({
+            id,
+            health,
+            checked,
+            lastSuccess,
+          })),
           provider,
           health,
           checked,
@@ -384,6 +390,16 @@ export function catalog(
     guest: JSON.parse(b.guest),
     presentation: JSON.parse(b.snapshot),
     meet: b.meet,
+    destination: b.destination,
+    conference:
+      db.one<{ state: string }>(
+        "SELECT state FROM conference WHERE booking=?",
+        b.id,
+      )?.state ?? "not_applicable",
+    operation: db.one(
+      "SELECT kind,phase,error,attempt,due FROM ops WHERE booking=? ORDER BY rowid DESC LIMIT 1",
+      b.id,
+    ),
   });
   add(
     "list_bookings",
@@ -392,7 +408,9 @@ export function catalog(
     {
       ...page,
       history: z.boolean().default(false),
-      state: z.enum(["confirmed", "pending", "cancelled", "failed"]).optional(),
+      state: z
+        .enum(["confirmed", "pending", "cancelled", "failed", "needs_review"])
+        .optional(),
     },
     (v) =>
       db

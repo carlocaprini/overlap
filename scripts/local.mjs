@@ -5,6 +5,7 @@ import {
   readFileSync,
   writeFileSync,
   mkdtempSync,
+  rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,7 +15,7 @@ const root = testing
   ? mkdtempSync(join(tmpdir(), "overlap-test-"))
   : ".wrangler/synthetic";
 mkdirSync(root, { recursive: true, mode: 0o700 });
-const port = testing ? 8791 : 8787,
+const port = testing ? Number(process.env.OVERLAP_TEST_PORT || 8791) : 8787,
   origin = "http://127.0.0.1:" + port;
 const file = join(root, ".dev.vars"),
   passwordFile = join(root, "owner-password");
@@ -76,4 +77,7 @@ const child = spawn(
   { stdio: "inherit", env: { ...process.env, WRANGLER_SEND_METRICS: "false" } },
 );
 for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => child.kill(sig));
-child.on("exit", (code) => process.exit(code ?? 0));
+child.on("exit", (code) => {
+  if (testing) rmSync(root, { recursive: true, force: true });
+  process.exit(code ?? 0);
+});

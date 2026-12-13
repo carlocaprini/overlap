@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { installationConfig } from "./install-config.mjs";
 export function verifyAuthority(env, pr, issue, checked, main, version) {
   const sha = env.CANDIDATE,
     repo = env.GITHUB_REPOSITORY;
@@ -131,16 +132,15 @@ async function publish() {
     throw Error("Origin and Worker deployment disagree");
   if (active?.commit !== sha && (before || "first") !== env.PREVIOUS_VERSION)
     throw Error("Previous deployment changed");
+  if (!env.READINESS_TOKEN)
+    throw Error("Missing deployment readiness credential");
   if (active?.commit !== sha) {
-    const config = JSON.parse(readFileSync("wrangler.json", "utf8"));
-    config.name = env.WORKER_NAME;
-    config.main = resolve(".build/worker.js");
-    config.assets.directory = resolve("dist");
-    config.vars = {
-      PUBLIC_ORIGIN: origin.origin,
-      RELEASE_COMMIT: sha,
-      RELEASE_VERSION: pkg.version,
-    };
+    const config = installationConfig(
+      JSON.parse(readFileSync("wrangler.json", "utf8")),
+      origin.origin,
+      env.WORKER_NAME,
+      { RELEASE_COMMIT: sha, RELEASE_VERSION: pkg.version },
+    );
     writeFileSync(".build/publish.json", JSON.stringify(config));
     verify();
     run("node_modules/.bin/wrangler", [
@@ -159,6 +159,14 @@ async function publish() {
     active.deployment !== (await deployed())
   )
     throw Error("Deployment readback failed");
+  const readiness = await fetch(origin + "/api/v1/readiness", {
+    headers: { Authorization: "Bearer " + env.READINESS_TOKEN },
+    redirect: "error",
+    signal: AbortSignal.timeout(10000),
+  });
+  const status = readiness.ok && (await readiness.json());
+  if (status?.ready !== true || status.schema !== 2)
+    throw Error("Installation readiness failed");
   const home = await fetch(origin, { redirect: "error" }),
     privateState = await fetch(origin + "/api/v1/admin/state", {
       redirect: "error",

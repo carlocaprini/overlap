@@ -1,5 +1,17 @@
 import { emptyConfig, fileSchema, type Config } from "../domain/config";
 import { check, random } from "./security";
+const ledgerTables = `CREATE TABLE bookings(id TEXT PRIMARY KEY,link TEXT NOT NULL,version INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','confirmed','cancelled','failed','needs_review')),start INTEGER NOT NULL CHECK(start>=0),duration INTEGER NOT NULL CHECK(duration BETWEEN 1 AND 60),before INTEGER NOT NULL CHECK(before BETWEEN 0 AND 240),after INTEGER NOT NULL CHECK(after BETWEEN 0 AND 240),destination TEXT NOT NULL,event TEXT NOT NULL UNIQUE,guest TEXT NOT NULL,snapshot TEXT NOT NULL,salt TEXT NOT NULL,manage TEXT NOT NULL,status TEXT NOT NULL,etag TEXT NOT NULL,meet TEXT NOT NULL,ended INTEGER);
+        CREATE INDEX bookings_start ON bookings(start);
+        CREATE INDEX bookings_manage ON bookings(manage);
+        CREATE INDEX bookings_status ON bookings(status);
+        CREATE TABLE holds(booking TEXT NOT NULL REFERENCES bookings(id) DEFERRABLE INITIALLY DEFERRED,link TEXT NOT NULL,start INTEGER NOT NULL,duration INTEGER NOT NULL CHECK(duration BETWEEN 1 AND 60),before INTEGER NOT NULL,after INTEGER NOT NULL CHECK(after BETWEEN 0 AND 240),CHECK(start>=0 AND before BETWEEN 0 AND 240),PRIMARY KEY(booking,start));
+        CREATE INDEX holds_start ON holds(start);
+        CREATE TABLE ops(id TEXT PRIMARY KEY,booking TEXT NOT NULL REFERENCES bookings(id),kind TEXT NOT NULL CHECK(kind IN ('create','move','cancel','repair')),actor TEXT NOT NULL,fingerprint TEXT NOT NULL,target INTEGER NOT NULL,revision INTEGER NOT NULL,phase TEXT NOT NULL CHECK(phase IN ('prepared','intent','review','done','failed')),attempt INTEGER NOT NULL DEFAULT 0,due INTEGER NOT NULL,fence INTEGER NOT NULL DEFAULT 0,dispatch_etag TEXT NOT NULL DEFAULT '',delete_ack INTEGER NOT NULL DEFAULT 0,error TEXT NOT NULL DEFAULT '');
+        CREATE UNIQUE INDEX ops_active ON ops(booking) WHERE phase NOT IN ('done','failed');
+        CREATE INDEX ops_due ON ops(phase,due);
+        CREATE TABLE conference(booking TEXT PRIMARY KEY REFERENCES bookings(id),state TEXT NOT NULL CHECK(state IN ('pending','ready','failed','not_applicable')),attempt INTEGER NOT NULL,due INTEGER NOT NULL);
+        CREATE INDEX conference_due ON conference(state,due)`;
+const ledgerNames = ["bookings", "holds", "ops", "conference"] as const;
 export type Bind = string | number | null;
 export interface SQL {
   exec<T = Record<string, Bind>>(query: string, ...args: Bind[]): Iterable<T>;
@@ -26,8 +38,41 @@ export class Store {
       const version = this.one<{ v: number }>(
         "SELECT max(version) v FROM migrations",
       )?.v;
-      check(!version || version === 1, "unsupported_schema", 503);
-      if (version) return;
+      check(
+        !version || version === 1 || version === 2,
+        "unsupported_schema",
+        503,
+      );
+      if (version === 2) return;
+      this.run(
+        "CREATE TABLE IF NOT EXISTS destinations(id TEXT PRIMARY KEY,account TEXT NOT NULL,calendar TEXT NOT NULL)",
+      );
+      if (version) {
+        this.run(
+          "INSERT OR IGNORE INTO destinations SELECT json_extract(s.value,'$.id'), c.identity,json_extract(s.value,'$.external') FROM connections c, json_each(c.sources) s WHERE c.provider='google' AND json_extract(s.value,'$.external') IS NOT NULL",
+        );
+        // A pre-release v1 ledger may contain rows that predate database constraints.
+        // Rebuild atomically. Invalid source rows abort the entire migration.
+        for (const t of ledgerNames)
+          this.run("ALTER TABLE " + t + " RENAME TO prior_" + t);
+        for (const index of [
+          "bookings_start",
+          "bookings_manage",
+          "bookings_status",
+          "holds_start",
+          "ops_active",
+          "ops_due",
+          "conference_due",
+        ])
+          this.run("DROP INDEX IF EXISTS " + index);
+        this.run(ledgerTables);
+        for (const t of ledgerNames)
+          this.run("INSERT INTO " + t + " SELECT * FROM prior_" + t);
+        for (const t of [...ledgerNames].reverse())
+          this.run("DROP TABLE prior_" + t);
+        this.run("INSERT INTO migrations VALUES(2)");
+        return;
+      }
       this
         .run(`CREATE TABLE config(singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL, body TEXT NOT NULL);
         CREATE TABLE shares(id TEXT PRIMARY KEY, key TEXT UNIQUE NOT NULL);
@@ -40,19 +85,9 @@ export class Store {
         CREATE TABLE audit(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,actor TEXT NOT NULL,channel TEXT NOT NULL,label TEXT NOT NULL,action TEXT NOT NULL,resource TEXT NOT NULL,outcome TEXT NOT NULL,correlation TEXT NOT NULL);
         CREATE INDEX audit_time ON audit(at);
         CREATE TABLE budgets(key TEXT PRIMARY KEY,until INTEGER NOT NULL,count INTEGER NOT NULL);
-        CREATE TABLE bookings(id TEXT PRIMARY KEY,link TEXT NOT NULL,version INTEGER NOT NULL,state TEXT NOT NULL,start INTEGER NOT NULL,duration INTEGER NOT NULL,before INTEGER NOT NULL,after INTEGER NOT NULL,destination TEXT NOT NULL,event TEXT NOT NULL UNIQUE,guest TEXT NOT NULL,snapshot TEXT NOT NULL,salt TEXT NOT NULL,manage TEXT NOT NULL,status TEXT NOT NULL,etag TEXT NOT NULL,meet TEXT NOT NULL,ended INTEGER);
-        CREATE INDEX bookings_start ON bookings(start);
-        CREATE INDEX bookings_manage ON bookings(manage);
-        CREATE INDEX bookings_status ON bookings(status);
-        CREATE TABLE holds(booking TEXT NOT NULL,link TEXT NOT NULL,start INTEGER NOT NULL,duration INTEGER NOT NULL CHECK(duration BETWEEN 1 AND 60),before INTEGER NOT NULL,after INTEGER NOT NULL,PRIMARY KEY(booking,start));
-        CREATE INDEX holds_start ON holds(start);
-        CREATE TABLE ops(id TEXT PRIMARY KEY,booking TEXT NOT NULL,kind TEXT NOT NULL,actor TEXT NOT NULL,fingerprint TEXT NOT NULL,target INTEGER NOT NULL,revision INTEGER NOT NULL,phase TEXT NOT NULL,attempt INTEGER NOT NULL DEFAULT 0,due INTEGER NOT NULL,fence INTEGER NOT NULL DEFAULT 0,dispatch_etag TEXT NOT NULL DEFAULT '',delete_ack INTEGER NOT NULL DEFAULT 0,error TEXT NOT NULL DEFAULT '');
-        CREATE UNIQUE INDEX ops_active ON ops(booking) WHERE phase NOT IN ('done','failed');
-        CREATE INDEX ops_due ON ops(phase,due);
-        CREATE TABLE conference(booking TEXT PRIMARY KEY,state TEXT NOT NULL,attempt INTEGER NOT NULL,due INTEGER NOT NULL);
-        CREATE INDEX conference_due ON conference(state,due);
+        ${ledgerTables};
         CREATE TABLE requests(id TEXT PRIMARY KEY,actor TEXT NOT NULL,fingerprint TEXT NOT NULL,result TEXT NOT NULL);
-        INSERT INTO migrations VALUES(1)`);
+        INSERT INTO migrations VALUES(1),(2)`);
       this.run(
         "INSERT INTO config VALUES(1,1,?)",
         JSON.stringify(emptyConfig()),
@@ -147,8 +182,14 @@ export class Store {
       const c = file.host.calendars;
       for (const provider of ["google", "icloud"] as const) {
         const ids = [
-          ...c[provider],
-          ...(provider === "google" && c.destination ? [c.destination] : []),
+          ...c[provider].filter(
+            (id) => !previous.file.host.calendars[provider].includes(id),
+          ),
+          ...(provider === "google" &&
+          c.destination &&
+          c.destination !== previous.file.host.calendars.destination
+            ? [c.destination]
+            : []),
         ];
         if (!ids.length) continue;
         const connection = this.one<{ sources: string }>(
@@ -163,7 +204,11 @@ export class Store {
           ),
           "unknown_calendar",
         );
-        if (provider === "google" && c.destination)
+        if (
+          provider === "google" &&
+          c.destination &&
+          c.destination !== previous.file.host.calendars.destination
+        )
           check(
             sources.some((s) => s.id === c.destination && s.owner),
             "destination_not_owned",

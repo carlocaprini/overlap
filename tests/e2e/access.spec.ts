@@ -72,6 +72,17 @@ test("owner bootstrap, CSRF, all independent token scopes, rotation and revocati
         })
       ).isError,
     ).toBe(true);
+    if (scope === "links:read") {
+      await client.callTool({ name: "get_host_settings", arguments: {} });
+      const audit = await (
+        await request.get(
+          "/api/v1/admin/activity?outcome=denied&actor=" + token.id,
+        )
+      ).json();
+      expect(
+        audit.filter((r: { action: string }) => r.action === "settings:read"),
+      ).toHaveLength(1);
+    }
     if (scope === "bookings:cancel")
       expect(
         (

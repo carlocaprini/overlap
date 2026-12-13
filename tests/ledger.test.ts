@@ -131,7 +131,7 @@ test("SQL migrations repeat safely and unknown versions fail closed", () => {
   const db = store();
   db.migrate();
   assert.equal(db.config().revision, 1);
-  db.run("INSERT INTO migrations VALUES(2)");
+  db.run("INSERT INTO migrations VALUES(3)");
   assert.throws(() => db.migrate(), /unsupported_schema/);
 });
 test("a stale pre-write runner cannot dispatch after its prepared hold was recovered", async () => {
@@ -146,7 +146,14 @@ test("a stale pre-write runner cannot dispatch after its prepared hold was recov
   };
   const running = ledger.submit(m, "g", "status", ok);
   await ready;
-  await ledger.execute(m.request);
+  const restarted = new Ledger(
+    db,
+    ledger.key,
+    ledger.origin,
+    async () => provider,
+    async () => {},
+  );
+  await restarted.execute(m.request);
   release();
   const r = await running;
   assert.equal(r.phase, "failed");
@@ -195,4 +202,124 @@ test("changed external appointment requires verified recovery before releasing i
   assert.equal(ledger.operation(move.operation)?.phase, "failed");
   assert.equal(ledger.booking(b.id)?.state, "confirmed");
   assert.equal(db.rows("SELECT * FROM holds").length, 1);
+});
+
+test("an active slow preflight retains its reservation during alarm recovery", async () => {
+  const { ledger, provider, input, db } = fixture(),
+    m = input();
+  provider.beforeBusy = async () => {
+    await ledger.execute(m.request);
+    assert.equal(ledger.operation(m.request)?.phase, "prepared");
+    assert.equal(db.rows("SELECT * FROM holds").length, 1);
+  };
+  assert.equal((await ledger.submit(m, "guest", "status", ok)).phase, "done");
+  assert.equal(provider.writes, 1);
+});
+test("authoritative cancellation resolves drift while ambiguous absence keeps holds", async () => {
+  const { ledger, provider, input, db } = fixture();
+  const first = await ledger.submit(input(), "g", "s", ok),
+    b = ledger.booking(first.id)!,
+    event = provider.events.get(b.event)!;
+  provider.events.delete(b.event);
+  const cancel = await ledger.submit(
+    {
+      kind: "cancel",
+      booking: b.id,
+      link: b.link,
+      version: b.version,
+      request: crypto.randomUUID(),
+      revision: 2,
+      confirmed: true,
+    },
+    "g",
+    "",
+    ok,
+  );
+  assert.equal(cancel.phase, "review");
+  await assert.rejects(ledger.reconcile(cancel.operation), /external_change/);
+  assert.equal(db.rows("SELECT * FROM holds").length, 1);
+  provider.events.set(b.event, { ...event, cancelled: true });
+  await ledger.reconcile(cancel.operation);
+  await ledger.execute(cancel.operation);
+  assert.equal(ledger.booking(b.id)?.state, "cancelled");
+  assert.equal(db.rows("SELECT * FROM holds").length, 0);
+});
+test("calendar outages allow a durable pause and independent link disable", () => {
+  const { db, id } = fixture();
+  db.run(
+    "UPDATE connections SET sources=?",
+    JSON.stringify([{ id: "destination", owner: false, available: false }]),
+  );
+  const { file, revision } = db.config();
+  file.host.paused = true;
+  file.links.find((x) => x.id === id)!.config.enabled = false;
+  db.save(file, revision, "owner", "pause");
+  assert.ok(db.config().file.host.paused);
+  file.host.calendars.google = ["missing"];
+  assert.throws(
+    () => db.save(file, revision + 1, "owner", "add"),
+    /unknown_calendar/,
+  );
+});
+test("display reads coalesce and cap simultaneous distinct ranges", async () => {
+  const { ledger, provider, id, input } = fixture(),
+    t = input().start!;
+  let finish!: () => void,
+    count = 0;
+  const slow = new Promise<void>((r) => (finish = r));
+  provider.beforeBusy = async () => {
+    count++;
+    await slow;
+  };
+  const work = Array.from({ length: 4 }, (_, i) =>
+    ledger.available(id, [t + i * 60000, t + (i + 1) * 60000]),
+  );
+  work.push(ledger.available(id, [t, t + 60000]));
+  await assert.rejects(
+    ledger.available(id, [t, t + 9 * 60000]),
+    /availability_busy/,
+  );
+  finish();
+  await Promise.all(work);
+  assert.equal(count, 4);
+  await ledger.available(id, [t, t + 60000]);
+  assert.equal(count, 4);
+});
+test("ledger constraints reject invalid persisted relationships, states and periods across upgrade", async () => {
+  const { db, input, ledger } = fixture(),
+    created = await ledger.submit(input(), "guest", "status", ok);
+  db.run("DELETE FROM migrations WHERE version=2");
+  db.migrate();
+  assert.equal(ledger.booking(created.id)?.state, "confirmed");
+  for (const sql of [
+    "UPDATE bookings SET state='unknown'",
+    "UPDATE bookings SET duration=0",
+    "UPDATE holds SET before=-1",
+    "UPDATE ops SET phase='invalid'",
+    "UPDATE ops SET booking='missing'",
+  ])
+    assert.throws(() => db.tx(() => db.run(sql)));
+  assert.throws(() =>
+    db.tx(() => db.run("INSERT INTO holds VALUES('missing','link',60,30,0,0)")),
+  );
+});
+
+test("conference work in review neither starves ready bookings nor contributes to alarm deadlines", async () => {
+  const { ledger, db, input } = fixture();
+  const ids: string[] = [];
+  for (let i = 0; i < 5; i++)
+    ids.push((await ledger.submit(input(i * 60), "actor", "status", ok)).id);
+  for (const id of ids.slice(0, 4))
+    db.run("UPDATE bookings SET state='needs_review' WHERE id=?", id);
+  db.run("UPDATE conference SET due=1");
+  db.run("UPDATE conference SET due=2 WHERE booking=?", ids[4]);
+  assert.equal(ledger.nextWork(), 2);
+  assert.deepEqual(
+    ledger.dueConferences(100).map((row) => row.booking),
+    [ids[4]],
+  );
+  db.run("UPDATE conference SET state='ready' WHERE booking=?", ids[4]);
+  assert.equal(ledger.nextWork(), null);
+  db.run("UPDATE bookings SET state='confirmed' WHERE id=?", ids[0]);
+  assert.equal(ledger.nextWork(), 1);
 });

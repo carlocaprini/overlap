@@ -118,3 +118,33 @@ test("refresh is coalesced, preserves omitted refresh token and unchanged genera
   assert.equal(c.row("google")!.generation, 1);
   assert.equal((await c.credentials(c.row("google")!)).refresh, "original");
 });
+
+test("read-only reconnect preserves the existing write grant while an expired operation is unresolved", async () => {
+  const { fixture } = await import("./support");
+  const { db, ledger, provider, input } = fixture();
+  provider.uncertain = true;
+  const r = await ledger.submit(input(), "g", "s", () => {});
+  db.run("UPDATE ops SET phase='review' WHERE id=?", r.operation);
+  db.run("UPDATE bookings SET state='needs_review',start=1 WHERE id=?", r.id);
+  const config = db.config();
+  config.file.host.calendars.destination = null;
+  db.save(config.file, config.revision, "owner", "switch");
+  const service = new Connections(db, {
+    PUBLIC_ORIGIN: "https://example.invalid",
+    CAPABILITY_KEY: random(),
+    CREDENTIAL_KEY: random(),
+  });
+  const previous = service.row("google")!;
+  await assert.rejects(
+    service.connect(
+      "google",
+      previous.identity,
+      { write: false },
+      [],
+      service.epoch("google"),
+      () => {},
+    ),
+    /destination_dependencies/,
+  );
+  assert.equal(service.row("google")!.secret, previous.secret);
+});

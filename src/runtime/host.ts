@@ -21,7 +21,10 @@ import {
   Fault,
   random,
   verifyPassword,
+  validSetup,
+  PasswordGate,
 } from "./security";
+import { archivePart, purgeArchive } from "./archive";
 import { backupOperation } from "./backup";
 import { Connections } from "./connections";
 import { Ledger, mutation, type Booking, type Op } from "./bookings";
@@ -59,7 +62,7 @@ export class HostObject extends DurableObject<Env> {
   db: Store;
   connections: Connections;
   ledger: Ledger;
-  loginBusy = false;
+  passwordGate = new PasswordGate();
   cards = new Map<string, Uint8Array<ArrayBuffer>>();
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -85,16 +88,18 @@ export class HostObject extends DurableObject<Env> {
     if (alarm === null || alarm > due) await this.ctx.storage.setAlarm(due);
   }
   async alarm() {
+    purgeArchive(this.db);
+    if (
+      this.db.one("SELECT 1 FROM sqlite_master WHERE name='restore_quarantine'")
+    )
+      return;
     const now = Date.now();
     for (const row of this.db.rows<Op>(
       "SELECT * FROM ops WHERE phase IN ('prepared','intent') AND due<=? ORDER BY due LIMIT 5",
       now,
     ))
       await this.ledger.execute(row.id);
-    for (const c of this.db.rows<{ booking: string }>(
-      "SELECT booking FROM conference WHERE state='pending' AND due<=? ORDER BY due LIMIT 4",
-      now,
-    ))
+    for (const c of this.ledger.dueConferences(now))
       await this.ledger.pollConference(c.booking);
     // Retain every charged current week and all unresolved allocations.
     this.db.run(
@@ -111,11 +116,18 @@ export class HostObject extends DurableObject<Env> {
       cutoff,
     ))
       this.ledger.redact(b.id, "system");
-    const next = this.db.one<{ due: number }>(
-      "SELECT min(due) due FROM (SELECT due FROM ops WHERE phase IN ('prepared','intent') UNION ALL SELECT due FROM conference WHERE state='pending')",
-    )?.due;
+    const next = this.ledger.nextWork();
+    const expires = this.db.one(
+      "SELECT 1 FROM sqlite_master WHERE name='archive_meta'",
+    )
+      ? this.db.one<{ expires: number }>("SELECT expires FROM archive_meta")
+          ?.expires
+      : null;
     await this.arm(
-      Math.max(Date.now() + 1000, Math.min(next || Infinity, Date.now() + day)),
+      Math.max(
+        Date.now() + 1000,
+        Math.min(next || Infinity, expires || Infinity, Date.now() + day),
+      ),
     );
   }
   async issue(
@@ -231,6 +243,23 @@ export class HostObject extends DurableObject<Env> {
     );
     this.db.budget("host", 600, 60000);
     this.db.budget("visitor:" + ip, 150, 60000);
+    if (get && p === "/readiness") {
+      const provided = req.headers.get("Authorization");
+      check(
+        this.env.READINESS_TOKEN &&
+          provided &&
+          (await digest(provided)) ===
+            (await digest("Bearer " + this.env.READINESS_TOKEN)),
+        "unauthorized",
+        401,
+      );
+      const schema = this.db.one<{ version: number }>(
+        "SELECT max(version) version FROM migrations",
+      )?.version;
+      check(validSetup(this.env) && schema === 2, "setup_required", 503);
+      this.db.writable();
+      return json({ ready: true, schema });
+    }
     if (isMcp) {
       const authorization = req.headers.get("Authorization") ?? "";
       check(/^Bearer [\w-]{43}$/.test(authorization), "unauthorized", 401);
@@ -275,7 +304,12 @@ export class HostObject extends DurableObject<Env> {
     const body = async () => {
       try {
         return JSON.parse(
-          await bounded(req, p === "/admin/restore" ? 5 * 1024 * 1024 : 131072),
+          await bounded(
+            req,
+            p.startsWith("/admin/archive/") || p === "/admin/restore"
+              ? 6 * 1024 * 1024
+              : 131072,
+          ),
         );
       } catch (e) {
         if (e instanceof Fault) throw e;
@@ -285,20 +319,16 @@ export class HostObject extends DurableObject<Env> {
     if (p === "/login" && !get) {
       this.db.budget("login-host", 20, 60000);
       this.db.budget("login-" + ip, 5, 60000);
-      check(!this.loginBusy, "rate_limited", 429);
       const { password } = z
         .strictObject({ password: z.string().max(256) })
         .parse(await body());
-      this.loginBusy = true;
-      try {
-        check(
-          await verifyPassword(this.env.OWNER_VERIFIER, password),
-          "unauthorized",
-          401,
-        );
-      } finally {
-        this.loginBusy = false;
-      }
+      check(
+        await this.passwordGate.verify(() =>
+          verifyPassword(this.env.OWNER_VERIFIER, password),
+        ),
+        "unauthorized",
+        401,
+      );
       const s = await this.issue(
         "owner",
         "owner",
@@ -377,6 +407,26 @@ export class HostObject extends DurableObject<Env> {
           synthetic: this.connections.synthetic,
         });
       }
+      if (get && p === "/admin/recovery-directory") {
+        check(
+          this.db.one(
+            "SELECT 1 FROM sqlite_master WHERE name='restore_quarantine'",
+          ),
+          "restore_required",
+          409,
+        );
+        const offset = z.coerce
+          .number()
+          .int()
+          .nonnegative()
+          .parse(url.searchParams.get("offset") ?? 0);
+        return json(
+          this.db.rows(
+            "SELECT b.id,b.event,b.state,b.destination,d.account,d.calendar FROM bookings b LEFT JOIN destinations d ON b.destination=d.id ORDER BY b.rowid LIMIT 100 OFFSET ?",
+            offset,
+          ),
+        );
+      }
       if (get && p === "/admin/export") return json(file);
       if (get && p === "/admin/tokens")
         return json(
@@ -411,12 +461,25 @@ export class HostObject extends DurableObject<Env> {
       check(!get, "not_found", 404);
       const v = await body();
       validate();
-      if (!["/admin/logout", "/admin/backup"].includes(p)) this.db.writable();
+      if (p.startsWith("/admin/archive/")) {
+        await this.arm(Date.now() + 3600000);
+        return json(
+          await archivePart(
+            this.db,
+            this.env.CREDENTIAL_KEY,
+            p.slice("/admin/archive/".length),
+            v,
+            validate,
+          ),
+        );
+      }
       if (p.startsWith("/admin/tools/")) {
         const t = tools[p.slice("/admin/tools/".length)];
         check(t, "not_found", 404);
+        if (!t.scope.endsWith(":read") || (v && v.refresh)) this.db.writable();
         return json(await t.call(v));
       }
+      if (!["/admin/logout", "/admin/backup"].includes(p)) this.db.writable();
       if (p === "/admin/logout") {
         this.db.run("DELETE FROM sessions WHERE hash=?", s.hash);
         return json({ ok: true }, 200, {
@@ -565,6 +628,12 @@ export class HostObject extends DurableObject<Env> {
       throw new Fault("not_found", 404);
     }
     if (p === "/draft" && !get) {
+      try {
+        const { s } = await this.session(req, "draft", false);
+        return json({ csrf: s.csrf });
+      } catch (e) {
+        if (!(e instanceof Fault) || e.status !== 401) throw e;
+      }
       const q = await this.issue("draft", crypto.randomUUID());
       return json({ csrf: q.csrf }, 200, { "Set-Cookie": q.cookie });
     }
@@ -589,24 +658,43 @@ export class HostObject extends DurableObject<Env> {
         "",
         b.start + b.duration * 60000 + 7 * day,
       );
-      return json({ csrf: q.csrf }, 200, { "Set-Cookie": q.cookie });
+      return json({ csrf: q.csrf, booking: b.id }, 200, {
+        "Set-Cookie": q.cookie,
+      });
     }
     if (p === "/status" || p.startsWith("/manage/")) {
       const draft = p === "/status",
         kind = draft ? "draft" : "manage";
       const { s, validate } = await this.session(req, kind, !get);
-      const b = draft
-        ? this.db.one<Booking>(
-            "SELECT * FROM bookings WHERE status=? ORDER BY rowid DESC LIMIT 1",
-            s.hash,
-          )
-        : this.ledger.booking(s.subject);
+      const expectedBooking = url.searchParams.get("booking");
+      if (!draft && expectedBooking)
+        check(s.subject === expectedBooking, "management_session_changed", 409);
+      const attempt = url.searchParams.get("attempt");
+      const candidates = draft
+        ? attempt
+          ? this.db.rows<Booking>(
+              "SELECT b.* FROM bookings b JOIN ops o ON b.id=o.booking WHERE b.status=? AND o.id=? AND o.kind='create'",
+              s.hash,
+              attempt,
+            )
+          : this.db.rows<Booking>(
+              "SELECT * FROM bookings WHERE status=? LIMIT 2",
+              s.hash,
+            )
+        : [];
+      check(
+        !draft || (attempt ? candidates.length === 1 : candidates.length <= 1),
+        "status_unavailable",
+        404,
+      );
+      const b = draft ? candidates[0] : this.ledger.booking(s.subject);
       if (draft && !b && get) return json({ state: "draft", csrf: s.csrf });
       if (b?.state === "cancelled" && !draft && get && p === "/manage/status")
         return json({ state: "cancelled", csrf: s.csrf });
       check(
         b &&
           (draft ||
+            (b.state === "cancelled" && !get && p === "/manage/mutate") ||
             (b.manage && b.start + b.duration * 60000 + 7 * day > Date.now())),
         "unauthorized",
         401,
@@ -628,25 +716,45 @@ export class HostObject extends DurableObject<Env> {
           "forbidden",
           403,
         );
+        if (b.state === "cancelled")
+          check(
+            q.kind === "cancel" &&
+              this.ledger.operation(q.request)?.booking === b.id,
+            "unauthorized",
+            401,
+          );
         const result = await this.ledger.submit(
           q,
           "guest:" + b.id,
           "",
           validate,
         );
+        if (result.phase === "failed")
+          return json(
+            result,
+            result.error === "booking_unavailable" ? 503 : 409,
+          );
         return json({ ...result, state: this.ledger.booking(b.id)!.state });
       }
       throw new Fault("not_found", 404);
     }
     const match = /^\/(invites|card)\/([\w-]{43})(?:\/(slots|book))?$/.exec(p);
+    const fallbackCard = () =>
+      new Response(null, {
+        status: 302,
+        headers: { ...baseHeaders, Location: url.origin + "/project.png" },
+      });
+    if (!match && get && p.startsWith("/card/")) return fallbackCard();
     check(match, "not_found", 404);
     const l = this.db.one<{ id: string }>(
       "SELECT id FROM shares WHERE key=?",
       match[2],
     );
+    if (!l && get && match[1] === "card") return fallbackCard();
     check(l, "unavailable", 404);
     const { file, revision } = this.db.config(),
       link = file.links.find((x) => x.id === l.id)?.config;
+    if (!link?.enabled && get && match[1] === "card") return fallbackCard();
     check(link?.enabled, "unavailable", 404);
     const lang = locale
         .catch(link.shareLocale)
@@ -743,7 +851,7 @@ export class HostObject extends DurableObject<Env> {
       }
       const result = await this.ledger.submit(m, s.hash, s.hash, validate);
       if (result.phase === "failed")
-        return json({ error: "booking_unavailable", ...result }, 409);
+        return json(result, result.error === "booking_unavailable" ? 503 : 409);
       return json(result, result.phase === "done" ? 201 : 202);
     }
     throw new Fault("not_found", 404);

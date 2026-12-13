@@ -157,7 +157,8 @@ export function Guest({
   previewLang?: Locale;
   previewHost?: string;
 }) {
-  const demo = /\/demo\/?$/.test(location.pathname) || Boolean(preview),
+  const demo =
+      /^(?:\/it)?\/demo\/?$/.test(location.pathname) || Boolean(preview),
     manage = location.pathname === "/manage",
     statusPage = location.pathname === "/status",
     key = location.pathname.split("/")[2] || "";
@@ -189,8 +190,38 @@ export function Guest({
     csrf = useRef(""),
     inflight = useRef(false),
     fragment = useRef(location.hash.slice(1));
+  const managePath = (path: string) => {
+    const booking = new URLSearchParams(location.search).get("booking");
+    return (
+      "/manage/" +
+      path +
+      (booking ? "?booking=" + encodeURIComponent(booking) : "")
+    );
+  };
+  const receiptPath = () => {
+    const id =
+      new URLSearchParams(location.search).get("attempt") ||
+      sessionStorage.getItem("overlap.attempt.id");
+    return id ? "/status?attempt=" + encodeURIComponent(id) : "/status";
+  };
+  const detailsHeading = useRef<HTMLHeadingElement>(null),
+    choicesHeading = useRef<HTMLHeadingElement>(null);
+  const returnFocus = useRef(false);
+  const [stale, setStale] = useState(false);
   const [details, setDetails] = useState(false),
     [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (details) detailsHeading.current?.focus();
+    else if (returnFocus.current) {
+      returnFocus.current = false;
+      const selected =
+        start &&
+        document.querySelector<HTMLButtonElement>(
+          '[data-slot="' + start + '"]',
+        );
+      (selected || choicesHeading.current)?.focus();
+    }
+  }, [details, start]);
   const act = async (fn: () => Promise<void>) => {
     if (inflight.current) return;
     inflight.current = true;
@@ -199,7 +230,26 @@ export function Guest({
     try {
       await fn();
     } catch (e) {
-      setError(e instanceof ApiError ? e.code : "unavailable");
+      if (
+        e instanceof ApiError &&
+        ["slot_changed", "stale_revision"].includes(e.code)
+      ) {
+        setStale(true);
+        returnFocus.current = true;
+        setDetails(false);
+        setStart(null);
+        request.current = "";
+        sessionStorage.removeItem("overlap.attempt.link");
+        sessionStorage.removeItem("overlap.attempt.id");
+        setAttempt((a) => a + 1);
+      } else {
+        if (e instanceof ApiError && e.code === "booking_unavailable") {
+          request.current = "";
+          sessionStorage.removeItem("overlap.attempt.link");
+          sessionStorage.removeItem("overlap.attempt.id");
+        }
+        setError(e instanceof ApiError ? e.code : "unavailable");
+      }
     } finally {
       inflight.current = false;
       setBusy(false);
@@ -238,10 +288,18 @@ export function Guest({
         if (manage && fragment.current) {
           const secret = fragment.current;
           history.replaceState(null, "", location.pathname + location.search);
-          await api("/manage/exchange", { secret });
+          const exchange = await api<{ booking: string }>("/manage/exchange", {
+            secret,
+          });
+          const nextUrl = new URL(location.href);
+          nextUrl.searchParams.set("booking", exchange.booking);
+          history.replaceState(null, "", nextUrl);
+
           fragment.current = "";
         }
-        const r = await api<Receipt>(manage ? "/manage/status" : "/status");
+        const r = await api<Receipt>(
+          manage ? managePath("status") : receiptPath(),
+        );
         if (live) {
           csrf.current = r.csrf;
           setReceipt(r);
@@ -253,12 +311,19 @@ export function Guest({
       if (live) setInvite(inv);
       if (sessionStorage.getItem("overlap.attempt.link") === inv.id) {
         try {
-          const status = await api<Receipt>("/status");
+          const status = await api<Receipt>(receiptPath());
           if (live && status.link === inv.id && status.state !== "draft") {
             csrf.current = status.csrf;
             setReceipt(status);
             sessionStorage.removeItem("overlap.attempt.link");
-            history.replaceState(null, "", "/status?lang=" + lang);
+            history.replaceState(
+              null,
+              "",
+              receiptPath() +
+                (receiptPath().includes("?") ? "&" : "?") +
+                "lang=" +
+                lang,
+            );
           }
         } catch {
           /* A draft may have expired. */
@@ -289,9 +354,11 @@ export function Guest({
           ),
           revision: 1,
         };
-      const route = moving ? "/manage/slots" : base + "/slots";
+      const route = moving ? managePath("slots") : base + "/slots";
       return api<{ slots: number[]; revision: number }>(
-        route + "?" + new URLSearchParams({ date, zone: tz }),
+        route +
+          (route.includes("?") ? "&" : "?") +
+          new URLSearchParams({ date, zone: tz }),
         undefined,
         undefined,
         controller.signal,
@@ -328,7 +395,7 @@ export function Guest({
     )
       return;
     const id = setTimeout(() => {
-      void api<Receipt>(manage ? "/manage/status" : "/status")
+      void api<Receipt>(manage ? managePath("status") : receiptPath())
         .then((r) => {
           setFresh(receipt.state === "pending" && r.state === "confirmed");
           setReceipt(r);
@@ -338,28 +405,34 @@ export function Guest({
     return () => clearTimeout(id);
   }, [receipt, demo, manage]);
   const showError = () =>
-    error === "paused"
-      ? t("Booking is paused.", "Le prenotazioni sono sospese.")
-      : error === "slot_changed" || error === "stale_revision"
-        ? t(
-            "That time changed. Choose an available time again.",
-            "La disponibilità è cambiata. Scegli un nuovo orario.",
-          )
-        : error === "unauthorized"
+    error === "booking_unavailable" || error === "unavailable"
+      ? t(
+          "We cannot verify availability right now. Try again shortly.",
+          "Al momento non possiamo verificare la disponibilità. Riprova tra poco.",
+        )
+      : error === "paused"
+        ? t("Booking is paused.", "Le prenotazioni sono sospese.")
+        : error === "slot_changed" || error === "stale_revision"
           ? t(
-              "Open the management link from your invitation.",
-              "Apri il link di gestione dal tuo invito.",
+              "That time changed. Choose an available time again.",
+              "La disponibilità è cambiata. Scegli un nuovo orario.",
             )
-          : error.startsWith("challenge")
+          : error === "unauthorized"
             ? t(
-                "Complete the verification and retry.",
-                "Completa la verifica e riprova.",
+                "Open the management link from your invitation.",
+                "Apri il link di gestione dal tuo invito.",
               )
-            : t(
-                "This request is unavailable. Try again shortly.",
-                "Richiesta non disponibile. Riprova tra poco.",
-              );
+            : error.startsWith("challenge")
+              ? t(
+                  "Complete the verification and retry.",
+                  "Completa la verifica e riprova.",
+                )
+              : t(
+                  "This request is unavailable. Try again shortly.",
+                  "Richiesta non disponibile. Riprova tra poco.",
+                );
   const choose = (value: number) => {
+    setStale(false);
     setStart(value);
     setDetails(true);
     request.current = "";
@@ -400,7 +473,7 @@ export function Guest({
     let r: Receipt;
     if (moving && receipt) {
       await api(
-        "/manage/mutate",
+        managePath("mutate"),
         {
           kind: "move",
           booking: receipt.id,
@@ -413,41 +486,38 @@ export function Guest({
         },
         csrf.current,
       );
-      r = await api<Receipt>("/manage/status");
+      r = await api<Receipt>(managePath("status"));
     } else {
       if (!csrf.current) {
         const q = await api<{ csrf: string }>("/draft", {});
         csrf.current = q.csrf;
       }
       sessionStorage.setItem("overlap.attempt.link", i!.id);
-      try {
-        await api(
-          base + "/book",
-          {
-            kind: "create",
-            link: i!.id,
-            revision,
-            start,
-            request: request.current,
-            confirmed: true,
-            guest: { ...guest, zone: tz, locale: lang },
-            challenge,
-          },
-          csrf.current,
-        );
-      } catch (e) {
-        if (
-          e instanceof ApiError &&
-          ["slot_changed", "stale_revision"].includes(e.code)
-        ) {
-          setDetails(false);
-          setAttempt((a) => a + 1);
-        }
-        throw e;
-      }
-      history.replaceState(null, "", "/status?lang=" + lang);
+      sessionStorage.setItem("overlap.attempt.id", request.current);
+      await api(
+        base + "/book",
+        {
+          kind: "create",
+          link: i!.id,
+          revision,
+          start,
+          request: request.current,
+          confirmed: true,
+          guest: { ...guest, zone: tz, locale: lang },
+          challenge,
+        },
+        csrf.current,
+      );
+      history.replaceState(
+        null,
+        "",
+        receiptPath() +
+          (receiptPath().includes("?") ? "&" : "?") +
+          "lang=" +
+          lang,
+      );
       sessionStorage.removeItem("overlap.attempt.link");
-      r = await api<Receipt>("/status");
+      r = await api<Receipt>(receiptPath());
     }
     csrf.current = r.csrf;
     setReceipt(r);
@@ -459,7 +529,7 @@ export function Guest({
     if (!receipt) return;
     if (!demo) {
       const q = await api<{ state: string; phase: string }>(
-        "/manage/mutate",
+        managePath("mutate"),
         {
           kind: "cancel",
           booking: receipt.id,
@@ -525,7 +595,7 @@ export function Guest({
           </nav>
         </header>
       )}
-      <main className="guest-shell" data-preset={invite?.theme}>
+      <main lang={lang} className="guest-shell" data-preset={invite?.theme}>
         <aside className="invite-panel">
           <img src="/mark.svg" alt="" />
           {demo && (
@@ -735,10 +805,16 @@ export function Guest({
                 void act(submit);
               }}
             >
-              <button type="button" onClick={() => setDetails(false)}>
+              <button
+                type="button"
+                onClick={() => {
+                  returnFocus.current = true;
+                  setDetails(false);
+                }}
+              >
                 ← {t("Change time", "Cambia orario")}
               </button>
-              <h2>
+              <h2 ref={detailsHeading} tabIndex={-1}>
                 {moving
                   ? t("Confirm new time", "Conferma nuovo orario")
                   : t("Your details", "I tuoi dati")}
@@ -807,11 +883,27 @@ export function Guest({
             </form>
           ) : (
             <>
-              <h2>
+              <h2 ref={choicesHeading} tabIndex={-1}>
                 {moving
                   ? t("Choose a new time", "Scegli un nuovo orario")
                   : t("Find a time", "Trova un orario")}
               </h2>
+              {stale && (
+                <Notice>
+                  {t(
+                    "That time changed. Choose an available time again.",
+                    "La disponibilità è cambiata. Scegli un nuovo orario.",
+                  )}
+                </Notice>
+              )}
+              {!loading && visible.length > 0 && (
+                <div className="quick-time">
+                  <button onClick={() => choose(visible[0])}>
+                    {t("Pick earliest time", "Scegli il primo orario")} ·{" "}
+                    {label(visible[0])} · {clock(visible[0])}
+                  </button>
+                </div>
+              )}
               <div className="controls">
                 {zoneField}
                 <Field label={t("Starting date", "Data iniziale")}>
@@ -869,12 +961,6 @@ export function Guest({
                             </button>
                           ))}
                         </div>
-                        <div className="quick-time">
-                          <button onClick={() => choose(visible[0])}>
-                            {t("Pick earliest time", "Scegli il primo orario")}{" "}
-                            →
-                          </button>
-                        </div>
                         <div className="slot-grid">
                           {active &&
                             groups.get(active)?.map((ms) => {
@@ -882,18 +968,17 @@ export function Guest({
                                 hour: "2-digit",
                                 minute: "2-digit",
                               });
-                              const repeated = groups
-                                .get(active)!
-                                .some(
-                                  (s) =>
-                                    s !== ms &&
-                                    fmt(s, {
-                                      hour: "2-digit",
-                                      minute: "2-digit",
-                                    }) === time,
-                                );
+                              const repeated = groups.get(active)!.some(
+                                (s) =>
+                                  s !== ms &&
+                                  fmt(s, {
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                  }) === time,
+                              );
                               return (
                                 <button
+                                  data-slot={ms}
                                   aria-label={clock(ms)}
                                   key={ms}
                                   onClick={() => choose(ms)}

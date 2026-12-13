@@ -106,7 +106,11 @@ export class Google {
     }
     throw new Fault("calendar_limit", 422);
   }
-  async busy(ids: string[], [from, to]: Interval): Promise<Interval[]> {
+  async busy(
+    ids: string[],
+    [from, to]: Interval,
+    checked?: (id: string, complete: boolean) => void,
+  ): Promise<Interval[]> {
     const data = await payload<{
       timeMin: string;
       timeMax: string;
@@ -126,20 +130,24 @@ export class Google {
       "incomplete_busy",
       503,
     );
-    return ids.flatMap((id) => {
-      const calendar = data.calendars?.[id];
-      check(
-        calendar && !calendar.errors?.length && Array.isArray(calendar.busy),
-        "incomplete_busy",
-        503,
+    const intervals: Interval[] = [];
+    let complete = true;
+    for (const id of ids) {
+      const row = data.calendars?.[id];
+      const ranges = Array.isArray(row?.busy)
+        ? row.busy.map(
+            (v) => [Date.parse(v?.start), Date.parse(v?.end)] as Interval,
+          )
+        : null;
+      const valid = Boolean(
+        row && !row.errors?.length && ranges && ranges.every(([a, b]) => a < b),
       );
-      return calendar.busy.map(({ start, end }): Interval => {
-        const a = Date.parse(start),
-          b = Date.parse(end);
-        check(a < b, "incomplete_busy", 503);
-        return [a, b];
-      });
-    });
+      checked?.(id, valid);
+      if (valid) intervals.push(...ranges!);
+      else complete = false;
+    }
+    check(complete, "incomplete_busy", 503);
+    return intervals;
   }
   path(intent: EventIntent) {
     return "calendars/" + encodeURIComponent(intent.destination) + "/events";
@@ -378,9 +386,39 @@ export function expandedBusy(
     const e = new ICAL.Event(c),
       startZone = clockZone(c, "dtstart", zone),
       endZone = clockZone(c, "dtend", startZone);
-    const skip = exceptions.get(e.uid);
+    const skip = exceptions.get(e.uid) ?? new Set<number>();
+    for (const prop of c.getAllProperties("exdate")) {
+      for (const value of prop.getValues()) {
+        check(value instanceof ICAL.Time, "unsupported_recurrence", 503);
+        skip.add(epoch(value, prop.getFirstParameter("tzid") || startZone));
+      }
+    }
+    const duration = c.getFirstPropertyValue(
+      "duration",
+    ) as ICAL.Duration | null;
+    const finishAt = (at: ICAL.Time) => {
+      const finish = at.clone();
+      if (duration) {
+        check(!duration.isNegative, "incomplete_busy", 503);
+        finish.adjust(duration.weeks * 7 + duration.days, 0, 0, 0);
+        return (
+          epoch(finish, startZone) +
+          (duration.hours * 3600 + duration.minutes * 60 + duration.seconds) *
+            1000
+        );
+      }
+      if (at.isDate) {
+        finish.addDuration(e.duration);
+        return epoch(finish, endZone);
+      }
+      return (
+        epoch(at, startZone) +
+        epoch(e.endDate, endZone) -
+        epoch(e.startDate, startZone)
+      );
+    };
     const start = epoch(e.startDate, startZone),
-      end = epoch(e.endDate, endZone);
+      end = finishAt(e.startDate);
     check(start < end, "incomplete_busy", 503);
     if (!e.isRecurring()) {
       if (!skip?.has(start)) append(start, end);
@@ -401,18 +439,17 @@ export function expandedBusy(
         503,
       );
     }
+    if (!skip.has(start)) append(start, end);
+    skip.add(start);
     const iterator = e.iterator();
     let occurrence: ICAL.Time;
     while ((occurrence = iterator.next())) {
       check(--remaining >= 0, "recurrence_limit", 503);
       const a = epoch(occurrence, startZone);
       if (a >= range[1]) break;
-      if (skip?.has(a)) continue;
-      if (occurrence.isDate) {
-        const finish = occurrence.clone();
-        finish.addDuration(e.duration);
-        append(a, epoch(finish, endZone));
-      } else append(a, a + end - start);
+      if (skip.has(a)) continue;
+      append(a, finishAt(occurrence));
+      skip.add(a);
     }
   }
   return out;

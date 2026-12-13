@@ -75,3 +75,24 @@ test("publication rejects mixed or incomplete active deployment evidence", async
   );
   assert.throws(() => activeVersion({}));
 });
+
+test("self-host runtime and static configuration use the chosen origin on installation and repeat upgrade", async () => {
+  // @ts-expect-error Shared build configuration is a standalone Node module.
+  const { installationConfig } = await import("../scripts/install-config.mjs");
+  const { readFileSync } = await import("node:fs"),
+    template = JSON.parse(readFileSync("wrangler.json", "utf8"));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const config = installationConfig(
+      template,
+      "https://calendar.example.invalid",
+      "meeting-fixture",
+    );
+    assert.equal(config.vars.PUBLIC_ORIGIN, "https://calendar.example.invalid");
+    assert.equal(config.name, "meeting-fixture");
+    assert.equal(config.keep_vars, true);
+    assert.deepEqual(config.durable_objects, template.durable_objects);
+  }
+  assert.throws(() =>
+    installationConfig(template, "http://localhost:8787", "test"),
+  );
+});

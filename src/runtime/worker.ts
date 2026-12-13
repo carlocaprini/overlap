@@ -56,59 +56,67 @@ export default {
       const key = path.split("/")[2];
       const lookup = new URL("/api/v1/invites/" + encodeURIComponent(key), url);
       lookup.search = url.search;
-      const r = await host.fetch(new Request(lookup, req));
-      if (r.ok) {
-        const p = (await r.json()) as {
-          canonical: string;
-          preview: boolean;
-          lang: string;
-          title: string;
-          socialTitle: string;
-          description: string;
-          socialDescription: string;
-          alt: string;
-          image: string;
-        };
-        lang = p.lang;
-        const title = p.preview ? p.socialTitle : "Overlap",
-          description = p.preview ? p.socialDescription : "",
-          image = p.preview ? p.image : url.origin + "/project.png";
-        const canonical = p.canonical;
-        head =
-          "<title>" +
-          escape(title) +
-          '</title><link rel="canonical" href="' +
-          escape(canonical) +
+      const r = await host.fetch(
+        new Request(lookup, { method: "GET", headers: req.headers }),
+      );
+      const p = r.ok
+        ? ((await r.json()) as {
+            canonical: string;
+            preview: boolean;
+            lang: string;
+            socialTitle: string;
+            socialDescription: string;
+            alt: string;
+            image: string;
+          })
+        : {
+            canonical: url.origin + "/",
+            preview: false,
+            lang: url.searchParams.get("lang") === "it" ? "it" : "en",
+            socialTitle: "Overlap",
+            socialDescription: "",
+            alt: "Overlap",
+            image: url.origin + "/project.png",
+          };
+      lang = p.lang;
+      const title = p.preview ? p.socialTitle : "Overlap",
+        description = p.preview ? p.socialDescription : "",
+        image = p.preview ? p.image : url.origin + "/project.png";
+      const canonical = p.canonical;
+      head =
+        "<title>" +
+        escape(title) +
+        '</title><link rel="canonical" href="' +
+        escape(canonical) +
+        '">';
+      for (const [name, value] of Object.entries({
+        description,
+        "og:type": "website",
+        "og:title": title,
+        "og:description": description,
+        "og:locale": lang === "it" ? "it_IT" : "en_US",
+        "og:locale:alternate": lang === "it" ? "en_US" : "it_IT",
+        "og:url": canonical,
+        "og:site_name": "Overlap",
+        "og:image": image,
+        "og:image:type": "image/png",
+        "og:image:alt": p.preview ? p.alt : "Overlap",
+        "og:image:width": p.preview ? "600" : "1200",
+        "og:image:height": p.preview ? "315" : "630",
+        "twitter:card": "summary_large_image",
+        "twitter:title": title,
+        "twitter:description": description,
+        "twitter:image": image,
+        "twitter:image:alt": p.preview ? p.alt : "Overlap",
+      }))
+        head +=
+          "<meta " +
+          (name.startsWith("og:") ? "property" : "name") +
+          '="' +
+          name +
+          '" content="' +
+          escape(value) +
           '">';
-        for (const [name, value] of Object.entries({
-          description,
-          "og:type": "website",
-          "og:title": title,
-          "og:description": description,
-          "og:locale": lang === "it" ? "it_IT" : "en_US",
-          "og:locale:alternate": lang === "it" ? "en_US" : "it_IT",
-          "og:url": canonical,
-          "og:site_name": "Overlap",
-          "og:image": image,
-          "og:image:type": "image/png",
-          "og:image:alt": p.preview ? p.alt : "Overlap",
-          "og:image:width": p.preview ? "600" : "1200",
-          "og:image:height": p.preview ? "315" : "630",
-          "twitter:card": "summary_large_image",
-          "twitter:title": title,
-          "twitter:description": description,
-          "twitter:image": image,
-          "twitter:image:alt": p.preview ? p.alt : "Overlap",
-        }))
-          head +=
-            "<meta " +
-            (name.startsWith("og:") ? "property" : "name") +
-            '="' +
-            name +
-            '" content="' +
-            escape(value) +
-            '">';
-      }
     }
     const body = (await html.text())
       .replace(/<!--overlap-meta-->[\s\S]*?<!--end-meta-->/, () => head)

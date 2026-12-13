@@ -13,6 +13,7 @@ export async function backupOperation(
   const tables = [
     "config",
     "shares",
+    "destinations",
     "bookings",
     "holds",
     "ops",
@@ -74,11 +75,11 @@ export async function backupOperation(
     file.host.calendars = { destination: null, google: [], icloud: [] };
     for (const row of file.links) row.config.enabled = false;
     db.save(file, 1, "owner", "restore");
-    for (const t of ["bookings", "holds", "ops"] as const) {
+    for (const t of ["destinations", "bookings", "holds", "ops"] as const) {
       const cols = db
         .rows<{ name: string }>("PRAGMA table_info(" + t + ")")
         .map((c) => c.name);
-      for (const row of backup.snapshot[t]) {
+      for (const row of backup.snapshot[t] ?? []) {
         if (t === "bookings")
           Object.assign(row, {
             manage: "",
@@ -101,6 +102,9 @@ export async function backupOperation(
         );
       }
     }
+    db.run("DELETE FROM grants");
+    db.run("UPDATE tokens SET revoked=1");
+    db.run("DELETE FROM sessions WHERE kind<>'owner'");
     db.run("CREATE TABLE restore_quarantine(created INTEGER NOT NULL)");
     db.run("INSERT INTO restore_quarantine VALUES(?)", Date.now());
   });

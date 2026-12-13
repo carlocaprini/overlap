@@ -69,8 +69,8 @@ export class Mock implements Provider {
     await this.afterWrite?.();
   }
 }
-export function fixture() {
-  const db = store();
+export function fixture(path = ":memory:") {
+  const db = store(path);
   db.run(
     "INSERT INTO connections VALUES('google','synthetic','','1',?,'verified',0)",
     JSON.stringify([{ id: "destination", owner: true }]),

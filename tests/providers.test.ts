@@ -196,3 +196,34 @@ test("bounded DAV recurrence replaces moved occurrences, excludes cancelled date
     "2026-04-02T08:00:00.000Z",
   ]);
 });
+
+test("RDATE-only series includes DTSTART, observing exceptions and civil-day durations", () => {
+  const bounds: [number, number] = [
+    Date.UTC(2026, 9, 20),
+    Date.UTC(2026, 9, 29),
+  ];
+  const base = [
+    "DTSTART;TZID=Europe/Rome:20261022T120000",
+    "DURATION:P1D",
+    "RDATE;TZID=Europe/Rome:20261024T120000",
+  ];
+  const rows = expandedBusy(ics(base), "UTC", bounds);
+  assert.deepEqual(rows, [
+    [Date.UTC(2026, 9, 22, 10), Date.UTC(2026, 9, 23, 10)],
+    [Date.UTC(2026, 9, 24, 10), Date.UTC(2026, 9, 25, 11)],
+  ]);
+  assert.deepEqual(
+    expandedBusy(
+      ics([...base, "EXDATE;TZID=Europe/Rome:20261022T120000"]),
+      "UTC",
+      bounds,
+    ),
+    rows.slice(1),
+  );
+  const hourly = expandedBusy(
+    ics(base.map((v) => (v === "DURATION:P1D" ? "DURATION:PT24H" : v))),
+    "UTC",
+    bounds,
+  );
+  assert.equal(hourly[1][1] - hourly[1][0], 24 * 3600000);
+});

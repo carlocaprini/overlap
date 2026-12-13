@@ -50,6 +50,35 @@ function selected(secret: string, id: string) {
   check(key.length === 32, "invalid_keyring", 503);
   return key;
 }
+export function validSetup(env: {
+  OWNER_VERIFIER?: string;
+  CREDENTIAL_KEY: string;
+  CAPABILITY_KEY: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  TURNSTILE_SITE_KEY?: string;
+  TURNSTILE_SECRET?: string;
+  LOCAL_FIXTURES?: string;
+}) {
+  try {
+    const keys = [env.CREDENTIAL_KEY, env.CAPABILITY_KEY].map((v) =>
+      encode(selected(v, keyring(v).active)),
+    );
+    return (
+      keys[0] !== keys[1] &&
+      /^scrypt1\.[\w-]{22}\.[\w-]{43}$/.test(env.OWNER_VERIFIER ?? "") &&
+      Boolean(
+        env.GOOGLE_CLIENT_ID &&
+        env.GOOGLE_CLIENT_SECRET &&
+        env.TURNSTILE_SITE_KEY &&
+        env.TURNSTILE_SECRET &&
+        env.LOCAL_FIXTURES !== "true",
+      )
+    );
+  } catch {
+    return false;
+  }
+}
 export function capabilitySalt(secret: string) {
   return keyring(secret).active + "." + random();
 }
@@ -119,6 +148,18 @@ export async function unseal<T>(
       ),
     ),
   );
+}
+export class PasswordGate {
+  private active = false;
+  async verify(work: () => Promise<boolean>) {
+    check(!this.active, "rate_limited", 429);
+    this.active = true;
+    try {
+      return await work();
+    } finally {
+      this.active = false;
+    }
+  }
 }
 export async function verifyPassword(
   verifier: string | undefined,

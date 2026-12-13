@@ -22,6 +22,10 @@ for (const config of [
         }),
       ).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
+      if (config.width < 400)
+        await expect(
+          page.getByRole("button", { name: /Pick earliest|Scegli il primo/ }),
+        ).toBeInViewport({ ratio: 1 });
       expect(
         await page.evaluate(
           () => document.documentElement.scrollWidth <= innerWidth,

@@ -117,3 +117,62 @@ test("an observed wrong attendee or interval never confirms an ambiguous insert"
   assert.equal(ledger.operation(r.operation)?.phase, "intent");
   assert.equal(db.rows("SELECT * FROM holds").length, 1);
 });
+
+test("multipart encrypted archive restores a consistent ledger beyond 10,000 rows, with original calendar identities", async () => {
+  const { archivePart } = await import("../src/runtime/archive");
+  const { db, ledger, provider, input } = fixture(),
+    key = random();
+  provider.uncertain = true;
+  const pending = await ledger.submit(input(), "g", "s", ok);
+  db.run(
+    "INSERT INTO destinations VALUES('destination','fixture-account','old-calendar')",
+  );
+  db.run(
+    "INSERT INTO destinations VALUES('latest','fixture-account','new-calendar')",
+  );
+  db.run(
+    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10100) INSERT INTO requests SELECT 'r'||i,'actor','fp',json_object('text', printf('%0400d',i)) FROM n",
+  );
+  const dest = store();
+  const exported = await archivePart(db, key, "export-start", {}, ok);
+  const { manifest, pages } = exported as { manifest: string; pages: number };
+  const part = (op: string, fields = {}) =>
+    archivePart(dest, key, op, { manifest, ...fields }, ok);
+  await part("import-start", { confirmIsolation: true });
+  db.run("DELETE FROM requests WHERE id='r1'");
+  for (let page = 0; page < pages; page++) {
+    const { envelope } = (await archivePart(
+      db,
+      key,
+      "export-page",
+      { manifest, page },
+      ok,
+    )) as { envelope: string };
+    if (page === 0) {
+      await assert.rejects(part("import-page", { page: 1, envelope }));
+      await assert.rejects(part("import-end"), /incomplete_archive/);
+      assert.equal(dest.config().revision, 1);
+    }
+    await part("import-page", { page, envelope });
+    if (page === 0) await part("import-page", { page, envelope });
+  }
+  await part("import-end");
+  assert.equal(
+    dest.one<{ n: number }>("SELECT count(*) n FROM requests")!.n,
+    10100,
+  );
+  assert.equal(
+    dest.one<{ calendar: string }>(
+      "SELECT d.calendar FROM bookings b JOIN destinations d ON b.destination=d.id WHERE b.id=?",
+      pending.id,
+    )!.calendar,
+    "old-calendar",
+  );
+  assert.ok(dest.one("SELECT 1 FROM holds WHERE booking=?", pending.id));
+  assert.equal(
+    dest.one<{ phase: string }>("SELECT phase FROM ops")!.phase,
+    "review",
+  );
+  assert.equal(dest.rows("SELECT * FROM connections").length, 0);
+  assert.throws(() => dest.writable(), /quarantine/);
+});

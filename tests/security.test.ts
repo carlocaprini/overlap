@@ -125,3 +125,39 @@ test("MCP link parity, exact replay, read/write separation and all-or-nothing up
     2,
   );
 });
+
+test("the password verification slot releases on success and failure", async () => {
+  const { PasswordGate, validSetup } = await import("../src/runtime/security");
+  const gate = new PasswordGate();
+  let finish!: (v: boolean) => void;
+  const first = gate.verify(() => new Promise((r) => (finish = r)));
+  let secondRan = false;
+  await assert.rejects(
+    gate.verify(async () => {
+      secondRan = true;
+      return true;
+    }),
+    /rate_limited/,
+  );
+  assert.equal(secondRan, false);
+  finish(true);
+  assert.equal(await first, true);
+  await assert.rejects(
+    gate.verify(async () => {
+      throw Error("test failure");
+    }),
+  );
+  assert.equal(await gate.verify(async () => false), false);
+  const env = {
+    CREDENTIAL_KEY: random(),
+    CAPABILITY_KEY: random(),
+    OWNER_VERIFIER: "scrypt1." + "A".repeat(22) + "." + "A".repeat(43),
+    GOOGLE_CLIENT_ID: "fixture",
+    GOOGLE_CLIENT_SECRET: "fixture",
+    TURNSTILE_SITE_KEY: "fixture",
+    TURNSTILE_SECRET: "fixture",
+  };
+  assert.equal(validSetup(env), true);
+  assert.equal(validSetup({ ...env, CREDENTIAL_KEY: "bad" }), false);
+  assert.equal(validSetup({ ...env, OWNER_VERIFIER: undefined }), false);
+});

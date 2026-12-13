@@ -34,7 +34,7 @@ export async function mcp(
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     try {
       const t = tools[params.name];
-      if (!t || !allowed.includes(t.scope)) throw new Fault("forbidden", 403);
+      if (!t) throw new Fault("forbidden", 403);
       const data = await t.call(params.arguments ?? {});
       return { content: [{ type: "text", text: JSON.stringify(data) }] };
     } catch (e) {

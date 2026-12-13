@@ -1,7 +1,17 @@
 import { defineConfig } from "@playwright/test";
 import { randomBytes } from "node:crypto";
 process.env.OVERLAP_TEST_PASSWORD ||= randomBytes(24).toString("base64url");
+const suites = ["access", "flows", "parity", "visual"].map((name, i) => ({
+  name,
+  port: 8791 + i,
+  url: "http://127.0.0.1:" + (8791 + i),
+}));
 export default defineConfig({
+  projects: suites.map((s) => ({
+    name: s.name,
+    testMatch: s.name + ".spec.ts",
+    use: { baseURL: s.url },
+  })),
   testDir: "tests/e2e",
   snapshotPathTemplate: "{testDir}/visual/{arg}{ext}",
   expect: {
@@ -16,19 +26,20 @@ export default defineConfig({
   timeout: 60000,
   reporter: "list",
   use: {
-    baseURL: "http://127.0.0.1:8791",
     viewport: { width: 1280, height: 840 },
     trace: "off",
     timezoneId: "UTC",
   },
-  webServer: {
+  webServer: suites.map((s) => ({
     command: "node scripts/local.mjs --test",
-    url: "http://127.0.0.1:8791",
+    url: s.url,
     reuseExistingServer: false,
     timeout: 60000,
     env: {
+      OVERLAP_TEST_PORT: String(s.port),
       WRANGLER_SEND_METRICS: "false",
+      WRANGLER_HIDE_BANNER: "true",
       WRANGLER_LOG_PATH: ".wrangler/logs",
     },
-  },
+  })),
 });

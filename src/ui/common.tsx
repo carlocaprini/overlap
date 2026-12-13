@@ -224,6 +224,12 @@ export function Home() {
       </main>
       <footer>
         <Brand />
+        <a href={repo + "/graphs/contributors"}>
+          {t(
+            "Built by Overlap contributors",
+            "Realizzato dai contributori di Overlap",
+          )}
+        </a>
         <a href={repo + "/blob/main/LICENSE"}>MIT</a>
         <a href={repo + "/issues"}>{t("Feedback", "Segnalazioni")}</a>
       </footer>
