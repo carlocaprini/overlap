@@ -1,0 +1,225 @@
+import { emptyConfig, fileSchema, type Config } from "../domain/config";
+import { check, random } from "./security";
+export type Bind = string | number | null;
+export interface SQL {
+  exec<T = Record<string, Bind>>(query: string, ...args: Bind[]): Iterable<T>;
+}
+export class Store {
+  constructor(
+    public sql: SQL,
+    public tx: <T>(fn: () => T) => T,
+  ) {}
+  rows<T>(query: string, ...args: Bind[]) {
+    return Array.from(this.sql.exec<T>(query, ...args));
+  }
+  one<T>(query: string, ...args: Bind[]) {
+    return this.rows<T>(query, ...args)[0];
+  }
+  run(query: string, ...args: Bind[]) {
+    this.sql.exec(query, ...args);
+  }
+  migrate() {
+    this.tx(() => {
+      this.run(
+        "CREATE TABLE IF NOT EXISTS migrations(version INTEGER PRIMARY KEY)",
+      );
+      const version = this.one<{ v: number }>(
+        "SELECT max(version) v FROM migrations",
+      )?.v;
+      check(!version || version === 1, "unsupported_schema", 503);
+      if (version) return;
+      this
+        .run(`CREATE TABLE config(singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL, body TEXT NOT NULL);
+        CREATE TABLE shares(id TEXT PRIMARY KEY, key TEXT UNIQUE NOT NULL);
+        CREATE TABLE connection_epochs(provider TEXT PRIMARY KEY,generation INTEGER NOT NULL);
+        CREATE TABLE source_health(source TEXT PRIMARY KEY,health TEXT NOT NULL,checked INTEGER NOT NULL,last_success INTEGER);
+        CREATE TABLE connections(provider TEXT PRIMARY KEY CHECK(provider IN ('google','icloud')),identity TEXT NOT NULL,secret TEXT NOT NULL,generation INTEGER NOT NULL,sources TEXT NOT NULL,health TEXT NOT NULL,checked INTEGER);
+        CREATE TABLE sessions(hash TEXT PRIMARY KEY, kind TEXT NOT NULL, subject TEXT NOT NULL, csrf TEXT NOT NULL, generation TEXT NOT NULL,expires INTEGER NOT NULL,idle INTEGER NOT NULL);
+        CREATE TABLE grants(hash TEXT PRIMARY KEY,session TEXT NOT NULL,body TEXT NOT NULL,expires INTEGER NOT NULL);
+        CREATE TABLE tokens(id TEXT PRIMARY KEY,name TEXT NOT NULL,hash TEXT NOT NULL UNIQUE,scopes TEXT NOT NULL,expires INTEGER NOT NULL,created INTEGER NOT NULL,revoked INTEGER NOT NULL DEFAULT 0,used INTEGER);
+        CREATE TABLE audit(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,actor TEXT NOT NULL,channel TEXT NOT NULL,label TEXT NOT NULL,action TEXT NOT NULL,resource TEXT NOT NULL,outcome TEXT NOT NULL,correlation TEXT NOT NULL);
+        CREATE INDEX audit_time ON audit(at);
+        CREATE TABLE budgets(key TEXT PRIMARY KEY,until INTEGER NOT NULL,count INTEGER NOT NULL);
+        CREATE TABLE bookings(id TEXT PRIMARY KEY,link TEXT NOT NULL,version INTEGER NOT NULL,state TEXT NOT NULL,start INTEGER NOT NULL,duration INTEGER NOT NULL,before INTEGER NOT NULL,after INTEGER NOT NULL,destination TEXT NOT NULL,event TEXT NOT NULL UNIQUE,guest TEXT NOT NULL,snapshot TEXT NOT NULL,salt TEXT NOT NULL,manage TEXT NOT NULL,status TEXT NOT NULL,etag TEXT NOT NULL,meet TEXT NOT NULL,ended INTEGER);
+        CREATE INDEX bookings_start ON bookings(start);
+        CREATE INDEX bookings_manage ON bookings(manage);
+        CREATE INDEX bookings_status ON bookings(status);
+        CREATE TABLE holds(booking TEXT NOT NULL,link TEXT NOT NULL,start INTEGER NOT NULL,duration INTEGER NOT NULL CHECK(duration BETWEEN 1 AND 60),before INTEGER NOT NULL,after INTEGER NOT NULL,PRIMARY KEY(booking,start));
+        CREATE INDEX holds_start ON holds(start);
+        CREATE TABLE ops(id TEXT PRIMARY KEY,booking TEXT NOT NULL,kind TEXT NOT NULL,actor TEXT NOT NULL,fingerprint TEXT NOT NULL,target INTEGER NOT NULL,revision INTEGER NOT NULL,phase TEXT NOT NULL,attempt INTEGER NOT NULL DEFAULT 0,due INTEGER NOT NULL,fence INTEGER NOT NULL DEFAULT 0,dispatch_etag TEXT NOT NULL DEFAULT '',delete_ack INTEGER NOT NULL DEFAULT 0,error TEXT NOT NULL DEFAULT '');
+        CREATE UNIQUE INDEX ops_active ON ops(booking) WHERE phase NOT IN ('done','failed');
+        CREATE INDEX ops_due ON ops(phase,due);
+        CREATE TABLE conference(booking TEXT PRIMARY KEY,state TEXT NOT NULL,attempt INTEGER NOT NULL,due INTEGER NOT NULL);
+        CREATE INDEX conference_due ON conference(state,due);
+        CREATE TABLE requests(id TEXT PRIMARY KEY,actor TEXT NOT NULL,fingerprint TEXT NOT NULL,result TEXT NOT NULL);
+        INSERT INTO migrations VALUES(1)`);
+      this.run(
+        "INSERT INTO config VALUES(1,1,?)",
+        JSON.stringify(emptyConfig()),
+      );
+    });
+  }
+  writable() {
+    check(
+      !this.one(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='restore_quarantine'",
+      ),
+      "restore_quarantine",
+      409,
+    );
+  }
+  config() {
+    const row = this.one<{ revision: number; body: string }>(
+      "SELECT * FROM config WHERE singleton=1",
+    )!;
+    return { revision: row.revision, file: JSON.parse(row.body) as Config };
+  }
+  audit(
+    actor: string,
+    action: string,
+    resource: string,
+    outcome = "success",
+    correlation = "",
+  ) {
+    const token = this.one<{ name: string }>(
+      "SELECT name FROM tokens WHERE id=?",
+      actor,
+    );
+    const channel = token
+      ? "mcp"
+      : actor === "owner"
+        ? "owner"
+        : actor === "system"
+          ? "system"
+          : "guest";
+    const safeActor = channel === "guest" ? "guest" : actor;
+    this.run(
+      "INSERT INTO audit(at,actor,channel,label,action,resource,outcome,correlation) VALUES(?,?,?,?,?,?,?,?)",
+      Date.now(),
+      safeActor,
+      channel,
+      token?.name ?? channel,
+      action,
+      resource,
+      outcome,
+      correlation,
+    );
+  }
+  denied(actor: string, action: string) {
+    // Sample repeated denials per actor/action, keeping private audit volume bounded.
+    if (
+      !this.one(
+        "SELECT 1 FROM audit WHERE actor=? AND action=? AND outcome='denied' AND at>? LIMIT 1",
+        actor,
+        action,
+        Date.now() - 60000,
+      )
+    )
+      this.audit(actor, action, "", "denied");
+  }
+  save(
+    file: Config,
+    revision: number,
+    actor: string,
+    action: string,
+    dry = false,
+  ) {
+    this.writable();
+    file = fileSchema.parse(file);
+    return this.tx(() => {
+      const previous = this.config();
+      check(previous.revision === revision, "stale_revision", 409);
+      check(
+        previous.file.links.every((l) => file.links.some((n) => n.id === l.id)),
+        "disable_links_instead",
+      );
+      if (file.host.profile.zone !== previous.file.host.profile.zone) {
+        check(
+          !this.one("SELECT 1 FROM holds LIMIT 1") &&
+            !previous.file.host.schedule.overrides.length &&
+            !previous.file.links.some(
+              (l) => l.config.schedule.overrides.length,
+            ),
+          "timezone_dependencies",
+          409,
+        );
+      }
+      const c = file.host.calendars;
+      for (const provider of ["google", "icloud"] as const) {
+        const ids = [
+          ...c[provider],
+          ...(provider === "google" && c.destination ? [c.destination] : []),
+        ];
+        if (!ids.length) continue;
+        const connection = this.one<{ sources: string }>(
+          "SELECT sources FROM connections WHERE provider=?",
+          provider,
+        );
+        const sources: { id: string; owner: boolean; available?: boolean }[] =
+          JSON.parse(connection?.sources ?? "[]");
+        check(
+          ids.every((id) =>
+            sources.some((s) => s.id === id && s.available !== false),
+          ),
+          "unknown_calendar",
+        );
+        if (provider === "google" && c.destination)
+          check(
+            sources.some((s) => s.id === c.destination && s.owner),
+            "destination_not_owned",
+          );
+      }
+      if (dry) {
+        const changes: string[] = [];
+        for (const section of [
+          "profile",
+          "paused",
+          "schedule",
+          "calendars",
+        ] as const)
+          if (
+            JSON.stringify(file.host[section]) !==
+            JSON.stringify(previous.file.host[section])
+          )
+            changes.push("host." + section);
+        for (const l of file.links) {
+          const old = previous.file.links.find((x) => x.id === l.id);
+          if (!old || JSON.stringify(l.config) !== JSON.stringify(old.config))
+            changes.push("links." + l.id);
+        }
+        return { revision, changed: changes.length > 0, changes };
+      }
+      for (const l of file.links)
+        if (!previous.file.links.some((row) => row.id === l.id))
+          this.run("INSERT INTO shares VALUES(?,?)", l.id, random());
+      this.run(
+        "UPDATE config SET body=?,revision=revision+1 WHERE singleton=1",
+        JSON.stringify(file),
+      );
+      this.audit(
+        actor,
+        action,
+        "configuration",
+        "success",
+        String(revision + 1),
+      );
+      return { revision: revision + 1, changed: true };
+    });
+  }
+  budget(key: string, max: number, period: number) {
+    const now = Date.now();
+    this.run(
+      "INSERT INTO budgets VALUES(?,?,1) ON CONFLICT(key) DO UPDATE SET count=CASE WHEN until<=? THEN 1 ELSE count+1 END,until=CASE WHEN until<=? THEN excluded.until ELSE until END",
+      key,
+      now + period,
+      now,
+      now,
+    );
+    check(
+      this.one<{ count: number }>("SELECT count FROM budgets WHERE key=?", key)!
+        .count <= max,
+      "rate_limited",
+      429,
+    );
+  }
+}

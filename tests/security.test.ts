@@ -1,0 +1,127 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  capability,
+  capabilitySalt,
+  random,
+  seal,
+  unseal,
+  verifyPassword,
+} from "../src/runtime/security";
+import { scryptSync, randomBytes } from "node:crypto";
+import { fixture } from "./support";
+import { catalog, type Actor } from "../src/mcp/tools";
+import { Connections } from "../src/runtime/connections";
+import { defaultLink } from "../src/domain/config";
+test("capability replay survives additive key rotation and context-bound envelopes reject tampering", async () => {
+  const initial = random(),
+    next = random(),
+    ring = JSON.stringify({
+      active: "second",
+      keys: { initial, second: next },
+    });
+  const salt = capabilitySalt(initial),
+    secret = await capability(initial, "booking", salt);
+  assert.equal(await capability(ring, "booking", salt), secret);
+  assert.notEqual(await capability(ring, "different", salt), secret);
+  const value = { large: "a".repeat(150000) };
+  const box = await seal(initial, "backup", value);
+  assert.deepEqual(await unseal(ring, "backup", box), value);
+  await assert.rejects(unseal(ring, "other", box));
+  await assert.rejects(unseal(next, "backup", box));
+});
+test("parameterized owner verifier rejects mismatch, empty provisioning and malformed digests", async () => {
+  const password = random(),
+    salt = randomBytes(16),
+    key = scryptSync(password, salt, 32, {
+      N: 32768,
+      r: 8,
+      p: 3,
+      maxmem: 64 * 1024 * 1024,
+    });
+  const v = [
+    "scrypt1",
+    salt.toString("base64url"),
+    key.toString("base64url"),
+  ].join(".");
+  assert.equal(await verifyPassword(v, password), true);
+  assert.equal(await verifyPassword(v, "incorrect"), false);
+  assert.equal(await verifyPassword(undefined, ""), false);
+  assert.equal(await verifyPassword("scrypt1.AA.AA", password), false);
+});
+test("MCP link parity, exact replay, read/write separation and all-or-nothing updates", async () => {
+  const { db, ledger } = fixture(),
+    actor: Actor = {
+      id: "synthetic-delegate",
+      allow: (s) => {
+        if (s !== "links:write") throw Error("forbidden");
+      },
+    };
+  db.run(
+    "INSERT INTO tokens(id,name,hash,scopes,expires,created) VALUES(?,?,?,?,?,?)",
+    actor.id,
+    "Fixture client",
+    random(),
+    JSON.stringify(["links:write"]),
+    Date.now() + 60000,
+    Date.now(),
+  );
+  const c = new Connections(db, {
+    PUBLIC_ORIGIN: ledger.origin,
+    CREDENTIAL_KEY: random(),
+    CAPABILITY_KEY: ledger.key,
+  });
+  const tools = catalog(db, c, ledger, actor, ledger.origin);
+  const link = defaultLink();
+  link.duration = 55;
+  link.theme.preset = "raspberry";
+  link.text.it.socialTitle = "Incontro";
+  const cmd = { revision: 2, request: crypto.randomUUID(), config: link };
+  const first = (await tools.create_booking_link.call(cmd)) as {
+    data: { id: string; config: typeof link };
+  };
+  assert.deepEqual(first.data.config, link);
+  assert.deepEqual(await tools.create_booking_link.call(cmd), first);
+  assert.equal(db.config().revision, 3);
+  await assert.rejects(
+    tools.create_booking_link.call({
+      ...cmd,
+      config: { ...link, duration: 40 },
+    }),
+    /request_conflict/,
+  );
+  await assert.rejects(
+    tools.get_booking_link.call({ id: first.data.id }),
+    /forbidden/,
+  );
+  const request = crypto.randomUUID();
+  await assert.rejects(
+    tools.update_booking_link.call({
+      id: first.data.id,
+      request,
+      revision: 2,
+      patch: { text: { en: { title: "Changed" } } },
+    }),
+    /stale_revision/,
+  );
+  assert.equal(
+    db.config().file.links.find((l) => l.id === first.data.id)?.config.text.en
+      .title,
+    "Meeting",
+  );
+  await tools.update_booking_link.call({
+    id: first.data.id,
+    request,
+    revision: 3,
+    patch: { text: { en: { title: "Changed" } }, slug: null },
+  });
+  assert.equal(
+    db.config().file.links.find((l) => l.id === first.data.id)?.config.text.it
+      .socialTitle,
+    "Incontro",
+  );
+  assert.equal(
+    db.rows("SELECT * FROM audit WHERE actor=?", actor.id).length,
+    2,
+  );
+});

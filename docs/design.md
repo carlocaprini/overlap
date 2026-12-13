@@ -1,0 +1,9 @@
+# Visual system
+
+Two radius-44 circles centered at (56,55) and (104,55) form the project mark. Clip the second circle to the first to render the raspberry intersection. Allow at least a quarter diameter of clear space around standalone artwork. Use the SVG at small sizes, keep equal diameters and avoid recoloring the project mark when an invitation selects a different accent.
+
+Space Grotesk provides headings and the wordmark. DM Sans provides body and controls. Both ship as local Latin variable fonts with English and Italian coverage. Browser components share semantic canvas, surface, text, muted, primary, focus, tint and border roles. System mode tracks the OS; the light/dark selector stores only the display choice. Link theme schema v1 accepts indigo, apricot, raspberry and plum.
+
+Primary actions have a solid fill, selected tabs expose their state to assistive technology, and keyboard focus uses a visible offset outline. The guest summary stacks above the slot picker on narrow screens. Confirmation motion converges the two circles after a newly verified result. Restored status uses the static mark. Reduced motion removes animation and transition time.
+
+Social cards combine a bounded title, public host display name, duration and a first-party geometric template. The build-time font atlas covers Latin text; unsupported glyphs have a visible fallback. Card variants and alt text are configurable per locale. `node scripts/brand.mjs` regenerates the canonical project imagery and font atlas. Browser regression fixtures exercise synthetic appointments at phone, tablet and desktop widths.

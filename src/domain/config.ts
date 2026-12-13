@@ -1,0 +1,230 @@
+import { z } from "zod";
+import { Temporal } from "@js-temporal/polyfill";
+
+export const locale = z.enum(["en", "it"]);
+export const zone = z
+  .string()
+  .max(80)
+  .refine((value) => {
+    try {
+      new Intl.DateTimeFormat("en", { timeZone: value });
+      return /^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)*$/.test(value);
+    } catch {
+      return false;
+    }
+  }, "Expected an IANA timezone");
+const date = z.iso.date();
+const count = z.number().int().positive().max(10080).nullable();
+export const limits = z.strictObject({
+  dayCount: count,
+  weekCount: count,
+  dayMinutes: count,
+  weekMinutes: count,
+});
+export const unlimited = {
+  dayCount: null,
+  weekCount: null,
+  dayMinutes: null,
+  weekMinutes: null,
+};
+const minute = z.number().int().min(0).max(1440);
+const windowSchema = z
+  .tuple([minute, minute])
+  .refine(([a, b]) => a < 1440 && b > 0 && a !== b, "Empty window");
+const windows = z.array(windowSchema).max(8);
+export const week = z.array(windows).length(7);
+const override = z
+  .strictObject({ from: date, through: date, windows })
+  .refine(
+    (row) => row.from <= row.through && row.windows.every(([a, b]) => a < b),
+    "Use day segments for dated overrides",
+  );
+const overrides = z
+  .array(override)
+  .max(64)
+  .refine(
+    (rows) =>
+      rows.every((r, i) =>
+        rows
+          .slice(i + 1)
+          .every(
+            (s) =>
+              (r.from === r.through) !== (s.from === s.through) ||
+              r.through < s.from ||
+              s.through < r.from,
+          ),
+      ),
+    "Overlapping overrides",
+  );
+export const schedule = z.strictObject({
+  weekly: week.nullable(),
+  overrides,
+  limits,
+});
+const short = z.string().trim().max(100);
+const copy = z.strictObject({
+  title: short,
+  description: z.string().max(400),
+  welcome: z.string().max(800),
+  socialTitle: short,
+  socialDescription: z.string().max(240),
+  imageAlt: z.string().max(150),
+  image: z.enum(["intersection", "horizon"]).nullable(),
+});
+export const linkSchema = z
+  .strictObject({
+    slug: z
+      .string()
+      .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+      .max(60)
+      .nullable(),
+    enabled: z.boolean(),
+    text: z.strictObject({ en: copy, it: copy }),
+    shareLocale: locale,
+    preview: z.boolean(),
+    note: z.boolean(),
+    theme: z.strictObject({
+      version: z.literal(1),
+      preset: z.enum(["indigo", "plum", "apricot", "raspberry"]),
+    }),
+    duration: z.number().int().min(1).max(60),
+    step: z.number().int().min(1).max(120),
+    notice: z.number().int().min(0).max(129600),
+    horizon: z.number().int().min(1).max(90),
+    before: z.number().int().min(0).max(240),
+    after: z.number().int().min(0).max(240),
+    schedule,
+  })
+  .refine(
+    (link) => Boolean(link.text.en.title || link.text.it.title),
+    "Provide a title",
+  );
+const selected = z
+  .array(z.string().min(1).max(500))
+  .max(12)
+  .refine((ids) => new Set(ids).size === ids.length);
+export const calendars = z.strictObject({
+  google: selected,
+  icloud: selected,
+  destination: z.string().min(1).max(500).nullable(),
+});
+export const profile = z.strictObject({
+  name: short.min(1),
+  locale,
+  zone,
+  retentionDays: z.number().int().min(1).max(365),
+});
+export const hostSchema = z.strictObject({
+  profile,
+  paused: z.boolean(),
+  schedule: schedule.extend({ weekly: week }),
+  calendars,
+});
+export const fileSchema = z
+  .strictObject({
+    schemaVersion: z.literal(1),
+    host: hostSchema,
+    links: z
+      .array(z.strictObject({ id: z.uuid(), config: linkSchema }))
+      .max(128),
+  })
+  .refine(
+    (f) =>
+      new Set(f.links.map((l) => l.id)).size === f.links.length &&
+      new Set(f.links.map((l) => l.config.slug).filter(Boolean)).size ===
+        f.links.filter((l) => l.config.slug).length,
+    "Duplicate link",
+  )
+  .refine(
+    (f) => new TextEncoder().encode(JSON.stringify(f)).length <= 96000,
+    "Configuration exceeds 96 KB",
+  );
+export type Config = z.infer<typeof fileSchema>;
+export type Host = z.infer<typeof hostSchema>;
+export type Link = z.infer<typeof linkSchema>;
+export type Schedule = z.infer<typeof schedule>;
+export type Locale = z.infer<typeof locale>;
+export const emptyCopy = {
+  title: "",
+  description: "",
+  welcome: "",
+  socialTitle: "",
+  socialDescription: "",
+  imageAlt: "",
+  image: null,
+};
+export function defaultLink(): Link {
+  return {
+    slug: null,
+    enabled: false,
+    text: {
+      en: { ...emptyCopy, title: "Meeting" },
+      it: { ...emptyCopy, title: "Incontro" },
+    },
+    shareLocale: "en",
+    preview: true,
+    note: false,
+    theme: { version: 1, preset: "indigo" },
+    duration: 30,
+    step: 15,
+    notice: 1440,
+    horizon: 30,
+    before: 0,
+    after: 0,
+    schedule: { weekly: null, overrides: [], limits: { ...unlimited } },
+  };
+}
+export function emptyConfig(): Config {
+  return {
+    schemaVersion: 1,
+    host: {
+      profile: { name: "Host", zone: "UTC", locale: "en", retentionDays: 90 },
+      paused: true,
+      schedule: {
+        weekly: Array.from({ length: 7 }, () => []),
+        overrides: [],
+        limits: { ...unlimited },
+      },
+      calendars: { google: [], icloud: [], destination: null },
+    },
+    links: [],
+  };
+}
+export function translate(link: Link, lang: Locale) {
+  const local = link.text[lang],
+    other = link.text[lang === "en" ? "it" : "en"];
+  return Object.fromEntries(
+    Object.entries(local).map(([k, v]) => [
+      k,
+      v || other[k as keyof typeof other] || "",
+    ]),
+  ) as Record<keyof typeof local, string>;
+}
+export function mergePatch(original: unknown, patch: unknown): unknown {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) return patch;
+  const merged: Record<string, unknown> = Object.assign(
+    Object.create(null),
+    original,
+  );
+  for (const [k, v] of Object.entries(patch))
+    merged[k] = mergePatch(merged[k], v);
+  return merged;
+}
+export function localDate(ms: number, timeZone: string) {
+  return Temporal.Instant.fromEpochMilliseconds(ms)
+    .toZonedDateTimeISO(timeZone)
+    .toPlainDate();
+}
+
+export function invitationPath(
+  key: string,
+  slug: string | null,
+  language?: Locale,
+) {
+  return (
+    "/b/" +
+    encodeURIComponent(key) +
+    (slug ? "/" + encodeURIComponent(slug) : "") +
+    (language ? "?lang=" + language : "")
+  );
+}

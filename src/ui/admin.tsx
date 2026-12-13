@@ -1,0 +1,1076 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { type Host, type Config } from "../domain/config";
+import { scopes, type Scope } from "../domain/scopes";
+import { api, ApiError, Brand, Field, Notice, Theme } from "./common";
+import { Links, type Saved, type Command } from "./links";
+import { Policy } from "./policy";
+type Health = {
+  provider: "google" | "icloud";
+  health: string;
+  checked: number;
+  sources: {
+    id: string;
+    label: string;
+    owner: boolean;
+    available: boolean;
+    health: string;
+    checked: number | null;
+  }[];
+};
+type Brief = {
+  id: string;
+  start: number;
+  duration: number;
+  state: string;
+  snapshot: string;
+};
+interface State {
+  usage: {
+    day: { count: number; minutes: number } | null;
+    week: { count: number; minutes: number } | null;
+  };
+  quarantine: boolean;
+  revision: number;
+  host: Host;
+  links: Saved[];
+  health: Health[];
+  csrf: string;
+  upcoming: Brief[];
+  recovery: {
+    id: string;
+    kind: string;
+    phase: string;
+    attempt: number;
+    due: number;
+  }[];
+  synthetic: boolean;
+}
+type Post = (path: string, data: unknown) => Promise<unknown>;
+type B = {
+  id: string;
+  link: string;
+  version: number;
+  state: string;
+  start: number;
+  duration: number;
+  guest: { name?: string; email?: string; note?: string; zone?: string };
+  presentation: { title: string };
+  meet: string;
+};
+function Connections({
+  state,
+  command,
+  post,
+}: {
+  state: State;
+  command: Command;
+  post: Post;
+}) {
+  const [selection, set] = useState(structuredClone(state.host.calendars)),
+    [login, setLogin] = useState(""),
+    [password, setPassword] = useState(""),
+    [write, setWrite] = useState(true);
+  useEffect(
+    () => set(structuredClone(state.host.calendars)),
+    [state.revision, state.host.calendars],
+  );
+  return (
+    <section>
+      <h2>Calendar connections</h2>
+      <p>
+        Select the calendars that block time. New bookings go to one owned
+        Google calendar.
+      </p>
+      {(["google", "icloud"] as const).map((provider) => {
+        const h = state.health.find((h) => h.provider === provider);
+        return (
+          <article className="row-card" key={provider}>
+            <h3>
+              {provider === "google" ? "Google Calendar" : "iCloud Calendar"}
+            </h3>
+            <p>
+              {h
+                ? h.health + " · " + new Date(h.checked).toLocaleString()
+                : "Disconnected"}
+              {provider === "icloud" ? " · Optional, read only" : ""}
+            </p>
+            {h?.sources.map((s) => (
+              <label className="check" key={s.id}>
+                <input
+                  type="checkbox"
+                  checked={
+                    selection[provider].includes(s.id) ||
+                    (provider === "google" && s.id === selection.destination)
+                  }
+                  disabled={
+                    provider === "google" && s.id === selection.destination
+                  }
+                  onChange={(e) =>
+                    set({
+                      ...selection,
+                      [provider]: e.target.checked
+                        ? [...selection[provider], s.id]
+                        : selection[provider].filter((v) => v !== s.id),
+                    })
+                  }
+                />
+                {s.label}{" "}
+                <small>
+                  {!s.available ? "Unavailable" : s.health}
+                  {s.checked
+                    ? " · " + new Date(s.checked).toLocaleString()
+                    : ""}
+                </small>
+              </label>
+            ))}
+            {provider === "google" ? (
+              <>
+                <Field label="Booking destination">
+                  <select
+                    value={selection.destination ?? ""}
+                    onChange={(e) =>
+                      set({ ...selection, destination: e.target.value || null })
+                    }
+                  >
+                    <option value="">None selected</option>
+                    {h?.sources
+                      .filter((s) => s.owner && s.available)
+                      .map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.label}
+                        </option>
+                      ))}
+                  </select>
+                </Field>
+                {!state.synthetic && (
+                  <>
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={write}
+                        onChange={(e) => setWrite(e.target.checked)}
+                      />{" "}
+                      Request permission to invite attendees on an owned
+                      calendar
+                    </label>
+                    <button
+                      onClick={() =>
+                        void post("/google", { write })
+                          .then((r) => {
+                            const u = (r as { url: string }).url;
+                            if (
+                              new URL(u).origin ===
+                              "https://accounts.google.com"
+                            )
+                              location.assign(u);
+                          })
+                          .catch(() => {})
+                      }
+                    >
+                      {h ? "Reconnect Google" : "Connect Google"}
+                    </button>
+                  </>
+                )}
+                {state.synthetic && !h && (
+                  <button onClick={() => void post("/fixture", {})}>
+                    Connect synthetic calendar
+                  </button>
+                )}
+              </>
+            ) : state.synthetic ? (
+              <button
+                disabled={Boolean(h)}
+                onClick={() => void post("/fixture", { provider: "icloud" })}
+              >
+                Connect synthetic iCloud calendar
+              </button>
+            ) : (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void post("/icloud", { login, password })
+                    .finally(() => setPassword(""))
+                    .catch(() => {});
+                }}
+              >
+                <Field label="Apple account">
+                  <input
+                    type="email"
+                    required
+                    value={login}
+                    onChange={(e) => setLogin(e.target.value)}
+                  />
+                </Field>
+                <Field label="App-specific password">
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                  />
+                </Field>
+                <button>{h ? "Reconnect iCloud" : "Connect iCloud"}</button>
+              </form>
+            )}
+            {h && !state.synthetic && (
+              <button onClick={() => void post("/discover", { provider })}>
+                Refresh calendar list
+              </button>
+            )}
+            {h && (
+              <button
+                onClick={() => {
+                  if (
+                    confirm(
+                      "Disconnect this account after checking booking dependencies?",
+                    )
+                  )
+                    void post("/disconnect", {
+                      provider,
+                      revision: state.revision,
+                    });
+                }}
+              >
+                Disconnect
+              </button>
+            )}
+          </article>
+        );
+      })}
+      <div className="actions">
+        <button
+          className="primary"
+          onClick={() => {
+            if (confirm("Apply these calendars to all booking links?"))
+              void command("update_calendar_selection", {
+                calendars: selection,
+                confirmed: true,
+              });
+          }}
+        >
+          Save calendar selection
+        </button>
+        <button
+          onClick={() =>
+            void command("get_integration_health", { refresh: true })
+          }
+        >
+          Check selected calendars
+        </button>
+      </div>
+    </section>
+  );
+}
+function Bookings({ state, post }: { state: State; post: Post }) {
+  const [rows, set] = useState<B[]>([]),
+    [history, setHist] = useState(false),
+    [filter, setFilter] = useState(""),
+    [offset, setOffset] = useState(0),
+    [selected, setSelected] = useState("");
+  useEffect(() => {
+    let active = true;
+    void api<B[]>(
+      "/admin/tools/list_bookings",
+      { offset, limit: 20, history, ...(filter ? { state: filter } : {}) },
+      state.csrf,
+    )
+      .then((r) => {
+        if (active) set(r);
+      })
+      .catch(() => {
+        if (active) set([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [state, history, filter, offset]);
+  return (
+    <section>
+      <h2>Bookings</h2>
+      <div className="controls">
+        <label>
+          <input
+            type="checkbox"
+            checked={history}
+            onChange={(e) => {
+              setHist(e.target.checked);
+              setOffset(0);
+            }}
+          />{" "}
+          Include history
+        </label>
+        <Field label="Booking state">
+          <select
+            value={filter}
+            onChange={(e) => {
+              setFilter(e.target.value);
+              setOffset(0);
+            }}
+          >
+            {["", "pending", "confirmed", "cancelled", "failed"].map((v) => (
+              <option key={v} value={v}>
+                {v || "All states"}
+              </option>
+            ))}
+          </select>
+        </Field>
+      </div>
+      {!rows.length && <p>No bookings in this view.</p>}
+      {rows.map((b) => (
+        <article className="row-card" key={b.id}>
+          <button onClick={() => setSelected(selected === b.id ? "" : b.id)}>
+            {b.presentation.title} ·{" "}
+            {new Date(b.start).toLocaleString("en", {
+              timeZone: state.host.profile.zone,
+            })}
+          </button>
+          <p>
+            {b.state} · {b.duration} min
+          </p>
+          {selected === b.id && (
+            <>
+              <p>
+                {b.guest.name} {b.guest.email} · {b.guest.zone}
+              </p>
+              <p>{b.guest.note}</p>
+              {b.meet && <a href={b.meet}>Google Meet</a>}
+              {b.state === "confirmed" && (
+                <div className="actions">
+                  <button
+                    onClick={() => {
+                      if (
+                        confirm("Cancel this appointment and notify its guest?")
+                      )
+                        void post("/tools/cancel_booking", {
+                          id: b.id,
+                          version: b.version,
+                          confirmed: true,
+                          request: crypto.randomUUID(),
+                        });
+                    }}
+                  >
+                    Cancel appointment
+                  </button>
+                  {!b.meet && (
+                    <button
+                      onClick={() =>
+                        void post("/repair", {
+                          id: b.id,
+                          version: b.version,
+                          confirmed: true,
+                          request: crypto.randomUUID(),
+                        })
+                      }
+                    >
+                      Repair Meet
+                    </button>
+                  )}
+                </div>
+              )}
+              {(b.state === "cancelled" ||
+                b.start + b.duration * 60000 < Date.now()) && (
+                <button
+                  onClick={() => {
+                    if (confirm("Remove guest data and revoke access?"))
+                      void post("/redact", { id: b.id });
+                  }}
+                >
+                  Remove guest data
+                </button>
+              )}
+            </>
+          )}
+        </article>
+      ))}
+      <div className="actions">
+        <button disabled={!offset} onClick={() => setOffset(offset - 20)}>
+          Previous
+        </button>
+        <button
+          disabled={rows.length < 20}
+          onClick={() => setOffset(offset + 20)}
+        >
+          Next
+        </button>
+      </div>
+      <h3>Recovery</h3>
+      {state.recovery.length === 0 ? (
+        <p>No unresolved operations.</p>
+      ) : (
+        state.recovery.map((r) => (
+          <p key={r.id}>
+            {r.kind} · {r.phase} · {r.attempt} attempts{" "}
+            <button onClick={() => void post("/reconcile", { id: r.id })}>
+              Verify provider state
+            </button>
+          </p>
+        ))
+      )}
+    </section>
+  );
+}
+interface Token {
+  id: string;
+  name: string;
+  scopes: string;
+  revoked: number;
+  used: number | null;
+  expires: number;
+}
+function Access({ state, post }: { state: State; post: Post }) {
+  const [tokens, set] = useState<Token[]>([]),
+    [name, setName] = useState(""),
+    [days, setDays] = useState(30),
+    [chosen, setChosen] = useState<Scope[]>([]),
+    [secret, setSecret] = useState("");
+  useEffect(() => {
+    void api<Token[]>("/admin/tokens").then(set);
+  }, [state]);
+  const issue = async (data: unknown) => {
+    const r = (await post("/token", data)) as { secret: string };
+    setSecret(r.secret);
+  };
+  return (
+    <section>
+      <h2>Agent access</h2>
+      <p>
+        Connect a Streamable HTTP client to <code>{location.origin}/mcp</code>{" "}
+        with a bearer token.
+      </p>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void issue({ name, days, scopes: chosen }).catch(() => {});
+        }}
+      >
+        <div className="controls">
+          <Field label="Token name">
+            <input
+              required
+              maxLength={64}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </Field>
+          <Field label="Valid for days">
+            <input
+              type="number"
+              min={1}
+              max={365}
+              value={days}
+              onChange={(e) => setDays(Number(e.target.value))}
+            />
+          </Field>
+        </div>
+        <fieldset>
+          <legend>Permissions</legend>
+          <div className="scope-grid">
+            {scopes.map((s) => (
+              <label key={s}>
+                <input
+                  type="checkbox"
+                  checked={chosen.includes(s)}
+                  onChange={(e) =>
+                    setChosen(
+                      e.target.checked
+                        ? [...chosen, s]
+                        : chosen.filter((v) => v !== s),
+                    )
+                  }
+                />{" "}
+                {s}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        <button className="primary" disabled={!chosen.length}>
+          Issue token
+        </button>
+      </form>
+      {secret && (
+        <div className="notice">
+          <Field label="Copy this token now">
+            <input readOnly value={secret} onFocus={(e) => e.target.select()} />
+          </Field>
+          <button onClick={() => setSecret("")}>Hide token</button>
+        </div>
+      )}
+      {tokens.map((t) => (
+        <article className="row-card" key={t.id}>
+          <h3>{t.name}</h3>
+          <p>
+            {JSON.parse(t.scopes).join(", ")} ·{" "}
+            {t.revoked
+              ? "Revoked"
+              : "Expires " + new Date(t.expires).toLocaleDateString()}{" "}
+            · Last used {t.used ? new Date(t.used).toLocaleString() : "never"}
+          </p>
+          {!t.revoked && (
+            <div className="actions">
+              <button
+                onClick={() => {
+                  if (
+                    confirm(
+                      "Replace this token and revoke the previous secret?",
+                    )
+                  )
+                    void issue({
+                      name: t.name,
+                      scopes: JSON.parse(t.scopes),
+                      days,
+                      replace: t.id,
+                    });
+                }}
+              >
+                Rotate
+              </button>
+              <button
+                onClick={() => {
+                  if (confirm("Revoke this token immediately?"))
+                    void post("/revoke", { id: t.id });
+                }}
+              >
+                Revoke
+              </button>
+            </div>
+          )}
+        </article>
+      ))}
+    </section>
+  );
+}
+function Activity() {
+  const [actor, setActor] = useState(""),
+    [action, setAction] = useState(""),
+    [outcome, setOutcome] = useState(""),
+    [from, setFrom] = useState(""),
+    [offset, setOffset] = useState(0),
+    [rows, setRows] = useState<
+      {
+        id: number;
+        at: number;
+        actor: string;
+        action: string;
+        outcome: string;
+      }[]
+    >([]);
+  useEffect(() => {
+    const q = new URLSearchParams({ offset: String(offset) });
+    for (const [k, v] of Object.entries({
+      actor,
+      action,
+      outcome,
+      from: from ? String(Date.parse(from)) : "",
+    }))
+      if (v) q.set(k, v);
+    void api<typeof rows>("/admin/activity?" + q).then(setRows);
+  }, [actor, action, outcome, from, offset]);
+  return (
+    <section>
+      <h2>Activity</h2>
+      <div className="controls">
+        <Field label="Actor ID">
+          <input value={actor} onChange={(e) => setActor(e.target.value)} />
+        </Field>
+        <Field label="Action">
+          <input value={action} onChange={(e) => setAction(e.target.value)} />
+        </Field>
+        <Field label="Outcome">
+          <input value={outcome} onChange={(e) => setOutcome(e.target.value)} />
+        </Field>
+        <Field label="From date">
+          <input
+            type="date"
+            value={from}
+            onChange={(e) => setFrom(e.target.value)}
+          />
+        </Field>
+      </div>
+      {rows.map((r) => (
+        <p key={r.id}>
+          {new Date(r.at).toLocaleString()} · {r.actor} · {r.action} ·{" "}
+          {r.outcome}
+        </p>
+      ))}
+      <div className="actions">
+        <button disabled={!offset} onClick={() => setOffset(offset - 40)}>
+          Previous
+        </button>
+        <button
+          disabled={rows.length < 40}
+          onClick={() => setOffset(offset + 40)}
+        >
+          Next
+        </button>
+      </div>
+    </section>
+  );
+}
+function download(name: string, data: unknown) {
+  const u = URL.createObjectURL(
+      new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),
+    ),
+    a = document.createElement("a");
+  a.href = u;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(u), 500);
+}
+function ConfigFiles({ state, post }: { state: State; post: Post }) {
+  const [file, setFile] = useState(""),
+    [checked, setChecked] = useState(""),
+    [validatedRevision, setValidatedRevision] = useState(0),
+    [message, setMsg] = useState("");
+  async function apply(dry: boolean) {
+    try {
+      const data: Config = JSON.parse(file);
+      const result = (await post("/config", {
+        revision: dry ? state.revision : validatedRevision,
+        dry,
+        file: data,
+      })) as { revision: number; changed: boolean; changes?: string[] };
+      setValidatedRevision(result.revision);
+      setChecked(dry ? file : "");
+      setMsg(
+        dry
+          ? result.changed
+            ? "Changes: " + result.changes?.join(", ")
+            : "Valid and unchanged."
+          : "Configuration applied.",
+      );
+    } catch {
+      setMsg("Check the JSON, revision and references.");
+    }
+  }
+  return (
+    <section>
+      <h2>Configuration files</h2>
+      <button
+        onClick={() =>
+          void api("/admin/export").then((x) =>
+            download("overlap-config.json", x),
+          )
+        }
+      >
+        Export non-secret settings
+      </button>
+      <Field label="Configuration JSON">
+        <textarea
+          rows={9}
+          value={file}
+          onChange={(e) => {
+            setFile(e.target.value);
+            setChecked("");
+          }}
+        />
+      </Field>
+      <div className="actions">
+        <button onClick={() => void apply(true)}>Check changes</button>
+        <button
+          disabled={
+            !file || checked !== file || validatedRevision !== state.revision
+          }
+          onClick={() => void apply(false)}
+        >
+          Apply configuration
+        </button>
+      </div>
+      <Notice>{message}</Notice>
+      <h3>Operational backup</h3>
+      <button
+        onClick={() =>
+          void post("/backup", {}).then((x) =>
+            download("overlap-backup.json", x),
+          )
+        }
+      >
+        Download encrypted backup
+      </button>
+      <Field label="Restore to an empty, isolated installation">
+        <input
+          type="file"
+          accept=".json"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f && confirm("Import into read-only quarantine?"))
+              void f
+                .text()
+                .then((text) =>
+                  post("/restore", {
+                    ...JSON.parse(text),
+                    confirmIsolation: true,
+                  }),
+                );
+          }}
+        />
+      </Field>
+    </section>
+  );
+}
+const tabs = [
+  "Overview",
+  "Links",
+  "Availability",
+  "Bookings",
+  "Calendars",
+  "Profile",
+  "Agent access",
+  "Activity",
+  "Configuration",
+];
+export function Admin() {
+  const [state, set] = useState<State | null>(null),
+    [auth, setAuth] = useState(false),
+    [password, setPassword] = useState(""),
+    [message, setMsg] = useState(""),
+    [pending, setPending] = useState(false),
+    [tab, setTab] = useState(
+      new URLSearchParams(location.search).get("tab") || "Overview",
+    );
+  const [profile, setProfile] = useState<Host["profile"]>(),
+    [schedule, setSchedule] = useState<Host["schedule"]>();
+  const lock = useRef(false);
+  async function load() {
+    const r = await api<State>("/admin/state");
+    set(r);
+    setAuth(true);
+    setProfile(r.host.profile);
+    setSchedule(r.host.schedule);
+  }
+  useEffect(() => {
+    document.documentElement.lang = "en";
+    document.title = "Control Center · Overlap";
+    void load().catch((e) => {
+      if (e.status !== 401) setMsg("Control Center unavailable.");
+    });
+  }, []);
+  const post: Post = async (path, data) => {
+    if (lock.current) throw Error("busy");
+    lock.current = true;
+    setPending(true);
+    setMsg("");
+    try {
+      const r = await api("/admin" + path, data, state?.csrf);
+      if (path !== "/logout") await load();
+      setMsg("Saved.");
+      return r;
+    } catch (e) {
+      setMsg(
+        e instanceof ApiError ? e.code.replaceAll("_", " ") : "Request failed.",
+      );
+      if (e instanceof ApiError && e.status === 401) {
+        setAuth(false);
+        set(null);
+      }
+      throw e;
+    } finally {
+      lock.current = false;
+      setPending(false);
+    }
+  };
+  const command: Command = async (tool, body) => {
+    const read = tool === "get_integration_health";
+    await post("/tools/" + tool, {
+      ...(!read
+        ? { request: crypto.randomUUID(), revision: state?.revision }
+        : {}),
+      ...body,
+    });
+  };
+  async function login(e: FormEvent) {
+    e.preventDefault();
+    setPending(true);
+    try {
+      await api("/login", { password });
+      setPassword("");
+      await load();
+      setMsg("");
+    } catch {
+      setMsg("Sign-in failed. Check your password or try again later.");
+    } finally {
+      setPending(false);
+    }
+  }
+  const navigate = (v: string) => {
+    setTab(v);
+    setMsg("");
+    const u = new URL(location.href);
+    u.searchParams.set("tab", v);
+    history.replaceState(null, "", u);
+  };
+  return (
+    <>
+      <header className="mast">
+        <Brand />
+        <nav>
+          <Theme />
+          {auth && (
+            <button
+              onClick={() =>
+                void post("/logout", {}).then(() => {
+                  setAuth(false);
+                  set(null);
+                  setMsg("");
+                })
+              }
+            >
+              Sign out
+            </button>
+          )}
+        </nav>
+      </header>
+      {!auth || !state ? (
+        <main className="login">
+          <h1>Control Center</h1>
+          <form onSubmit={(e) => void login(e)}>
+            <Field label="Owner password">
+              <input
+                type="password"
+                required
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+            </Field>
+            <button className="primary" disabled={pending}>
+              Sign in
+            </button>
+          </form>
+          {message && <Notice>{message}</Notice>}
+        </main>
+      ) : (
+        <main className="admin">
+          <aside>
+            <h1>Control Center</h1>
+            <nav>
+              {tabs.map((v) => (
+                <button
+                  key={v}
+                  aria-current={v === tab ? "page" : undefined}
+                  onClick={() => navigate(v)}
+                >
+                  {v}
+                </button>
+              ))}
+            </nav>
+          </aside>
+          <div className="admin-content" aria-busy={pending}>
+            {state.quarantine && (
+              <Notice>
+                Restored in read-only quarantine. Review the ledger and current
+                external state before recovery.
+              </Notice>
+            )}
+            {message && (
+              <Notice>
+                {message}{" "}
+                {message.includes("stale") && (
+                  <button onClick={() => void load()}>
+                    Reload current revision
+                  </button>
+                )}
+              </Notice>
+            )}
+            {tab === "Overview" && (
+              <section>
+                <h2>Overview</h2>
+                <div className="summary-grid">
+                  <div>
+                    <strong>
+                      {state.links.filter((l) => l.config.enabled).length}
+                    </strong>
+                    Enabled links
+                  </div>
+                  <div>
+                    <strong>
+                      {state.host.paused
+                        ? "Paused"
+                        : !state.host.calendars.destination
+                          ? "Setup"
+                          : "Active"}
+                    </strong>
+                    Booking policy
+                  </div>
+                  <div>
+                    <strong>{state.recovery.length}</strong>Unresolved
+                    operations
+                  </div>
+                </div>
+                <p>
+                  {state.host.profile.name} · {state.host.profile.zone}
+                </p>
+                <p>
+                  {state.health
+                    .map((h) => h.provider + " " + h.health)
+                    .join(" · ") || "Calendar connection required"}
+                </p>
+                {(["day", "week"] as const).map(
+                  (period) =>
+                    state.usage[period] && (
+                      <p key={period}>
+                        This {period}: {state.usage[period]!.count} meetings /{" "}
+                        {state.host.schedule.limits[
+                          period === "day" ? "dayCount" : "weekCount"
+                        ] ?? "unlimited"}
+                        , {state.usage[period]!.minutes} minutes /{" "}
+                        {state.host.schedule.limits[
+                          period === "day" ? "dayMinutes" : "weekMinutes"
+                        ] ?? "unlimited"}
+                        .
+                      </p>
+                    ),
+                )}
+                <button
+                  onClick={() => {
+                    if (
+                      confirm(
+                        "Change availability for all new bookings and reschedules?",
+                      )
+                    )
+                      void command("set_booking_pause", {
+                        paused: !state.host.paused,
+                        confirmed: true,
+                      });
+                  }}
+                >
+                  {state.host.paused ? "Resume bookings" : "Pause bookings"}
+                </button>
+                <h3>Upcoming appointments</h3>
+                {state.upcoming.length ? (
+                  state.upcoming.map((b) => (
+                    <p key={b.id}>
+                      {JSON.parse(b.snapshot).title} ·{" "}
+                      {new Date(b.start).toLocaleString("en", {
+                        timeZone: state.host.profile.zone,
+                      })}{" "}
+                      · {b.state}
+                    </p>
+                  ))
+                ) : (
+                  <p>No upcoming appointments.</p>
+                )}
+              </section>
+            )}
+            {tab === "Links" && (
+              <Links
+                links={state.links}
+                host={state.host.profile.name}
+                command={command}
+                revision={state.revision}
+                defaultLocale={state.host.profile.locale}
+              />
+            )}
+            {tab === "Availability" && schedule && (
+              <section>
+                <h2>Host availability</h2>
+                <p>
+                  Weekly hours and exceptions use {state.host.profile.zone}.
+                </p>
+                <Policy
+                  host
+                  value={schedule}
+                  set={(v) =>
+                    v.weekly && setSchedule({ ...v, weekly: v.weekly })
+                  }
+                />
+                <div className="actions">
+                  <button
+                    className="primary"
+                    onClick={() =>
+                      void command("update_availability_policy", { schedule })
+                    }
+                  >
+                    Save availability
+                  </button>
+                  <button onClick={() => setSchedule(state.host.schedule)}>
+                    Discard changes
+                  </button>
+                </div>
+              </section>
+            )}
+            {tab === "Profile" && profile && (
+              <section>
+                <h2>Host profile</h2>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (
+                      profile.zone === state.host.profile.zone ||
+                      confirm("Apply a new timezone to scheduling?")
+                    )
+                      void command("update_host_settings", { profile });
+                  }}
+                >
+                  <Field label="Public display name">
+                    <input
+                      required
+                      value={profile.name}
+                      onChange={(e) =>
+                        setProfile({ ...profile, name: e.target.value })
+                      }
+                    />
+                  </Field>
+                  <Field label="Host timezone">
+                    <input
+                      list="host-zones"
+                      value={profile.zone}
+                      onChange={(e) =>
+                        setProfile({ ...profile, zone: e.target.value })
+                      }
+                    />
+                    <datalist id="host-zones">
+                      {["UTC", ...Intl.supportedValuesOf("timeZone")].map(
+                        (v) => (
+                          <option key={v}>{v}</option>
+                        ),
+                      )}
+                    </datalist>
+                  </Field>
+                  <Field label="Default guest language">
+                    <select
+                      value={profile.locale}
+                      onChange={(e) =>
+                        setProfile({
+                          ...profile,
+                          locale: e.target.value as "en" | "it",
+                        })
+                      }
+                    >
+                      <option value="en">English</option>
+                      <option value="it">Italiano</option>
+                    </select>
+                  </Field>
+                  <Field label="Guest data retention (days)">
+                    <input
+                      type="number"
+                      min={1}
+                      max={365}
+                      value={profile.retentionDays}
+                      onChange={(e) =>
+                        setProfile({
+                          ...profile,
+                          retentionDays: Number(e.target.value),
+                        })
+                      }
+                    />
+                  </Field>
+                  <button className="primary">Save profile</button>
+                </form>
+              </section>
+            )}
+            {tab === "Calendars" && (
+              <Connections state={state} command={command} post={post} />
+            )}
+            {tab === "Bookings" && <Bookings state={state} post={post} />}
+            {tab === "Agent access" && <Access state={state} post={post} />}
+            {tab === "Activity" && <Activity />}
+            {tab === "Configuration" && (
+              <ConfigFiles state={state} post={post} />
+            )}
+          </div>
+        </main>
+      )}
+    </>
+  );
+}

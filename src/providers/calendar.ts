@@ -1,0 +1,516 @@
+import { Temporal } from "@js-temporal/polyfill";
+import ICAL from "ical.js";
+import { XMLParser, XMLValidator } from "fast-xml-parser";
+import type { Interval } from "../domain/availability";
+import { bounded, check, Fault } from "../runtime/security";
+
+export class RejectedWrite extends Fault {}
+export interface Source {
+  id: string;
+  label: string;
+  owner: boolean;
+}
+export interface Guest {
+  name: string;
+  email: string;
+  note: string;
+  zone: string;
+  locale: "en" | "it";
+}
+export interface EventIntent {
+  id: string;
+  booking: string;
+  op: string;
+  destination: string;
+  start: number;
+  duration: number;
+  guest: Guest;
+  title: string;
+  description: string;
+  etag: string;
+}
+export interface Observation {
+  id: string;
+  booking: string;
+  op: string;
+  start: number;
+  end: number;
+  email: string;
+  etag: string;
+  meet: string;
+  conference?: "ready" | "pending" | "failed";
+  cancelled: boolean;
+}
+export interface Provider {
+  busy(range: Interval): Promise<Interval[]>;
+  observe(intent: EventIntent): Promise<Observation | null>;
+  write(kind: string, intent: EventIntent): Promise<void>;
+}
+export const scopeRoot = "https://www.googleapis.com/auth/";
+export function scopes(write: boolean) {
+  return [
+    "openid",
+    ...[
+      "calendar.events.freebusy",
+      "calendar.calendarlist.readonly",
+      ...(write ? ["calendar.events.owned"] : []),
+    ].map((s) => scopeRoot + s),
+  ];
+}
+export async function remote(url: string, init: RequestInit = {}) {
+  return fetch(url, {
+    ...init,
+    redirect: "manual",
+    signal: AbortSignal.timeout(8000),
+  });
+}
+export async function payload<T>(response: Response): Promise<T> {
+  check(response.ok, "provider_unavailable", 503);
+  return JSON.parse(await bounded(response, 512000));
+}
+export class Google {
+  constructor(public token: string) {}
+  request(path: string, method = "GET", body?: unknown, etag?: string) {
+    return remote("https://www.googleapis.com/calendar/v3/" + path, {
+      method,
+      headers: {
+        Authorization: "Bearer " + this.token,
+        "Content-Type": "application/json",
+        ...(etag ? { "If-Match": etag } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  }
+  async discover() {
+    const sources: Source[] = [];
+    let page = "";
+    for (let i = 0; i < 5; i++) {
+      const data = await payload<{
+        items: { id: string; summary: string; accessRole: string }[];
+        nextPageToken?: string;
+      }>(
+        await this.request(
+          "users/me/calendarList?maxResults=100&pageToken=" +
+            encodeURIComponent(page),
+        ),
+      );
+      check(Array.isArray(data.items), "provider_unavailable", 503);
+      for (const row of data.items)
+        sources.push({
+          id: row.id,
+          label: row.summary,
+          owner: row.accessRole === "owner",
+        });
+      if (!data.nextPageToken) return sources;
+      page = data.nextPageToken;
+    }
+    throw new Fault("calendar_limit", 422);
+  }
+  async busy(ids: string[], [from, to]: Interval): Promise<Interval[]> {
+    const data = await payload<{
+      timeMin: string;
+      timeMax: string;
+      calendars: Record<
+        string,
+        { errors?: unknown[]; busy: { start: string; end: string }[] }
+      >;
+    }>(
+      await this.request("freeBusy", "POST", {
+        timeMin: new Date(from).toISOString(),
+        timeMax: new Date(to).toISOString(),
+        items: ids.map((id) => ({ id })),
+      }),
+    );
+    check(
+      Date.parse(data.timeMin) <= from && Date.parse(data.timeMax) >= to,
+      "incomplete_busy",
+      503,
+    );
+    return ids.flatMap((id) => {
+      const calendar = data.calendars?.[id];
+      check(
+        calendar && !calendar.errors?.length && Array.isArray(calendar.busy),
+        "incomplete_busy",
+        503,
+      );
+      return calendar.busy.map(({ start, end }): Interval => {
+        const a = Date.parse(start),
+          b = Date.parse(end);
+        check(a < b, "incomplete_busy", 503);
+        return [a, b];
+      });
+    });
+  }
+  path(intent: EventIntent) {
+    return "calendars/" + encodeURIComponent(intent.destination) + "/events";
+  }
+  async observe(i: EventIntent): Promise<Observation | null> {
+    const r = await this.request(this.path(i) + "/" + i.id);
+    if (r.status === 404 || r.status === 410) return null;
+    const e = await payload<{
+      id: string;
+      etag: string;
+      status: string;
+      extendedProperties?: { private?: Record<string, string> };
+      start?: { dateTime: string };
+      end?: { dateTime: string };
+      attendees?: { email: string }[];
+      conferenceData?: {
+        createRequest?: { status?: { statusCode: string } };
+        entryPoints?: { entryPointType: string; uri: string }[];
+      };
+    }>(r);
+    check(
+      e.id === i.id &&
+        ["tentative", "confirmed", "cancelled"].includes(e.status),
+      "unexpected_event",
+      503,
+    );
+    const video = e.conferenceData?.entryPoints?.find(
+      (x) =>
+        x.entryPointType === "video" &&
+        /^https:\/\/meet\.google\.com\/[a-z-]+$/.test(x.uri),
+    );
+    return {
+      id: e.id,
+      etag: e.etag,
+      booking: e.extendedProperties?.private?.overlapBooking ?? "",
+      op: e.extendedProperties?.private?.overlapOperation ?? "",
+      start: Date.parse(e.start?.dateTime ?? ""),
+      end: Date.parse(e.end?.dateTime ?? ""),
+      email: e.attendees?.length === 1 ? e.attendees[0].email : "",
+      cancelled: e.status === "cancelled",
+      meet: video?.uri ?? "",
+      conference: video
+        ? "ready"
+        : e.conferenceData?.createRequest?.status?.statusCode === "failure"
+          ? "failed"
+          : "pending",
+    };
+  }
+  async write(kind: string, i: EventIntent) {
+    const time = {
+      start: { dateTime: new Date(i.start).toISOString() },
+      end: { dateTime: new Date(i.start + i.duration * 60000).toISOString() },
+    };
+    const marker = {
+      extendedProperties: {
+        private: { overlapBooking: i.booking, overlapOperation: i.op },
+      },
+    };
+    const conferenceData = {
+      createRequest: {
+        requestId: i.op,
+        conferenceSolutionKey: { type: "hangoutsMeet" },
+      },
+    };
+    const body =
+      kind === "create"
+        ? {
+            id: i.id,
+            summary: i.title,
+            description: i.description,
+            attendees: [{ email: i.guest.email }],
+            visibility: "private",
+            guestsCanInviteOthers: false,
+            ...time,
+            ...marker,
+            conferenceData,
+          }
+        : kind === "move"
+          ? { ...time, ...marker }
+          : kind === "repair"
+            ? { conferenceData, ...marker }
+            : undefined;
+    const path =
+      this.path(i) +
+      (kind === "create" ? "" : "/" + i.id) +
+      "?conferenceDataVersion=1&sendUpdates=all";
+    if (kind !== "create") check(i.etag, "revision_required", 409);
+    const response = await this.request(
+      path,
+      kind === "create" ? "POST" : kind === "cancel" ? "DELETE" : "PATCH",
+      body,
+      kind === "create" ? undefined : i.etag,
+    );
+    await response.body?.cancel();
+    if ([400, 401, 403, 422, 429].includes(response.status))
+      throw new RejectedWrite("write_rejected", 409);
+    check(response.ok, "write_uncertain", 503);
+  }
+}
+export function trustedApple(
+  href: string,
+  base = "https://caldav.icloud.com/",
+) {
+  const u = new URL(href, base);
+  check(
+    u.protocol === "https:" &&
+      /^(?:p\d+-)?caldav\.icloud\.com$/.test(u.hostname) &&
+      !u.port &&
+      !u.username &&
+      !u.password &&
+      !u.search &&
+      !u.hash,
+    "invalid_calendar_origin",
+    422,
+  );
+  return u.href;
+}
+const xml = new XMLParser({
+  removeNSPrefix: true,
+  ignoreAttributes: false,
+  processEntities: false,
+  parseTagValue: false,
+  trimValues: false,
+  isArray: (name) => ["response", "propstat", "calendar-data"].includes(name),
+});
+type Props = Record<string, unknown> & {
+  "current-user-principal"?: { href: string };
+  "calendar-home-set"?: { href: string };
+  resourcetype?: { calendar?: unknown };
+  displayname?: string;
+  "calendar-data"?: string[];
+};
+type DavRow = {
+  href: string;
+  status?: string;
+  propstat?: { status: string; prop: Props }[];
+};
+function multistatus(text: string) {
+  check(
+    !/<!DOCTYPE|<!ENTITY/i.test(text) && XMLValidator.validate(text) === true,
+    "invalid_calendar",
+    503,
+  );
+  const doc = xml.parse(text);
+  check("multistatus" in doc, "incomplete_busy", 503);
+  return (doc.multistatus.response ?? []) as DavRow[];
+}
+function props(row: DavRow): Props {
+  check(
+    (!row.status || /\s2\d\d\b/.test(row.status)) &&
+      row.propstat?.length &&
+      row.propstat.every((p) => /\s2\d\d\b/.test(p.status)),
+    "incomplete_busy",
+    503,
+  );
+  return Object.assign({}, ...row.propstat.map((p) => p.prop));
+}
+const stamp = (ms: number) =>
+  new Date(ms)
+    .toISOString()
+    .replace(/[-:]/g, "")
+    .replace(/\.\d{3}/, "");
+function epoch(v: ICAL.Time, zone: string) {
+  if (v.zone.tzid === "UTC") return v.toUnixTime() * 1000;
+  if (v.zone.tzid !== "floating") return v.toUnixTime() * 1000;
+  return Temporal.PlainDateTime.from({
+    year: v.year,
+    month: v.month,
+    day: v.day,
+    hour: v.hour,
+    minute: v.minute,
+    second: v.second,
+  }).toZonedDateTime(zone).epochMilliseconds;
+}
+function clockZone(c: ICAL.Component, name: string, fallback: string) {
+  return c.getFirstProperty(name)?.getFirstParameter("tzid") || fallback;
+}
+function transparent(c: ICAL.Component) {
+  return (
+    c.getFirstPropertyValue("status") === "CANCELLED" ||
+    c.getFirstPropertyValue("transp") === "TRANSPARENT"
+  );
+}
+export function expandedBusy(
+  ics: string,
+  zone: string,
+  range?: Interval,
+): Interval[] {
+  const doc = new ICAL.Component(ICAL.parse(ics));
+  check(doc.name === "vcalendar", "invalid_calendar", 503);
+  const components = doc.getAllSubcomponents("vevent");
+  check(
+    components.length > 0 && components.length <= 500,
+    "incomplete_busy",
+    503,
+  );
+  const out: Interval[] = [],
+    exceptions = new Map<string, Set<number>>(),
+    masters = new Set<string>();
+  const append = (a: number, b: number) => {
+    check(a < b, "incomplete_busy", 503);
+    if (!range || (a < range[1] && range[0] < b)) out.push([a, b]);
+  };
+  // Detached instances may have moved into the range from outside the series page.
+  for (const c of components.filter((c) => c.hasProperty("recurrence-id"))) {
+    const e = new ICAL.Event(c),
+      uid = String(e.uid);
+    check(
+      uid && !c.getFirstProperty("recurrence-id")?.getFirstParameter("range"),
+      "unsupported_recurrence",
+      503,
+    );
+    const original = epoch(e.recurrenceId, clockZone(c, "recurrence-id", zone));
+    const set = exceptions.get(uid) ?? new Set<number>();
+    check(!set.has(original), "duplicate_instance", 503);
+    set.add(original);
+    exceptions.set(uid, set);
+    if (!transparent(c)) {
+      check(c.hasProperty("dtstart"), "incomplete_busy", 503);
+      append(
+        epoch(e.startDate, clockZone(c, "dtstart", zone)),
+        epoch(e.endDate, clockZone(c, "dtend", clockZone(c, "dtstart", zone))),
+      );
+    }
+  }
+  let remaining = 2000;
+  for (const c of components.filter((c) => !c.hasProperty("recurrence-id"))) {
+    if (transparent(c)) continue;
+    check(
+      c.hasProperty("dtstart") &&
+        c.hasProperty("uid") &&
+        !c.hasProperty("exrule"),
+      "incomplete_busy",
+      503,
+    );
+    const e = new ICAL.Event(c),
+      startZone = clockZone(c, "dtstart", zone),
+      endZone = clockZone(c, "dtend", startZone);
+    const skip = exceptions.get(e.uid);
+    const start = epoch(e.startDate, startZone),
+      end = epoch(e.endDate, endZone);
+    check(start < end, "incomplete_busy", 503);
+    if (!e.isRecurring()) {
+      if (!skip?.has(start)) append(start, end);
+      continue;
+    }
+    check(range && !masters.has(e.uid), "unbounded_recurrence", 503);
+    masters.add(e.uid);
+    // Limit rule shape before delegating expansion. Unbounded BY* products and
+    // sub-minute rules cannot be evaluated safely in a request.
+    const rules = c.getAllProperties("rrule");
+    check(rules.length <= 1, "recurrence_limit", 503);
+    for (const rule of rules) {
+      const text = rule.toICALString().toUpperCase();
+      check(
+        !/FREQ=(SECONDLY|MINUTELY)|BYSECOND=|BYSETPOS=/.test(text) &&
+          text.length <= 256,
+        "recurrence_limit",
+        503,
+      );
+    }
+    const iterator = e.iterator();
+    let occurrence: ICAL.Time;
+    while ((occurrence = iterator.next())) {
+      check(--remaining >= 0, "recurrence_limit", 503);
+      const a = epoch(occurrence, startZone);
+      if (a >= range[1]) break;
+      if (skip?.has(a)) continue;
+      if (occurrence.isDate) {
+        const finish = occurrence.clone();
+        finish.addDuration(e.duration);
+        append(a, epoch(finish, endZone));
+      } else append(a, a + end - start);
+    }
+  }
+  return out;
+}
+export class Apple {
+  constructor(
+    public login: string,
+    private password: string,
+  ) {}
+  async query(url: string, method: string, body: string, depth: string) {
+    for (let hop = 0; hop < 4; hop++) {
+      url = trustedApple(url);
+      const r = await remote(url, {
+        method,
+        headers: {
+          Depth: depth,
+          Authorization: "Basic " + btoa(this.login + ":" + this.password),
+          "Content-Type": "application/xml",
+        },
+        body,
+      });
+      if ([301, 302, 307, 308].includes(r.status)) {
+        const h = r.headers.get("location");
+        check(h, "invalid_calendar_origin");
+        url = trustedApple(h, url);
+        continue;
+      }
+      check(r.status === 207, "provider_unavailable", 503);
+      return { rows: multistatus(await bounded(r, 512000)), url };
+    }
+    throw new Fault("redirect_limit", 503);
+  }
+  async discover() {
+    const read = (url: string, fields: string, depth = "0") =>
+      this.query(
+        url,
+        "PROPFIND",
+        '<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop>' +
+          fields +
+          "</d:prop></d:propfind>",
+        depth,
+      );
+    const root = await read(
+      "https://caldav.icloud.com/",
+      "<d:current-user-principal/>",
+    );
+    const principal = props(root.rows[0])["current-user-principal"]?.href;
+    check(principal, "provider_unavailable", 503);
+    const user = await read(
+      trustedApple(principal, root.url),
+      "<c:calendar-home-set/>",
+    );
+    const home = props(user.rows[0])["calendar-home-set"]?.href;
+    check(home, "provider_unavailable", 503);
+    const collection = await read(
+      trustedApple(home, user.url),
+      "<d:resourcetype/><d:displayname/>",
+      "1",
+    );
+    return collection.rows.flatMap((row) => {
+      const p = props(row);
+      return p.resourcetype && Object.hasOwn(p.resourcetype, "calendar")
+        ? [
+            {
+              id: trustedApple(row.href, collection.url),
+              label: String(p.displayname || "Calendar"),
+              owner: false,
+            },
+          ]
+        : [];
+    });
+  }
+  async busy(ids: string[], [a, b]: Interval, zone: string) {
+    const bounds = 'start="' + stamp(a) + '" end="' + stamp(b) + '"';
+    const out: Interval[] = [];
+    for (const id of ids) {
+      const res = await this.query(
+        id,
+        "REPORT",
+        '<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-data><c:expand ' +
+          bounds +
+          '/></c:calendar-data></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range ' +
+          bounds +
+          "/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>",
+        "1",
+      );
+      for (const row of res.rows) {
+        const resource = trustedApple(row.href, res.url);
+        check(
+          resource.startsWith(res.url.replace(/\/?$/, "/")),
+          "unexpected_resource",
+          503,
+        );
+        const data = props(row)["calendar-data"];
+        check(data?.length === 1, "incomplete_busy", 503);
+        out.push(...expandedBusy(data[0], zone, [a, b]));
+      }
+    }
+    return out;
+  }
+}

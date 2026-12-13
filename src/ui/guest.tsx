@@ -1,0 +1,970 @@
+import { useEffect, useRef, useState } from "react";
+import { Temporal } from "@js-temporal/polyfill";
+import {
+  defaultLink,
+  emptyConfig,
+  localDate,
+  translate,
+  type Link,
+  type Locale,
+} from "../domain/config";
+import { slots, midnight } from "../domain/availability";
+import {
+  api,
+  ApiError,
+  Brand,
+  Field,
+  LocalePicker,
+  Notice,
+  Theme,
+  tr,
+  useLanguage,
+} from "./common";
+interface Invite {
+  id: string;
+  lang: Locale;
+  host: string;
+  title: string;
+  welcome: string;
+  description: string;
+  duration: number;
+  note: boolean;
+  theme: string;
+  siteKey?: string;
+  paused: boolean;
+  revision: number;
+  horizon: number;
+}
+interface Receipt {
+  id: string;
+  link: string;
+  version: number;
+  state: string;
+  start: number;
+  duration: number;
+  meet: string;
+  conference?: string;
+  management?: string;
+  csrf: string;
+  revision: number;
+  operation?: { kind: string; phase: string };
+  presentation?: { name: string; title: string };
+}
+type Widget = {
+  render: (el: HTMLElement, opt: Record<string, unknown>) => string;
+  remove: (id: string) => void;
+};
+declare global {
+  interface Window {
+    turnstile?: Widget;
+  }
+}
+function Challenge({
+  siteKey,
+  onToken,
+}: {
+  siteKey: string;
+  onToken: (s: string) => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let id = "",
+      cancelled = false;
+    const mount = () => {
+      if (!cancelled && ref.current && window.turnstile)
+        id = window.turnstile.render(ref.current, {
+          sitekey: siteKey,
+          action: "book",
+          callback: onToken,
+          "expired-callback": () => onToken(""),
+        });
+    };
+    let script = document.querySelector<HTMLScriptElement>(
+      "script[data-challenge]",
+    );
+    if (!script) {
+      script = document.createElement("script");
+      script.src =
+        "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+      script.dataset.challenge = "true";
+      document.head.appendChild(script);
+    }
+    script.addEventListener("load", mount);
+    mount();
+    return () => {
+      cancelled = true;
+      script.removeEventListener("load", mount);
+      if (id) window.turnstile?.remove(id);
+    };
+  }, [siteKey, onToken]);
+  return <div ref={ref} />;
+}
+const sample = defaultLink();
+sample.enabled = true;
+sample.notice = 30;
+sample.before = 10;
+sample.after = 10;
+sample.text.en.title = "A little time to talk";
+sample.text.it.title = "Un po’ di tempo per parlare";
+sample.text.en.welcome =
+  "Pick a time for a conversation about your next project.";
+sample.text.it.welcome =
+  "Scegli un orario per parlare del tuo prossimo progetto.";
+function mockInvite(l: Link, lang: Locale): Invite {
+  return {
+    id: "demo",
+    lang,
+    host: "Studio Loop",
+    ...translate(l, lang),
+    duration: l.duration,
+    note: l.note,
+    theme: l.theme.preset,
+    paused: false,
+    horizon: l.horizon,
+    revision: 1,
+  };
+}
+function mockTimes(link: Link, date: string, tz: string, avoid?: number) {
+  const host = emptyConfig().host;
+  host.paused = false;
+  host.profile.zone = "UTC";
+  host.schedule.weekly = Array.from({ length: 7 }, () => [
+    [540, 720],
+    [780, 1020],
+  ]);
+  const d = Temporal.PlainDate.from(date),
+    from = midnight(d, tz),
+    end = midnight(d.add({ days: 7 }), tz);
+  return slots(
+    host,
+    { ...link, enabled: true },
+    "demo",
+    Date.now(),
+    [from, end],
+    avoid ? [[avoid, avoid + link.duration * 60000]] : [],
+    [],
+  );
+}
+const zones = Intl.supportedValuesOf("timeZone");
+const detected = () =>
+  Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+export function Guest({
+  preview,
+  previewLang,
+  previewHost,
+}: {
+  preview?: Link;
+  previewLang?: Locale;
+  previewHost?: string;
+}) {
+  const demo = /\/demo\/?$/.test(location.pathname) || Boolean(preview),
+    manage = location.pathname === "/manage",
+    statusPage = location.pathname === "/status",
+    key = location.pathname.split("/")[2] || "";
+  const [language, setLang] = useLanguage(),
+    lang = previewLang ?? language,
+    t = (a: string, b: string) => tr(lang, a, b),
+    base = "/invites/" + key;
+  const [invite, setInvite] = useState<Invite | null>(
+      demo ? mockInvite(preview ?? sample, lang) : null,
+    ),
+    [receipt, setReceipt] = useState<Receipt | null>(null),
+    [moving, setMoving] = useState(false);
+  const [tz, setZone] = useState(detected),
+    [zoneEdit, setZoneEdit] = useState(tz),
+    [date, setDate] = useState(() => localDate(Date.now(), tz).toString()),
+    [filter, setFilter] = useState("all");
+  const [times, setTimes] = useState<number[]>([]),
+    [start, setStart] = useState<number | null>(null),
+    [revision, setRev] = useState(1),
+    [loading, setLoading] = useState(false),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState(""),
+    [attempt, setAttempt] = useState(0);
+  const [guest, setGuest] = useState({ name: "", email: "", note: "" }),
+    [challenge, setChallenge] = useState(""),
+    [fresh, setFresh] = useState(false),
+    [cancel, setCancel] = useState(false);
+  const request = useRef(""),
+    csrf = useRef(""),
+    inflight = useRef(false),
+    fragment = useRef(location.hash.slice(1));
+  const [details, setDetails] = useState(false),
+    [copied, setCopied] = useState(false);
+  const act = async (fn: () => Promise<void>) => {
+    if (inflight.current) return;
+    inflight.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await fn();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.code : "unavailable");
+    } finally {
+      inflight.current = false;
+      setBusy(false);
+    }
+  };
+  const formatters = new Map<string, Intl.DateTimeFormat>();
+  const fmt = (ms: number, opt: Intl.DateTimeFormatOptions) => {
+    const k = JSON.stringify(opt);
+    let f = formatters.get(k);
+    if (!f) {
+      f = new Intl.DateTimeFormat(lang, { timeZone: tz, ...opt });
+      formatters.set(k, f);
+    }
+    return f.format(ms);
+  };
+  const clock = (ms: number) =>
+    fmt(ms, {
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZoneName: "shortOffset",
+    });
+  const label = (ms: number) =>
+    fmt(ms, { weekday: "long", month: "short", day: "numeric" });
+  useEffect(() => {
+    if (preview) return;
+    document.title = (invite?.title || "Overlap") + " · Overlap";
+  }, [invite, preview]);
+  useEffect(() => {
+    let live = true;
+    async function load() {
+      if (demo) {
+        setInvite(mockInvite(preview ?? sample, lang));
+        return;
+      }
+      if (manage || statusPage) {
+        if (manage && fragment.current) {
+          const secret = fragment.current;
+          history.replaceState(null, "", location.pathname + location.search);
+          await api("/manage/exchange", { secret });
+          fragment.current = "";
+        }
+        const r = await api<Receipt>(manage ? "/manage/status" : "/status");
+        if (live) {
+          csrf.current = r.csrf;
+          setReceipt(r);
+          setRev(r.revision);
+        }
+        return;
+      }
+      const inv = await api<Invite>(base + "?lang=" + lang);
+      if (live) setInvite(inv);
+      if (sessionStorage.getItem("overlap.attempt.link") === inv.id) {
+        try {
+          const status = await api<Receipt>("/status");
+          if (live && status.link === inv.id && status.state !== "draft") {
+            csrf.current = status.csrf;
+            setReceipt(status);
+            sessionStorage.removeItem("overlap.attempt.link");
+            history.replaceState(null, "", "/status?lang=" + lang);
+          }
+        } catch {
+          /* A draft may have expired. */
+        }
+      }
+    }
+    void load().catch((e) => {
+      if (live) setError(e instanceof ApiError ? e.code : "unavailable");
+    });
+    return () => {
+      live = false;
+    };
+  }, [demo, preview, lang, base, manage, statusPage, attempt]);
+  useEffect(() => {
+    if ((receipt && !moving) || (!invite && !moving)) return;
+    let live = true;
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    const run = async () => {
+      if (demo)
+        return {
+          slots: mockTimes(
+            preview ?? sample,
+            date,
+            tz,
+            moving ? receipt?.start : undefined,
+          ),
+          revision: 1,
+        };
+      const route = moving ? "/manage/slots" : base + "/slots";
+      return api<{ slots: number[]; revision: number }>(
+        route + "?" + new URLSearchParams({ date, zone: tz }),
+        undefined,
+        undefined,
+        controller.signal,
+      );
+    };
+    void run()
+      .then((r) => {
+        if (live) {
+          setTimes(r.slots);
+          setRev(r.revision);
+        }
+      })
+      .catch((e) => {
+        if (live) {
+          setTimes([]);
+          setError(e instanceof ApiError ? e.code : "unavailable");
+        }
+      })
+      .finally(() => {
+        if (live) setLoading(false);
+      });
+    return () => {
+      live = false;
+      controller.abort();
+    };
+  }, [invite, receipt, moving, date, tz, base, demo, preview, attempt]);
+  useEffect(() => {
+    if (
+      demo ||
+      !receipt ||
+      !receipt.operation ||
+      (!["prepared", "intent"].includes(receipt.operation.phase) &&
+        receipt.conference !== "pending")
+    )
+      return;
+    const id = setTimeout(() => {
+      void api<Receipt>(manage ? "/manage/status" : "/status")
+        .then((r) => {
+          setFresh(receipt.state === "pending" && r.state === "confirmed");
+          setReceipt(r);
+        })
+        .catch(() => setError("unavailable"));
+    }, 4500);
+    return () => clearTimeout(id);
+  }, [receipt, demo, manage]);
+  const showError = () =>
+    error === "paused"
+      ? t("Booking is paused.", "Le prenotazioni sono sospese.")
+      : error === "slot_changed" || error === "stale_revision"
+        ? t(
+            "That time changed. Choose an available time again.",
+            "La disponibilità è cambiata. Scegli un nuovo orario.",
+          )
+        : error === "unauthorized"
+          ? t(
+              "Open the management link from your invitation.",
+              "Apri il link di gestione dal tuo invito.",
+            )
+          : error.startsWith("challenge")
+            ? t(
+                "Complete the verification and retry.",
+                "Completa la verifica e riprova.",
+              )
+            : t(
+                "This request is unavailable. Try again shortly.",
+                "Richiesta non disponibile. Riprova tra poco.",
+              );
+  const choose = (value: number) => {
+    setStart(value);
+    setDetails(true);
+    request.current = "";
+    setFresh(false);
+  };
+  const reset = () => {
+    setDetails(false);
+    setStart(null);
+    setMoving(false);
+    setReceipt(null);
+    setCancel(false);
+    setGuest({ name: "", email: "", note: "" });
+    request.current = "";
+  };
+  async function submit() {
+    if (!start) return;
+    if (preview) return;
+    const i = invite;
+    if (demo) {
+      setReceipt({
+        id: "demo",
+        link: "demo",
+        version: 1,
+        state: "confirmed",
+        start,
+        duration: i?.duration ?? 30,
+        meet: "",
+        csrf: "",
+        revision: 1,
+        presentation: { name: "Studio Loop", title: i?.title ?? "" },
+      });
+      setFresh(true);
+      setMoving(false);
+      setDetails(false);
+      return;
+    }
+    request.current ||= crypto.randomUUID();
+    let r: Receipt;
+    if (moving && receipt) {
+      await api(
+        "/manage/mutate",
+        {
+          kind: "move",
+          booking: receipt.id,
+          link: receipt.link,
+          version: receipt.version,
+          revision,
+          start,
+          request: request.current,
+          confirmed: true,
+        },
+        csrf.current,
+      );
+      r = await api<Receipt>("/manage/status");
+    } else {
+      if (!csrf.current) {
+        const q = await api<{ csrf: string }>("/draft", {});
+        csrf.current = q.csrf;
+      }
+      sessionStorage.setItem("overlap.attempt.link", i!.id);
+      try {
+        await api(
+          base + "/book",
+          {
+            kind: "create",
+            link: i!.id,
+            revision,
+            start,
+            request: request.current,
+            confirmed: true,
+            guest: { ...guest, zone: tz, locale: lang },
+            challenge,
+          },
+          csrf.current,
+        );
+      } catch (e) {
+        if (
+          e instanceof ApiError &&
+          ["slot_changed", "stale_revision"].includes(e.code)
+        ) {
+          setDetails(false);
+          setAttempt((a) => a + 1);
+        }
+        throw e;
+      }
+      history.replaceState(null, "", "/status?lang=" + lang);
+      sessionStorage.removeItem("overlap.attempt.link");
+      r = await api<Receipt>("/status");
+    }
+    csrf.current = r.csrf;
+    setReceipt(r);
+    setFresh(r.state === "confirmed" && r.operation?.phase === "done");
+    setMoving(false);
+    setDetails(false);
+  }
+  async function cancelBooking() {
+    if (!receipt) return;
+    if (!demo) {
+      const q = await api<{ state: string; phase: string }>(
+        "/manage/mutate",
+        {
+          kind: "cancel",
+          booking: receipt.id,
+          link: receipt.link,
+          version: receipt.version,
+          revision: receipt.revision,
+          request: (request.current ||= crypto.randomUUID()),
+          confirmed: true,
+        },
+        csrf.current,
+      );
+      setReceipt({
+        ...receipt,
+        state: q.state,
+        operation: { kind: "cancel", phase: q.phase },
+      });
+    } else setReceipt({ ...receipt, state: "cancelled" });
+    setCancel(false);
+    setFresh(false);
+  }
+  const visible = times.filter((ms) => {
+    const h =
+      Temporal.Instant.fromEpochMilliseconds(ms).toZonedDateTimeISO(tz).hour;
+    return filter === "all" || (filter === "am" ? h < 12 : h >= 12);
+  });
+  const groups = new Map<string, number[]>();
+  for (const ms of visible) {
+    const d = localDate(ms, tz).toString();
+    groups.set(d, [...(groups.get(d) ?? []), ms]);
+  }
+  const zoneField = (
+    <Field label={t("Time zone", "Fuso orario")}>
+      <input
+        list="zones"
+        value={zoneEdit}
+        onChange={(e) => {
+          setZoneEdit(e.target.value);
+          try {
+            new Intl.DateTimeFormat("en", { timeZone: e.target.value });
+            setZone(e.target.value);
+          } catch {
+            /* Allow partial searches. */
+          }
+        }}
+      />
+      <datalist id="zones">
+        {["UTC", ...zones].map((s) => (
+          <option key={s}>{s}</option>
+        ))}
+      </datalist>
+    </Field>
+  );
+  const [dayKey, setDayKey] = useState("");
+  const active = groups.has(dayKey) ? dayKey : groups.keys().next().value;
+  return (
+    <div className="guest-page">
+      {!preview && (
+        <header className="mast">
+          <Brand />
+          <nav>
+            <LocalePicker lang={lang} onChange={setLang} />
+            <Theme lang={lang} />
+          </nav>
+        </header>
+      )}
+      <main className="guest-shell" data-preset={invite?.theme}>
+        <aside className="invite-panel">
+          <img src="/mark.svg" alt="" />
+          {demo && (
+            <span className="eyebrow">
+              {preview
+                ? t("Invitation preview", "Anteprima invito")
+                : t("Interactive demo", "Demo interattiva")}
+            </span>
+          )}
+          <h1>
+            {invite?.title ||
+              receipt?.presentation?.title ||
+              t("Your appointment", "Il tuo appuntamento")}
+          </h1>
+          <p>{invite?.welcome || invite?.description}</p>
+          <dl>
+            <dt>{t("Host", "Organizzatore")}</dt>
+            <dd>
+              {previewHost ||
+                invite?.host ||
+                receipt?.presentation?.name ||
+                "—"}
+            </dd>
+            <dt>{t("Duration", "Durata")}</dt>
+            <dd>{invite?.duration ?? receipt?.duration ?? "—"} min</dd>
+            <dt>{t("Where", "Dove")}</dt>
+            <dd>Google Meet</dd>
+          </dl>
+          {demo && (
+            <p className="small">
+              {t(
+                "Synthetic appointments. No calendar events or emails are sent.",
+                "Appuntamenti simulati. Nessun evento o email viene inviato.",
+              )}
+            </p>
+          )}
+        </aside>
+        <section className="guest-work">
+          {error && (
+            <Notice>
+              {showError()}{" "}
+              <button onClick={() => setAttempt((a) => a + 1)}>
+                {t("Retry", "Riprova")}
+              </button>
+            </Notice>
+          )}
+          {receipt && !moving ? (
+            <>
+              <svg
+                aria-hidden="true"
+                className={fresh ? "confirmed-mark converge" : "confirmed-mark"}
+                viewBox="0 0 160 110"
+              >
+                <defs>
+                  <clipPath id="confirmation-lens">
+                    <circle cx="56" cy="55" r="44" />
+                  </clipPath>
+                </defs>
+                <circle className="disc-host" cx="56" cy="55" r="44" />
+                <circle className="disc-guest" cx="104" cy="55" r="44" />
+                <circle
+                  className="disc-lens"
+                  cx="104"
+                  cy="55"
+                  r="44"
+                  clipPath="url(#confirmation-lens)"
+                />
+              </svg>
+              <h2 aria-live="polite">
+                {receipt.state === "confirmed"
+                  ? t("Booking confirmed", "Prenotazione confermata")
+                  : receipt.state === "cancelled"
+                    ? t("Booking cancelled", "Prenotazione annullata")
+                    : receipt.state === "pending" ||
+                        receipt.state === "needs_review"
+                      ? t("Checking your booking", "Verifica in corso")
+                      : t(
+                          "Booking unavailable",
+                          "Prenotazione non disponibile",
+                        )}
+              </h2>
+              {receipt.start && (
+                <p>
+                  {label(receipt.start)} · {clock(receipt.start)} · {tz}
+                </p>
+              )}
+              {receipt.operation && receipt.operation.phase !== "done" && (
+                <Notice>
+                  {receipt.operation.phase === "failed"
+                    ? t(
+                        "The requested change did not complete.",
+                        "La modifica richiesta non è stata completata.",
+                      )
+                    : t(
+                        "Your request is being checked.",
+                        "La richiesta è in verifica.",
+                      )}
+                </Notice>
+              )}
+              {receipt.state === "confirmed" && (
+                <>
+                  {receipt.meet ? (
+                    <a className="button" rel="noreferrer" href={receipt.meet}>
+                      {t("Join Google Meet", "Partecipa con Google Meet")}
+                    </a>
+                  ) : (
+                    <p>
+                      {demo
+                        ? t(
+                            "Meet is simulated in this demo.",
+                            "Meet è simulato in questa demo.",
+                          )
+                        : receipt.conference === "failed"
+                          ? t(
+                              "Meet needs the host’s attention.",
+                              "L’organizzatore deve verificare Meet.",
+                            )
+                          : t(
+                              "The Meet link is pending.",
+                              "Il link Meet è in preparazione.",
+                            )}
+                    </p>
+                  )}
+                  {receipt.management && !manage && (
+                    <div className="actions">
+                      <a
+                        className="button primary"
+                        href={"/manage?lang=" + lang + "#" + receipt.management}
+                      >
+                        {t("Manage booking", "Gestisci prenotazione")}
+                      </a>
+                      <button
+                        onClick={() =>
+                          void navigator.clipboard
+                            .writeText(
+                              location.origin +
+                                "/manage?lang=" +
+                                lang +
+                                "#" +
+                                receipt.management,
+                            )
+                            .then(() => setCopied(true))
+                            .catch(() => setError("copy_unavailable"))
+                        }
+                      >
+                        {copied
+                          ? t("Copied", "Copiato")
+                          : t("Copy management link", "Copia link di gestione")}
+                      </button>
+                    </div>
+                  )}
+                  {(manage || demo) &&
+                    (!receipt.operation ||
+                      ["done", "failed"].includes(receipt.operation.phase)) && (
+                      <div className="actions">
+                        <button
+                          onClick={() => {
+                            setMoving(true);
+                            setDetails(false);
+                            setStart(null);
+                            request.current = "";
+                          }}
+                        >
+                          {t("Reschedule", "Sposta")}
+                        </button>
+                        <button
+                          onClick={() => {
+                            setCancel(true);
+                            request.current = "";
+                          }}
+                        >
+                          {t("Cancel booking", "Annulla prenotazione")}
+                        </button>
+                      </div>
+                    )}
+                </>
+              )}
+              {cancel && (
+                <div className="notice">
+                  <p>
+                    {t(
+                      "Cancel this appointment and free the time?",
+                      "Vuoi annullare questo appuntamento e liberare l’orario?",
+                    )}
+                  </p>
+                  <button
+                    disabled={busy}
+                    onClick={() => void act(cancelBooking)}
+                  >
+                    {t("Confirm cancellation", "Conferma annullamento")}
+                  </button>{" "}
+                  <button onClick={() => setCancel(false)}>
+                    {t("Keep appointment", "Mantieni appuntamento")}
+                  </button>
+                </div>
+              )}
+              {demo && (
+                <button onClick={reset}>
+                  {t("Start again", "Ricomincia")}
+                </button>
+              )}
+            </>
+          ) : details && start ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void act(submit);
+              }}
+            >
+              <button type="button" onClick={() => setDetails(false)}>
+                ← {t("Change time", "Cambia orario")}
+              </button>
+              <h2>
+                {moving
+                  ? t("Confirm new time", "Conferma nuovo orario")
+                  : t("Your details", "I tuoi dati")}
+              </h2>
+              <p>
+                {label(start)} · {clock(start)} · {tz}
+              </p>
+              {zoneField}
+              {!moving && (
+                <>
+                  <Field label={t("Name", "Nome")}>
+                    <input
+                      required
+                      maxLength={100}
+                      value={guest.name}
+                      autoComplete="name"
+                      onChange={(e) =>
+                        setGuest({ ...guest, name: e.target.value })
+                      }
+                    />
+                  </Field>
+                  <Field label="Email">
+                    <input
+                      required
+                      type="email"
+                      autoComplete="email"
+                      maxLength={254}
+                      value={guest.email}
+                      onChange={(e) =>
+                        setGuest({ ...guest, email: e.target.value })
+                      }
+                    />
+                  </Field>
+                  {invite?.note && (
+                    <Field label={t("Optional note", "Nota facoltativa")}>
+                      <textarea
+                        maxLength={500}
+                        value={guest.note}
+                        onChange={(e) =>
+                          setGuest({ ...guest, note: e.target.value })
+                        }
+                      />
+                    </Field>
+                  )}
+                  <p className="small">
+                    {t(
+                      "Your host uses your name and email to manage this appointment and send the Google Calendar invitation.",
+                      "L’organizzatore usa il nome e l’email per gestire l’appuntamento e inviare l’invito Google Calendar.",
+                    )}
+                  </p>
+                </>
+              )}
+              {invite?.siteKey && !moving && (
+                <Challenge siteKey={invite.siteKey} onToken={setChallenge} />
+              )}
+              <button
+                disabled={
+                  busy ||
+                  Boolean(preview) ||
+                  Boolean(invite?.siteKey && !challenge && !moving)
+                }
+                className="primary"
+              >
+                {t("Confirm booking", "Conferma prenotazione")}
+              </button>
+            </form>
+          ) : (
+            <>
+              <h2>
+                {moving
+                  ? t("Choose a new time", "Scegli un nuovo orario")
+                  : t("Find a time", "Trova un orario")}
+              </h2>
+              <div className="controls">
+                {zoneField}
+                <Field label={t("Starting date", "Data iniziale")}>
+                  <input
+                    type="date"
+                    value={date}
+                    min={localDate(Date.now(), tz).toString()}
+                    onChange={(e) => {
+                      if (e.target.value) setDate(e.target.value);
+                    }}
+                  />
+                </Field>
+              </div>
+              <div
+                className="segments"
+                aria-label={t("Filter times", "Filtra orari")}
+              >
+                {[
+                  ["all", "All", "Tutti"],
+                  ["am", "Morning", "Mattina"],
+                  ["pm", "Afternoon", "Pomeriggio"],
+                ].map(([v, en, it]) => (
+                  <button
+                    key={v}
+                    aria-pressed={filter === v}
+                    onClick={() => setFilter(v)}
+                  >
+                    {t(en, it)}
+                  </button>
+                ))}
+              </div>
+              {loading ? (
+                <Notice>
+                  {t("Checking calendars…", "Verifica dei calendari…")}
+                </Notice>
+              ) : (
+                !error && (
+                  <>
+                    {visible.length ? (
+                      <>
+                        <div className="date-tabs">
+                          {[...groups].map(([d, values]) => (
+                            <button
+                              aria-pressed={active === d}
+                              key={d}
+                              onClick={() => setDayKey(d)}
+                            >
+                              {fmt(values[0], { weekday: "short" })}
+                              <strong>
+                                {fmt(values[0], {
+                                  month: "short",
+                                  day: "numeric",
+                                })}
+                              </strong>
+                            </button>
+                          ))}
+                        </div>
+                        <div className="quick-time">
+                          <button onClick={() => choose(visible[0])}>
+                            {t("Pick earliest time", "Scegli il primo orario")}{" "}
+                            →
+                          </button>
+                        </div>
+                        <div className="slot-grid">
+                          {active &&
+                            groups.get(active)?.map((ms) => {
+                              const time = fmt(ms, {
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              });
+                              const repeated = groups
+                                .get(active)!
+                                .some(
+                                  (s) =>
+                                    s !== ms &&
+                                    fmt(s, {
+                                      hour: "2-digit",
+                                      minute: "2-digit",
+                                    }) === time,
+                                );
+                              return (
+                                <button
+                                  aria-label={clock(ms)}
+                                  key={ms}
+                                  onClick={() => choose(ms)}
+                                >
+                                  {repeated ? clock(ms) : time}
+                                </button>
+                              );
+                            })}
+                        </div>
+                      </>
+                    ) : (
+                      <Notice>
+                        {times.length
+                          ? t(
+                              "No times match this filter.",
+                              "Nessun orario corrisponde al filtro.",
+                            )
+                          : t(
+                              "No times available in these seven days.",
+                              "Nessun orario disponibile in questi sette giorni.",
+                            )}
+                      </Notice>
+                    )}
+                  </>
+                )
+              )}
+              <div className="actions">
+                <button
+                  disabled={date <= localDate(Date.now(), tz).toString()}
+                  onClick={() =>
+                    setDate(
+                      Temporal.PlainDate.from(date)
+                        .subtract({ days: 7 })
+                        .toString(),
+                    )
+                  }
+                >
+                  ← {t("Earlier", "Prima")}
+                </button>
+                <button
+                  disabled={
+                    date >=
+                    localDate(Date.now(), tz)
+                      .add({ days: (invite?.horizon ?? 90) - 7 })
+                      .toString()
+                  }
+                  onClick={() =>
+                    setDate(
+                      Temporal.PlainDate.from(date).add({ days: 7 }).toString(),
+                    )
+                  }
+                >
+                  {t("Later", "Dopo")} →
+                </button>
+              </div>
+              {moving && (
+                <button onClick={() => setMoving(false)}>
+                  {t("Keep original time", "Mantieni l’orario originale")}
+                </button>
+              )}
+            </>
+          )}
+        </section>
+      </main>
+      {!preview && (
+        <footer>
+          <a href="/" rel="noreferrer">
+            Powered by Overlap
+          </a>
+        </footer>
+      )}
+    </div>
+  );
+}

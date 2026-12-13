@@ -1,0 +1,68 @@
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+} from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import type { catalog, Scope } from "./tools";
+import { bounded, Fault } from "../runtime/security";
+export async function mcp(
+  request: Request,
+  tools: ReturnType<typeof catalog>,
+  allowed: Scope[],
+) {
+  if (request.method !== "POST")
+    return new Response(null, { status: 405, headers: { Allow: "POST" } });
+  const body = await bounded(request, 65536);
+  const server = new Server(
+    { name: "overlap", version: "1.0.0" },
+    { capabilities: { tools: {} } },
+  );
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: Object.entries(tools)
+      .filter(([, t]) => allowed.includes(t.scope))
+      .map(([name, t]) => ({
+        name,
+        description: t.description,
+        inputSchema: z.toJSONSchema(t.schema, {
+          io: "input",
+          unrepresentable: "any",
+        }) as { type: "object" },
+      })),
+  }));
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+    try {
+      const t = tools[params.name];
+      if (!t || !allowed.includes(t.scope)) throw new Fault("forbidden", 403);
+      const data = await t.call(params.arguments ?? {});
+      return { content: [{ type: "text", text: JSON.stringify(data) }] };
+    } catch (e) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: e instanceof Fault ? e.code : "invalid_request",
+          },
+        ],
+      };
+    }
+  });
+  const transport = new WebStandardStreamableHTTPServerTransport({
+    sessionIdGenerator: undefined,
+    enableJsonResponse: true,
+  });
+  await server.connect(transport);
+  try {
+    return await transport.handleRequest(
+      new Request(request.url, {
+        method: "POST",
+        headers: request.headers,
+        body,
+      }),
+    );
+  } finally {
+    await server.close();
+  }
+}

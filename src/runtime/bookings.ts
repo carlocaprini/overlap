@@ -1,0 +1,644 @@
+import { type Locale, translate, zone, locale } from "../domain/config";
+import {
+  slots,
+  envelope,
+  MIN,
+  type Hold,
+  type Interval,
+} from "../domain/availability";
+import { z } from "zod";
+import {
+  RejectedWrite,
+  type Provider,
+  type EventIntent,
+  type Guest,
+  type Observation,
+} from "../providers/calendar";
+import {
+  canonical,
+  capability,
+  capabilitySalt,
+  check,
+  digest,
+} from "./security";
+import type { Store } from "./db";
+export const guestInput = z.strictObject({
+  name: z.string().trim().min(1).max(100),
+  email: z
+    .email()
+    .max(254)
+    .transform((v) => v.trim().toLowerCase()),
+  note: z.string().max(500),
+  zone,
+  locale,
+});
+export const mutation = z.strictObject({
+  kind: z.enum(["create", "move", "cancel", "repair"]),
+  request: z.uuid(),
+  link: z.uuid(),
+  booking: z.uuid().optional(),
+  start: z.number().int().nonnegative().optional(),
+  revision: z.number().int().positive(),
+  version: z.number().int().positive().optional(),
+  guest: guestInput.optional(),
+  confirmed: z.literal(true),
+});
+export type Mutation = z.infer<typeof mutation>;
+export interface Booking extends Hold {
+  id: string;
+  state: string;
+  version: number;
+  destination: string;
+  event: string;
+  guest: string;
+  snapshot: string;
+  salt: string;
+  manage: string;
+  status: string;
+  etag: string;
+  meet: string;
+  ended: number | null;
+}
+export interface Op {
+  id: string;
+  booking: string;
+  kind: Mutation["kind"];
+  actor: string;
+  fingerprint: string;
+  target: number;
+  revision: number;
+  phase: string;
+  attempt: number;
+  due: number;
+  fence: number;
+  dispatch_etag: string;
+  delete_ack: number;
+  error: string;
+}
+export class Ledger {
+  cache = new Map<string, { expires: number; promise: Promise<Interval[]> }>();
+  constructor(
+    public db: Store,
+    public key: string,
+    public origin: string,
+    public provider: (dest: string) => Promise<Provider>,
+    public arm: (due: number) => Promise<void>,
+  ) {}
+  booking(id: string) {
+    return this.db.one<Booking>("SELECT * FROM bookings WHERE id=?", id);
+  }
+  operation(id: string) {
+    return this.db.one<Op>("SELECT * FROM ops WHERE id=?", id);
+  }
+  holds(from: number, to: number) {
+    // Include the complete surrounding host weeks for capacity, plus both buffer margins.
+    return this.db.rows<Hold>(
+      "SELECT * FROM holds WHERE start BETWEEN ? AND ?",
+      from - 9 * 86400000,
+      to + 9 * 86400000,
+    );
+  }
+  async available(id: string, range: Interval, moving?: string) {
+    this.db.writable();
+    const { revision, file } = this.db.config(),
+      l = file.links.find((l) => l.id === id);
+    check(l, "unavailable", 404);
+    const b = moving ? this.booking(moving) : null;
+    const link = b
+      ? { ...l.config, duration: b.duration, before: b.before, after: b.after }
+      : l.config;
+    check(link.enabled && !file.host.paused, "paused", 409);
+    const dest = file.host.calendars.destination;
+    check(dest, "unavailable", 503);
+    const window: Interval = [
+      range[0] - link.before * MIN,
+      range[1] + (link.duration + link.after) * MIN,
+    ];
+    const key = [revision, ...window].join(":");
+    let cached = this.cache.get(key);
+    if (!cached || cached.expires <= Date.now()) {
+      if (this.cache.size >= 16)
+        this.cache.delete(this.cache.keys().next().value!);
+      cached = {
+        expires: Date.now() + 15000,
+        promise: this.provider(dest).then((p) => p.busy(window)),
+      };
+      this.cache.set(key, cached);
+    }
+    let busy: Interval[];
+    try {
+      busy = await cached.promise;
+    } catch (e) {
+      if (this.cache.get(key) === cached) this.cache.delete(key);
+      throw e;
+    }
+    check(this.db.config().revision === revision, "stale_revision", 409);
+    return {
+      revision,
+      slots: slots(
+        file.host,
+        link,
+        id,
+        Date.now(),
+        range,
+        busy,
+        this.holds(...range),
+        moving,
+      ),
+    };
+  }
+  async submit(
+    input: Mutation,
+    actor: string,
+    statusHash: string,
+    authorize: () => void,
+  ) {
+    this.db.writable();
+    const m = mutation.parse(input),
+      fp = await digest(canonical(m)),
+      id = m.booking ?? crypto.randomUUID(),
+      salt = capabilitySalt(this.key);
+    const manageHash =
+      m.kind === "create"
+        ? await digest(await capability(this.key, id, salt))
+        : "";
+    // Arm before committing a due operation. The alarm may fire harmlessly for a rejected request.
+    await this.arm(Date.now() + 15000);
+    const replay = this.db.tx(() => {
+      authorize();
+      const prev = this.operation(m.request);
+      if (prev) {
+        check(
+          prev.actor === actor && prev.fingerprint === fp,
+          "request_conflict",
+          409,
+        );
+        return true;
+      }
+      const { revision, file } = this.db.config(),
+        l = file.links.find((l) => l.id === m.link);
+      check(l, "unavailable", 404);
+      const old = m.kind === "create" ? undefined : this.booking(id);
+      if (m.kind !== "create")
+        check(
+          old &&
+            old.link === m.link &&
+            old.state === "confirmed" &&
+            old.version === m.version,
+          "stale_booking",
+          409,
+        );
+      check(
+        !this.db.one(
+          "SELECT 1 FROM ops WHERE booking=? AND phase NOT IN ('done','failed')",
+          id,
+        ),
+        "operation_pending",
+        409,
+      );
+      let target = old?.start ?? 0;
+      const link = old
+        ? {
+            ...l.config,
+            duration: old.duration,
+            before: old.before,
+            after: old.after,
+          }
+        : l.config;
+      if (m.kind === "create" || m.kind === "move") {
+        check(revision === m.revision, "stale_revision", 409);
+        check(file.host.calendars.destination, "unavailable", 503);
+        check(m.start && m.start % MIN === 0, "invalid_start");
+        target = m.start;
+        check(
+          slots(
+            file.host,
+            link,
+            l.id,
+            Date.now(),
+            [target, target + 1],
+            [],
+            this.holds(target, target),
+            old?.id,
+          ).includes(target),
+          "slot_changed",
+          409,
+        );
+        this.db.run(
+          "INSERT INTO holds VALUES(?,?,?,?,?,?)",
+          id,
+          l.id,
+          target,
+          link.duration,
+          link.before,
+          link.after,
+        );
+      }
+      if (m.kind === "create") {
+        check(
+          !m.booking && m.guest && (link.note || !m.guest.note) && statusHash,
+          "invalid_guest",
+        );
+        this.db.run(
+          "INSERT INTO bookings VALUES(?,?,1,'pending',?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
+          id,
+          l.id,
+          target,
+          link.duration,
+          link.before,
+          link.after,
+          file.host.calendars.destination,
+          id.replace(/-/g, ""),
+          JSON.stringify(m.guest),
+          JSON.stringify({
+            name: file.host.profile.name,
+            title: translate(link, m.guest.locale).title,
+          }),
+          salt,
+          manageHash,
+          statusHash,
+          "",
+          "",
+        );
+      }
+      this.db.run(
+        "INSERT INTO ops(id,booking,kind,actor,fingerprint,target,revision,phase,attempt,due) VALUES(?,?,?,?,?,?,?,'prepared',0,?)",
+        m.request,
+        id,
+        m.kind,
+        actor,
+        fp,
+        target,
+        revision,
+        Date.now() + 15000,
+      );
+      this.db.audit(actor, m.kind, id, "prepared", m.request);
+      return false;
+    });
+    if (!replay) await this.execute(m.request, authorize);
+    const op = this.operation(m.request)!;
+    return { id: op.booking, operation: op.id, phase: op.phase };
+  }
+  async intent(b: Booking, o: Op): Promise<EventIntent> {
+    const guest: Guest = JSON.parse(b.guest),
+      snapshot: { title: string } = JSON.parse(b.snapshot);
+    const token = await capability(this.key, b.id, b.salt);
+    return {
+      id: b.event,
+      booking: b.id,
+      op: o.id,
+      destination: b.destination,
+      start: o.target,
+      duration: b.duration,
+      guest,
+      title: snapshot.title,
+      description:
+        (guest.locale === "it"
+          ? "Gestisci la prenotazione"
+          : "Manage your booking") +
+        "\n" +
+        this.origin +
+        "/manage#" +
+        token,
+      etag: b.etag,
+    };
+  }
+  verify(e: Observation | null, i: EventIntent, matchOperation = true) {
+    return (
+      e &&
+      !e.cancelled &&
+      e.id === i.id &&
+      e.booking === i.booking &&
+      (!matchOperation || e.op === i.op) &&
+      e.start === i.start &&
+      e.end === i.start + i.duration * MIN &&
+      e.email.toLowerCase() === i.guest.email.toLowerCase() &&
+      e.etag
+    );
+  }
+  failPrepared(o: Op) {
+    if (o.kind === "create" || o.kind === "move")
+      this.db.run(
+        "DELETE FROM holds WHERE booking=? AND start=?",
+        o.booking,
+        o.target,
+      );
+    if (o.kind === "create")
+      this.db.run(
+        "UPDATE bookings SET state='failed',ended=? WHERE id=?",
+        Date.now(),
+        o.booking,
+      );
+    this.db.run("UPDATE ops SET phase='failed' WHERE id=?", o.id);
+    this.db.audit(o.actor, o.kind, o.booking, "failed", o.id);
+  }
+  async execute(id: string, authorize?: () => void) {
+    const o = this.operation(id);
+    if (!o || ["done", "failed", "review"].includes(o.phase)) return;
+    const b = this.booking(o.booking)!;
+    let acknowledgedDelete = Boolean(o.delete_ack),
+      claim = o.fence;
+    if (o.phase === "intent") {
+      this.db.run("UPDATE ops SET fence=fence+1 WHERE id=?", id);
+      claim++;
+    }
+    try {
+      const i = await this.intent(b, o),
+        p = await this.provider(b.destination);
+      if (o.phase === "prepared") {
+        if (!authorize) {
+          this.db.tx(() => {
+            if (this.operation(id)?.phase === "prepared") this.failPrepared(o);
+          });
+          return;
+        }
+        if (o.kind === "create" || o.kind === "move") {
+          const range = envelope({ ...b, start: o.target }),
+            busy = await p.busy(range);
+          check(
+            !busy.some(([a, e]) => a < range[1] && e > range[0]),
+            "slot_changed",
+            409,
+          );
+        }
+        if (o.kind !== "create") {
+          const existing = await p.observe(i);
+          if (!this.verify(existing, { ...i, start: b.start }, false)) {
+            this.db.tx(() => {
+              if (this.operation(id)?.phase === "prepared") {
+                this.db.run(
+                  "UPDATE ops SET phase='review',error='prior_event_changed' WHERE id=?",
+                  id,
+                );
+                this.db.run(
+                  "UPDATE bookings SET state='needs_review' WHERE id=?",
+                  b.id,
+                );
+                this.db.audit(o.actor, o.kind, b.id, "review", o.id);
+              }
+            });
+            return;
+          }
+          // Preserve unrelated changes. Bind PATCH/DELETE to the verified read.
+          i.etag = existing!.etag;
+        }
+        this.db.tx(() => {
+          check(
+            this.operation(id)?.phase === "prepared",
+            "operation_pending",
+            409,
+          );
+          authorize();
+          if (o.kind === "create" || o.kind === "move") {
+            const { file, revision } = this.db.config();
+            const l = file.links.find((l) => l.id === b.link)!;
+            check(
+              revision === o.revision &&
+                o.target >= Date.now() + l.config.notice * MIN,
+              "stale_revision",
+              409,
+            );
+          }
+          this.db.run(
+            "UPDATE ops SET phase='intent',dispatch_etag=?,fence=fence+1,due=? WHERE id=?",
+            i.etag,
+            Date.now() + 15000,
+            id,
+          );
+          claim++;
+        });
+        await p.write(o.kind, i);
+        acknowledgedDelete = o.kind === "cancel";
+        if (acknowledgedDelete)
+          this.db.run("UPDATE ops SET delete_ack=1 WHERE id=?", id);
+      }
+      const observed = await p.observe(i);
+      if (o.kind === "cancel")
+        check(
+          (acknowledgedDelete && !observed) ||
+            (observed?.id === b.event && observed.cancelled),
+          "write_uncertain",
+          503,
+        );
+      else check(this.verify(observed, i), "write_uncertain", 503);
+      this.db.tx(() => {
+        const current = this.operation(id);
+        if (current?.phase !== "intent" || current.fence !== claim) return;
+        if (o.kind === "cancel") {
+          this.db.run("DELETE FROM holds WHERE booking=?", b.id);
+          this.db.run(
+            "UPDATE bookings SET state='cancelled',manage='',salt='',meet='',ended=?,version=version+1 WHERE id=?",
+            Date.now(),
+            b.id,
+          );
+          this.db.run("DELETE FROM conference WHERE booking=?", b.id);
+          this.db.run(
+            "UPDATE sessions SET expires=min(expires,?) WHERE kind='manage' AND subject=?",
+            Date.now() + 3600000,
+            b.id,
+          );
+        } else {
+          this.db.run(
+            "DELETE FROM holds WHERE booking=? AND start<>?",
+            b.id,
+            o.target,
+          );
+          this.db.run(
+            "UPDATE bookings SET state='confirmed',start=?,etag=?,meet=?,version=version+1 WHERE id=?",
+            o.target,
+            observed!.etag,
+            observed!.meet,
+            b.id,
+          );
+        }
+        if (o.kind !== "cancel") {
+          const state = observed!.meet
+            ? "ready"
+            : (observed!.conference ?? "pending");
+          this.db.run(
+            "INSERT OR REPLACE INTO conference VALUES(?,?,0,?)",
+            b.id,
+            state,
+            Date.now() + 15000,
+          );
+        }
+        this.cache.clear();
+        this.db.run("UPDATE ops SET phase='done' WHERE id=?", id);
+        this.db.audit(o.actor, o.kind, b.id, "success", o.id);
+      });
+    } catch (error) {
+      this.db.tx(() => {
+        const cur = this.operation(id);
+        if (cur?.fence !== claim) return;
+        if (
+          cur.phase === "prepared" ||
+          (cur.phase === "intent" && error instanceof RejectedWrite)
+        )
+          return this.failPrepared(o);
+        if (cur.phase === "intent" && cur.attempt >= 7) {
+          this.db.run(
+            "UPDATE bookings SET state='needs_review' WHERE id=?",
+            b.id,
+          );
+          this.db.audit(o.actor, o.kind, b.id, "review", o.id);
+        }
+        if (cur?.phase === "intent")
+          this.db.run(
+            "UPDATE ops SET attempt=attempt+1,due=?,phase=? WHERE id=?",
+            Date.now() + Math.min(3600000, 15000 * 2 ** cur.attempt),
+            cur.attempt >= 7 ? "review" : "intent",
+            id,
+          );
+      });
+    }
+  }
+  async pollConference(id: string) {
+    const b = this.booking(id),
+      c = this.db.one<{ state: string; attempt: number }>(
+        "SELECT state,attempt FROM conference WHERE booking=?",
+        id,
+      );
+    if (!b || b.state !== "confirmed" || c?.state !== "pending") return;
+    if (
+      this.db.one(
+        "SELECT 1 FROM ops WHERE booking=? AND phase NOT IN ('done','failed')",
+        id,
+      )
+    ) {
+      this.db.run(
+        "UPDATE conference SET due=? WHERE booking=?",
+        Date.now() + 60000,
+        id,
+      );
+      return;
+    }
+    const op = this.db.one<Op>(
+      "SELECT * FROM ops WHERE booking=? AND phase='done' ORDER BY rowid DESC LIMIT 1",
+      id,
+    )!;
+    let observed: Observation | null = null;
+    try {
+      const intent = await this.intent(b, { ...op, target: b.start }),
+        provider = await this.provider(b.destination);
+      const event = await provider.observe(intent);
+      if (this.verify(event, intent)) observed = event;
+    } catch {
+      /* Retry boundedly without changing the last verified appointment. */
+    }
+    this.db.tx(() => {
+      if (
+        this.booking(id)?.version !== b.version ||
+        this.operation(op.id)?.phase !== "done" ||
+        this.db.one(
+          "SELECT 1 FROM ops WHERE booking=? AND phase NOT IN ('done','failed')",
+          id,
+        )
+      )
+        return;
+      const state = observed?.meet
+        ? "ready"
+        : observed?.conference === "failed" || c.attempt >= 6
+          ? "failed"
+          : "pending";
+      this.db.run(
+        "UPDATE conference SET state=?,attempt=attempt+1,due=? WHERE booking=?",
+        state,
+        Date.now() + 30000 * 2 ** c.attempt,
+        id,
+      );
+      if (observed)
+        this.db.run(
+          "UPDATE bookings SET meet=?,etag=? WHERE id=?",
+          observed.meet,
+          observed.etag,
+          id,
+        );
+    });
+  }
+  async reconcile(id: string) {
+    const op = this.operation(id);
+    check(op, "unknown_operation", 404);
+    if (op.error === "prior_event_changed" && op.phase === "review") {
+      const b = this.booking(op.booking)!,
+        intent = await this.intent(b, { ...op, target: b.start });
+      const p = await this.provider(b.destination),
+        event = await p.observe(intent);
+      check(this.verify(event, intent, false), "external_change", 409);
+      this.db.tx(() => {
+        if (this.operation(id)?.phase !== "review") return;
+        this.failPrepared(op);
+        this.db.run(
+          "UPDATE bookings SET state='confirmed',etag=? WHERE id=?",
+          event!.etag,
+          b.id,
+        );
+      });
+      return;
+    }
+    check(
+      op.phase === "review" || op.phase === "intent",
+      "operation_not_reconcilable",
+      409,
+    );
+    this.db.run(
+      "UPDATE ops SET phase='intent',attempt=0 WHERE id=? AND phase='review'",
+      id,
+    );
+    await this.execute(id);
+  }
+  async view(b: Booking, manage: boolean) {
+    const op = this.db.one<Op>(
+      "SELECT * FROM ops WHERE booking=? ORDER BY rowid DESC LIMIT 1",
+      b.id,
+    )!;
+    const guest: Guest = JSON.parse(b.guest || "{}");
+    return {
+      id: b.id,
+      link: b.link,
+      state: b.state,
+      version: b.version,
+      start: b.start,
+      duration: b.duration,
+      zone: guest.zone,
+      locale: guest.locale as Locale,
+      presentation: JSON.parse(b.snapshot),
+      meet: b.meet,
+      conference:
+        this.db.one<{ state: string }>(
+          "SELECT state FROM conference WHERE booking=?",
+          b.id,
+        )?.state ?? "not_applicable",
+      operation: { kind: op.kind, phase: op.phase },
+      ...(manage &&
+      b.state === "confirmed" &&
+      b.salt &&
+      Date.now() < b.start + b.duration * MIN + 7 * 86400000
+        ? { management: await capability(this.key, b.id, b.salt) }
+        : {}),
+    };
+  }
+  redact(id: string, actor: string) {
+    this.db.tx(() => {
+      const b = this.booking(id);
+      check(
+        b &&
+          (b.state === "cancelled" ||
+            b.state === "failed" ||
+            b.start + b.duration * MIN < Date.now()) &&
+          !this.db.one(
+            "SELECT 1 FROM ops WHERE booking=? AND phase NOT IN ('done','failed')",
+            id,
+          ),
+        "active_booking",
+        409,
+      );
+      this.db.run(
+        "UPDATE bookings SET guest='{}',manage='',salt='',status='',meet='' WHERE id=?",
+        id,
+      );
+      this.db.run("DELETE FROM conference WHERE booking=?", id);
+      this.db.run("DELETE FROM sessions WHERE subject=?", id);
+      this.db.audit(actor, "redact", id);
+    });
+  }
+}

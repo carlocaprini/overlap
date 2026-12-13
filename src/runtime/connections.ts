@@ -1,0 +1,574 @@
+import {
+  Apple,
+  Google,
+  payload,
+  remote,
+  scopes,
+  type EventIntent,
+  type Observation,
+  type Provider,
+  type Source,
+} from "../providers/calendar";
+import type { Interval } from "../domain/availability";
+import { check, digest, random, seal, unseal } from "./security";
+import type { Store } from "./db";
+export interface Settings {
+  PUBLIC_ORIGIN: string;
+  OWNER_VERIFIER?: string;
+  CREDENTIAL_KEY: string;
+  CAPABILITY_KEY: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  TURNSTILE_SECRET?: string;
+  TURNSTILE_SITE_KEY?: string;
+  LOCAL_FIXTURES?: string;
+}
+interface Row {
+  provider: "google" | "icloud";
+  identity: string;
+  secret: string;
+  generation: number;
+  sources: string;
+  health: string;
+  checked: number | null;
+}
+interface DirectorySource extends Source {
+  external: string;
+  available: boolean;
+}
+interface Credential {
+  refresh?: string;
+  access?: string;
+  expires?: number;
+  write?: boolean;
+  password?: string;
+}
+type Grant = {
+  access_token: string;
+  refresh_token?: string;
+  expires_in: number;
+  scope: string;
+};
+export class Connections {
+  refresh?: Promise<Google>;
+  constructor(
+    public db: Store,
+    public env: Settings,
+  ) {}
+  get synthetic() {
+    return (
+      this.env.LOCAL_FIXTURES === "true" &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(
+        new URL(this.env.PUBLIC_ORIGIN).hostname,
+      )
+    );
+  }
+  epoch(provider: string) {
+    return (
+      this.db.one<{ generation: number }>(
+        "SELECT generation FROM connection_epochs WHERE provider=?",
+        provider,
+      )?.generation ?? 0
+    );
+  }
+  advance(provider: string) {
+    this.db.run(
+      "INSERT INTO connection_epochs VALUES(?,1) ON CONFLICT(provider) DO UPDATE SET generation=generation+1",
+      provider,
+    );
+    return this.epoch(provider);
+  }
+  row(provider: string) {
+    return this.db.one<Row>(
+      "SELECT * FROM connections WHERE provider=?",
+      provider,
+    );
+  }
+  async credentials(row: Row) {
+    return unseal<Credential>(
+      this.env.CREDENTIAL_KEY,
+      row.provider + ":" + row.identity,
+      row.secret,
+    );
+  }
+  async connect(
+    provider: Row["provider"],
+    identity: string,
+    credential: Credential,
+    sources: Source[],
+    generation: number,
+    authorize: () => void,
+  ) {
+    const secret = await seal(
+      this.env.CREDENTIAL_KEY,
+      provider + ":" + identity,
+      credential,
+    );
+    this.db.tx(() => {
+      authorize();
+      const old = this.row(provider);
+      check(
+        this.epoch(provider) === generation &&
+          (!old || old.identity === identity),
+        "account_conflict",
+        409,
+      );
+      check(sources.length <= 500, "calendar_limit");
+      if (provider === "google" && !credential.write)
+        check(
+          !this.db.config().file.host.calendars.destination &&
+            !this.db.one(
+              "SELECT 1 FROM bookings WHERE state IN ('confirmed','pending') AND start+duration*60000>? LIMIT 1",
+              Date.now(),
+            ),
+          "destination_dependencies",
+          409,
+        );
+      const directory = this.directory(
+        old,
+        sources.map((s) => ({
+          ...s,
+          owner: s.owner && provider === "google" && credential.write === true,
+        })),
+      );
+      this.advance(provider);
+      this.db.run(
+        "INSERT INTO connections VALUES(?,?,?,?,?,'verified',?) ON CONFLICT(provider) DO UPDATE SET secret=excluded.secret,generation=excluded.generation,sources=excluded.sources,health=excluded.health,checked=excluded.checked",
+        provider,
+        identity,
+        secret,
+        generation + 1,
+        JSON.stringify(directory),
+        Date.now(),
+      );
+      this.db.run("UPDATE config SET revision=revision+1");
+      this.db.audit("owner", "connect", provider);
+    });
+  }
+  directory(old: Row | undefined, sources: Source[]): DirectorySource[] {
+    const known: DirectorySource[] = JSON.parse(old?.sources ?? "[]");
+    const directory = known.map((s) => ({ ...s, available: false }));
+    for (const source of sources) {
+      const current = directory.find((s) => s.external === source.id);
+      if (current)
+        Object.assign(current, {
+          owner: source.owner,
+          label: source.label,
+          available: true,
+        });
+      else
+        directory.push({
+          id: crypto.randomUUID(),
+          external: source.id,
+          label: source.label,
+          owner: source.owner,
+          available: true,
+        });
+    }
+    check(directory.length <= 1000, "calendar_limit", 422);
+    return directory;
+  }
+  external(provider: string, id: string, historical = false) {
+    const row = this.row(provider);
+    check(row, "unavailable", 503);
+    const sources: DirectorySource[] = JSON.parse(row.sources),
+      source = sources.find((s) => s.id === id);
+    check(
+      source && (historical || source.available),
+      "selected_calendar_unavailable",
+      503,
+    );
+    return source.external;
+  }
+  async discover(provider: "google" | "icloud", authorize: () => void) {
+    check(!this.synthetic, "synthetic_environment", 409);
+    const row = this.row(provider);
+    check(row, "unavailable", 503);
+    const c = await this.credentials(row);
+    const adapter =
+      provider === "google"
+        ? await this.google()
+        : new Apple(row.identity, c.password!);
+    const directory = this.directory(
+      row,
+      (await adapter.discover()).map((s) => ({
+        ...s,
+        owner: s.owner && provider === "google" && c.write === true,
+      })),
+    );
+    this.db.tx(() => {
+      authorize();
+      check(
+        this.row(provider)?.generation === row.generation,
+        "stale_grant",
+        409,
+      );
+      this.advance(provider);
+      this.db.run(
+        "UPDATE connections SET sources=?,generation=generation+1 WHERE provider=?",
+        JSON.stringify(directory),
+        provider,
+      );
+      this.db.run("UPDATE config SET revision=revision+1");
+      this.db.audit("owner", "discover", provider);
+    });
+  }
+  async start(session: string, write: boolean) {
+    check(!this.synthetic, "synthetic_environment", 409);
+    check(
+      this.env.GOOGLE_CLIENT_ID && this.env.GOOGLE_CLIENT_SECRET,
+      "setup_required",
+      503,
+    );
+    const state = random(),
+      verifier = random(),
+      hash = await digest(state);
+    this.db.run(
+      "INSERT INTO grants VALUES(?,?,?,?)",
+      hash,
+      session,
+      await seal(this.env.CREDENTIAL_KEY, "oauth:" + hash, {
+        write,
+        verifier,
+        generation: this.epoch("google"),
+      }),
+      Date.now() + 600000,
+    );
+    const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+    url.search = new URLSearchParams({
+      response_type: "code",
+      client_id: this.env.GOOGLE_CLIENT_ID,
+      redirect_uri: this.env.PUBLIC_ORIGIN + "/api/v1/google/callback",
+      scope: scopes(write).join(" "),
+      state,
+      code_challenge: await digest(verifier),
+      code_challenge_method: "S256",
+      access_type: "offline",
+      prompt: "consent",
+    }).toString();
+    return { url: url.href };
+  }
+  async exchange(
+    state: string,
+    code: string,
+    session: string,
+    authorize: () => void,
+  ) {
+    check(!this.synthetic, "synthetic_environment", 409);
+    const hash = await digest(state);
+    const tx = this.db.tx(() => {
+      const row = this.db.one<{ body: string }>(
+        "SELECT body FROM grants WHERE hash=? AND session=? AND expires>?",
+        hash,
+        session,
+        Date.now(),
+      );
+      check(row, "invalid_grant", 403);
+      this.db.run("DELETE FROM grants WHERE hash=?", hash);
+      return row;
+    });
+    const { write, verifier, generation } = await unseal<{
+      write: boolean;
+      verifier: string;
+      generation: number;
+    }>(this.env.CREDENTIAL_KEY, "oauth:" + hash, tx.body);
+    const grant = await this.token({
+      grant_type: "authorization_code",
+      code,
+      code_verifier: verifier,
+      redirect_uri: this.env.PUBLIC_ORIGIN + "/api/v1/google/callback",
+    });
+    check(
+      scopes(write).every((s) => grant.scope.split(" ").includes(s)),
+      "insufficient_grant",
+      403,
+    );
+    const info = await payload<{ sub: string }>(
+      await remote("https://openidconnect.googleapis.com/v1/userinfo", {
+        headers: { Authorization: "Bearer " + grant.access_token },
+      }),
+    );
+    check(
+      typeof info.sub === "string" && info.sub.length > 0,
+      "invalid_identity",
+      403,
+    );
+    const old = this.row("google");
+    check(!old || old.identity === info.sub, "account_conflict", 409);
+    const refresh =
+      grant.refresh_token || (old && (await this.credentials(old)).refresh);
+    check(refresh, "offline_grant_required", 403);
+    await this.connect(
+      "google",
+      info.sub,
+      {
+        refresh,
+        access: grant.access_token,
+        expires: Date.now() + grant.expires_in * 1000,
+        write,
+      },
+      await new Google(grant.access_token).discover(),
+      generation,
+      authorize,
+    );
+  }
+  token(fields: Record<string, string>) {
+    check(!this.synthetic, "synthetic_environment", 409);
+    return remote("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      body: new URLSearchParams({
+        ...fields,
+        client_id: this.env.GOOGLE_CLIENT_ID ?? "",
+        client_secret: this.env.GOOGLE_CLIENT_SECRET ?? "",
+      }),
+    }).then((r) => payload<Grant>(r));
+  }
+  async google() {
+    if (!this.refresh)
+      this.refresh = this.loadGoogle().finally(() => {
+        this.refresh = undefined;
+      });
+    return this.refresh;
+  }
+  async loadGoogle() {
+    check(!this.synthetic, "synthetic_environment", 409);
+    const row = this.row("google");
+    check(row, "google_required", 503);
+    const c = await this.credentials(row);
+    if (c.access && (c.expires ?? 0) > Date.now() + 60000)
+      return new Google(c.access);
+    let g: Grant;
+    try {
+      g = await this.token({
+        grant_type: "refresh_token",
+        refresh_token: c.refresh ?? "",
+      });
+    } catch (e) {
+      if (this.row("google")?.generation === row.generation)
+        this.health("google", "reauth_required");
+      throw e;
+    }
+    const secret = await seal(
+      this.env.CREDENTIAL_KEY,
+      "google:" + row.identity,
+      {
+        ...c,
+        access: g.access_token,
+        refresh: g.refresh_token || c.refresh,
+        expires: Date.now() + g.expires_in * 1000,
+      },
+    );
+    check(
+      this.row("google")?.generation === row.generation,
+      "stale_grant",
+      409,
+    );
+    this.db.run(
+      "UPDATE connections SET secret=? WHERE provider='google' AND generation=?",
+      secret,
+      row.generation,
+    );
+    return new Google(g.access_token);
+  }
+  async addApple(login: string, password: string, authorize: () => void) {
+    check(!this.synthetic, "synthetic_environment", 409);
+    const old = this.row("icloud"),
+      generation = this.epoch("icloud");
+    check(!old || old.identity === login, "account_conflict", 409);
+    await this.connect(
+      "icloud",
+      login,
+      { password },
+      await new Apple(login, password).discover(),
+      generation,
+      authorize,
+    );
+  }
+  disconnect(provider: string, revision: number) {
+    this.db.tx(() => {
+      const { revision: rev, file } = this.db.config();
+      check(rev === revision, "stale_revision", 409);
+      check(provider === "google" || provider === "icloud", "invalid_provider");
+      check(
+        !file.host.calendars[provider].length &&
+          (provider !== "google" || !file.host.calendars.destination),
+        "selected_calendar",
+        409,
+      );
+      if (provider === "google")
+        check(
+          !this.db.one(
+            "SELECT 1 FROM bookings WHERE (state='confirmed' AND start+duration*60000>?) OR id IN(SELECT booking FROM ops WHERE phase NOT IN ('done','failed')) LIMIT 1",
+            Date.now(),
+          ),
+          "destination_dependencies",
+          409,
+        );
+      this.advance(provider);
+      this.db.run("DELETE FROM connections WHERE provider=?", provider);
+      this.db.run("UPDATE config SET revision=revision+1");
+      this.db.audit("owner", "disconnect", provider);
+    });
+  }
+  list() {
+    const health = new Map(
+      this.db
+        .rows<{
+          source: string;
+          health: string;
+          checked: number;
+          last_success: number | null;
+        }>("SELECT * FROM source_health")
+        .map((r) => [r.source, r]),
+    );
+    return this.db
+      .rows<Row>(
+        "SELECT provider,generation,sources,health,checked FROM connections",
+      )
+      .map((r) => ({
+        ...r,
+        sources: (JSON.parse(r.sources) as DirectorySource[]).map(
+          ({ id, label, owner, available }) => ({
+            id,
+            label,
+            owner,
+            available,
+            health: health.get(id)?.health ?? "unknown",
+            checked: health.get(id)?.checked ?? null,
+            lastSuccess: health.get(id)?.last_success ?? null,
+          }),
+        ),
+      }));
+  }
+  async provider(_destination: string): Promise<Provider> {
+    if (this.synthetic) return this.mock();
+    const google = await this.google();
+    return {
+      busy: async (range: Interval) => {
+        const { file, revision } = this.db.config(),
+          c = file.host.calendars;
+        check(c.destination, "unavailable", 503);
+        const tracked = async <T>(
+          provider: "google" | "icloud",
+          work: () => Promise<T>,
+        ) => {
+          try {
+            const result = await work();
+            if (this.db.config().revision === revision)
+              this.health(provider, "verified");
+            return result;
+          } catch (e) {
+            if (this.db.config().revision === revision)
+              this.health(provider, "unavailable");
+            throw e;
+          }
+        };
+        const intervals = await tracked("google", () =>
+          google.busy(
+            [...new Set([...c.google, c.destination!])].map((id) =>
+              this.external("google", id),
+            ),
+            range,
+          ),
+        );
+        if (c.icloud.length)
+          intervals.push(
+            ...(await tracked("icloud", async () => {
+              const r = this.row("icloud");
+              check(r, "unavailable", 503);
+              const creds = await this.credentials(r);
+              return new Apple(r.identity, creds.password!).busy(
+                c.icloud.map((id) => this.external("icloud", id)),
+                range,
+                file.host.profile.zone,
+              );
+            })),
+          );
+        return intervals;
+      },
+      observe: (i) =>
+        google.observe({
+          ...i,
+          destination: this.external("google", i.destination, true),
+        }),
+      write: async (k, i) => {
+        const r = this.row("google");
+        check(
+          r && (await this.credentials(r)).write,
+          "write_grant_required",
+          403,
+        );
+        await google.write(k, {
+          ...i,
+          destination: this.external("google", i.destination, true),
+        });
+      },
+    };
+  }
+  health(provider: "google" | "icloud", health: string) {
+    const c = this.db.config().file.host.calendars;
+    const ids = new Set([
+      ...c[provider],
+      ...(provider === "google" && c.destination ? [c.destination] : []),
+    ]);
+    for (const id of ids)
+      this.db.run(
+        "INSERT INTO source_health VALUES(?,?,?,?) ON CONFLICT(source) DO UPDATE SET health=excluded.health,checked=excluded.checked,last_success=coalesce(excluded.last_success,source_health.last_success)",
+        id,
+        health,
+        Date.now(),
+        health === "verified" ? Date.now() : null,
+      );
+    this.db.run(
+      "UPDATE connections SET health=?,checked=? WHERE provider=?",
+      health,
+      Date.now(),
+      provider,
+    );
+  }
+  mock(): Provider {
+    this.db.run(
+      "CREATE TABLE IF NOT EXISTS fixture_events(id TEXT PRIMARY KEY,body TEXT NOT NULL)",
+    );
+    const get = (id: string) => {
+      const row = this.db.one<{ body: string }>(
+        "SELECT body FROM fixture_events WHERE id=?",
+        id,
+      );
+      return row ? (JSON.parse(row.body) as Observation) : null;
+    };
+    return {
+      busy: async () =>
+        this.db
+          .rows<{ body: string }>("SELECT body FROM fixture_events")
+          .map((r) => JSON.parse(r.body) as Observation)
+          .filter((e) => !e.cancelled)
+          .map((e) => [e.start, e.end]),
+      observe: async (i: EventIntent) => get(i.id),
+      write: async (kind, i) => {
+        const old = get(i.id);
+        check(
+          kind === "create" ? !old : old?.etag === i.etag,
+          "revision_conflict",
+          409,
+        );
+        const event: Observation = {
+          id: i.id,
+          booking: i.booking,
+          op: i.op,
+          start: i.start,
+          end: i.start + i.duration * 60000,
+          email: i.guest.email,
+          etag: random(),
+          meet: "",
+          cancelled: kind === "cancel",
+        };
+        this.db.run(
+          "INSERT OR REPLACE INTO fixture_events VALUES(?,?)",
+          i.id,
+          JSON.stringify(event),
+        );
+      },
+    };
+  }
+}

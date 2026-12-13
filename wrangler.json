@@ -1,0 +1,28 @@
+{
+  "name": "overlap-scheduler",
+  "main": "src/runtime/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/b/*",
+      "/card/*",
+      "/api/*",
+      "/mcp",
+      "/admin",
+      "/admin/*",
+      "/manage",
+      "/status"
+    ]
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "HOST", "class_name": "HostObject" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["HostObject"] }],
+  "version_metadata": { "binding": "VERSION_METADATA" },
+  "observability": { "enabled": false },
+  "vars": { "PUBLIC_ORIGIN": "http://localhost:8787" }
+}
