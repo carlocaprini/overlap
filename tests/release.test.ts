@@ -96,3 +96,31 @@ test("self-host runtime and static configuration use the chosen origin on instal
     installationConfig(template, "http://localhost:8787", "test"),
   );
 });
+test("publication probes the configured origin and rejects incomplete readiness", async (t) => {
+  // @ts-expect-error Release verification runs directly as an ES module.
+  const { checkInstallation } = await import("../scripts/publish.mjs");
+  const origin = "https://installation.example.invalid",
+    paths: string[] = [];
+  let ready = true;
+  t.mock.method(globalThis, "fetch", async (raw: string, init: RequestInit) => {
+    const u = new URL(raw);
+    assert.equal(u.origin, origin);
+    assert.equal(init.method ?? "GET", "GET");
+    paths.push(u.pathname);
+    if (u.pathname === "/api/v1/readiness") {
+      assert.equal(
+        new Headers(init.headers).get("Authorization"),
+        "Bearer sample",
+      );
+      return Response.json({ ready, schema: 3 });
+    }
+    if (u.pathname === "/api/v1/admin/state")
+      return new Response(null, { status: 401 });
+    assert.equal(u.pathname, "/");
+    return new Response("Overlap");
+  });
+  await checkInstallation(origin, "sample");
+  assert.deepEqual(paths, ["/api/v1/readiness", "/", "/api/v1/admin/state"]);
+  ready = false;
+  await assert.rejects(checkInstallation(origin, "sample"), /readiness/);
+});

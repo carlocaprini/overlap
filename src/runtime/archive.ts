@@ -38,11 +38,114 @@ export function purgeArchive(db: Store) {
   )
     clearStage(db);
 }
+const retention = 2 * 86400000;
 function clearStage(db: Store) {
+  for (const t of [...tables].reverse()) {
+    for (const action of ["insert", "update", "delete"])
+      db.run("DROP TRIGGER IF EXISTS archive_" + t + "_" + action);
+    db.run("DROP TABLE IF EXISTS incoming_" + t);
+  }
+  db.run("DROP TABLE IF EXISTS archive_original");
+  db.run("DROP TABLE IF EXISTS archive_counts");
+  db.run("DROP TABLE IF EXISTS archive_cursor");
   db.run("DELETE FROM archive_rows");
   db.run("DELETE FROM archive_meta");
 }
-function emptyInstallation(db: Store) {
+function fields(db: Store, t: Table, prefix: string) {
+  return columns(db, t)
+    .map((k) => "'" + k + "'," + prefix + k)
+    .join(",");
+}
+// Record only the first change to each original row while the owner downloads pages.
+function beginSnapshot(db: Store) {
+  db.run(
+    "CREATE TABLE archive_original(category TEXT, num INTEGER, body TEXT, PRIMARY KEY(category,num))",
+  );
+  db.run(
+    "CREATE TABLE archive_counts(category TEXT PRIMARY KEY, total INTEGER, last INTEGER)",
+  );
+  db.run(
+    "CREATE TABLE archive_cursor(page INTEGER PRIMARY KEY, category TEXT,num INTEGER)",
+  );
+  for (const t of tables) {
+    db.run(
+      "INSERT INTO archive_counts SELECT ?,count(*),coalesce(max(rowid),0) FROM " +
+        t,
+      t,
+    );
+    for (const action of ["update", "delete", "insert"]) {
+      const prefix = action === "insert" ? "NEW." : "OLD.";
+      const body =
+        action === "insert"
+          ? "NULL"
+          : "json_object(" + fields(db, t, prefix) + ")";
+      db.run(
+        "CREATE TRIGGER archive_" +
+          t +
+          "_" +
+          action +
+          " " +
+          (action === "insert" ? "AFTER " : "BEFORE ") +
+          action +
+          " ON " +
+          t +
+          " WHEN " +
+          prefix +
+          "rowid<=(SELECT last FROM archive_counts WHERE category='" +
+          t +
+          "') AND NOT EXISTS(SELECT 1 FROM archive_original WHERE category='" +
+          t +
+          "' AND num=" +
+          prefix +
+          "rowid) BEGIN INSERT INTO archive_original VALUES('" +
+          t +
+          "'," +
+          prefix +
+          "rowid," +
+          body +
+          "); END",
+      );
+    }
+  }
+  db.run("INSERT INTO archive_cursor VALUES(0,?,0)", tables[0]);
+}
+function snapshotPage(db: Store, page: number, count: number) {
+  const cursor = db.one<{ category: Table; num: number }>(
+    "SELECT category,num FROM archive_cursor WHERE page=?",
+    page,
+  );
+  check(cursor, "archive_order", 409);
+  const rows: { category: Table; body: string }[] = [];
+  for (const t of tables.slice(tables.indexOf(cursor.category))) {
+    const after = t === cursor.category ? cursor.num : 0;
+    const batch = db.rows<{ num: number; body: string }>(
+      "SELECT * FROM (SELECT x.rowid AS num,json_object(" +
+        fields(db, t, "x.") +
+        ") AS body FROM " +
+        t +
+        " x WHERE x.rowid>? AND x.rowid<=(SELECT last FROM archive_counts WHERE category=?) AND NOT EXISTS(SELECT 1 FROM archive_original o WHERE o.category=? AND o.num=x.rowid) UNION ALL SELECT num,body FROM archive_original WHERE category=? AND num>? AND body IS NOT NULL) ORDER BY num LIMIT ?",
+      after,
+      t,
+      t,
+      t,
+      after,
+      count - rows.length,
+    );
+    for (const r of batch) rows.push({ category: t, body: r.body });
+    if (rows.length === count) {
+      db.run(
+        "INSERT OR IGNORE INTO archive_cursor VALUES(?,?,?)",
+        page + 1,
+        t,
+        batch[batch.length - 1].num,
+      );
+      break;
+    }
+  }
+  check(rows.length === count, "incomplete_archive");
+  return rows;
+}
+export function emptyInstallation(db: Store) {
   db.writable();
   check(
     !db.one(
@@ -74,30 +177,19 @@ export async function archivePart(
       authorize();
       db.writable();
       clearStage(db);
-      for (const t of tables) {
-        const fields = columns(db, t)
-          .map((k) => "'" + k + "'," + k)
-          .join(",");
-        db.run(
-          "INSERT INTO archive_rows(category,body) SELECT ?,json_object(" +
-            fields +
-            ") FROM " +
-            t +
-            " ORDER BY rowid",
-          t,
-        );
-      }
+      beginSnapshot(db);
       const m: Manifest = {
         version: 2,
         id: crypto.randomUUID(),
         at: Date.now(),
-        rows: db.one<{ n: number }>("SELECT count(*) n FROM archive_rows")!.n,
+        rows: db.one<{ n: number }>("SELECT sum(total) n FROM archive_counts")!
+          .n,
       };
       db.run(
         "INSERT INTO archive_meta VALUES(?,'export',?,0,?)",
         m.id,
         m.rows,
-        Date.now() + 3600000,
+        Date.now() + retention,
       );
       return m;
     });
@@ -132,11 +224,33 @@ export async function archivePart(
       if (old?.id === m.id && old.mode === "import")
         return { received: old.received };
       clearStage(db);
+      for (const t of tables) {
+        const ddl = db.one<{ sql: string }>(
+          "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
+          t,
+        )!.sql;
+        db.run(
+          ddl
+            .replace(/^CREATE TABLE "?\w+"?/i, "CREATE TABLE incoming_" + t)
+            .replace(/REFERENCES bookings/gi, "REFERENCES incoming_bookings"),
+        );
+        for (const index of db.rows<{ sql: string }>(
+          "SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL",
+          t,
+        )) {
+          db.run(
+            index.sql.replace(
+              /INDEX (\w+) ON (\w+)/i,
+              "INDEX incoming_$1 ON incoming_$2",
+            ),
+          );
+        }
+      }
       db.run(
         "INSERT INTO archive_meta VALUES(?,'import',?,0,?)",
         m.id,
         m.rows,
-        Date.now() + 3600000,
+        Date.now() + retention,
       );
       return { received: 0 };
     });
@@ -151,7 +265,7 @@ export async function archivePart(
     check(meta, "archive_expired", 409);
     db.run(
       "UPDATE archive_meta SET expires=? WHERE id=?",
-      Date.now() + 3600000,
+      Date.now() + retention,
       m.id,
     );
     return meta;
@@ -166,40 +280,17 @@ export async function archivePart(
       emptyInstallation(db);
       check(current().received === pageCount(m), "incomplete_archive", 409);
       const config = db.one<{ body: string }>(
-        "SELECT body FROM archive_rows WHERE category='config'",
+        "SELECT body FROM incoming_config",
       )!;
-      const file = fileSchema.parse(JSON.parse(JSON.parse(config.body).body));
+      const file = fileSchema.parse(JSON.parse(config.body));
       file.host.paused = true;
       file.host.calendars = { destination: null, google: [], icloud: [] };
       for (const l of file.links) l.config.enabled = false;
       db.save(file, 1, "owner", "restore");
-      for (const t of tables) {
-        if (t === "config") continue;
-        const cols = columns(db, t);
-        // Quarantine preserves reconciliation evidence and strips credentials and private guest content.
-        const projection = cols.map((k) => {
-          if (
-            t === "bookings" &&
-            ["manage", "status", "salt", "meet"].includes(k)
-          )
-            return "''";
-          if (t === "bookings" && k === "guest") return "'{}'";
-          if (t === "ops" && k === "phase")
-            return "CASE WHEN json_extract(body,'$.phase') IN ('done','failed') THEN json_extract(body,'$.phase') ELSE 'review' END";
-          return "json_extract(body,'$." + k + "')";
-        });
-        if (t === "audit") db.run("DELETE FROM audit");
-        db.run(
-          "INSERT INTO " +
-            t +
-            "(" +
-            cols.join(",") +
-            ") SELECT " +
-            projection.join(",") +
-            " FROM archive_rows WHERE category=? ORDER BY seq",
-          t,
-        );
-      }
+      const restored = tables.filter((t) => t !== "config");
+      for (const t of [...restored].reverse()) db.run("DROP TABLE " + t);
+      for (const t of restored)
+        db.run("ALTER TABLE incoming_" + t + " RENAME TO " + t);
       db.run("DELETE FROM grants");
       db.run("UPDATE tokens SET revoked=1");
       db.run("DELETE FROM sessions WHERE kind<>'owner'");
@@ -214,12 +305,7 @@ export async function archivePart(
   const count = Math.min(pageSize, m.rows - page * pageSize);
   const context = "archive-v2:" + m.id + ":" + page;
   if (action === "export-page") {
-    const rows = db.rows<{ category: Table; body: string }>(
-      "SELECT category,body FROM archive_rows WHERE seq>? ORDER BY seq LIMIT ?",
-      page * pageSize,
-      count,
-    );
-    check(rows.length === count, "incomplete_archive");
+    const rows = db.tx(() => snapshotPage(db, page, count));
     return { envelope: await seal(key, context, rows) };
   }
   check(action === "import-page" && input.envelope, "invalid_action");
@@ -239,10 +325,28 @@ export async function archivePart(
         tables.includes(row.category) && typeof row.body === "string",
         "invalid_archive",
       );
+      const t = row.category,
+        value = JSON.parse(row.body) as Record<string, string | number | null>;
+      if (t === "bookings")
+        Object.assign(value, {
+          manage: "",
+          status: "",
+          salt: "",
+          meet: "",
+          guest: "{}",
+        });
+      if (t === "ops" && !["done", "failed"].includes(String(value.phase)))
+        value.phase = "review";
+      const names = columns(db, t);
       db.run(
-        "INSERT INTO archive_rows(category,body) VALUES(?,?)",
-        row.category,
-        row.body,
+        "INSERT INTO incoming_" +
+          t +
+          "(" +
+          names.join(",") +
+          ") VALUES(" +
+          names.map(() => "?").join(",") +
+          ")",
+        ...names.map((n) => value[n]),
       );
     }
     db.run("UPDATE archive_meta SET received=received+1 WHERE id=?", m.id);

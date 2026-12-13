@@ -9,6 +9,8 @@ import {
 import { z } from "zod";
 import {
   RejectedWrite,
+  ConditionalRejection,
+  ProviderThrottle,
   type Provider,
   type EventIntent,
   type Guest,
@@ -95,6 +97,11 @@ export class Ledger {
   }
   cache = new Map<string, { expires: number; busy: Interval[] }>();
   loads = new Map<string, Promise<Interval[]>>();
+  generation = 0;
+  invalidate() {
+    this.generation++;
+    this.cache.clear();
+  }
   preflights = new Set<string>();
   constructor(
     public db: Store,
@@ -133,7 +140,8 @@ export class Ledger {
       range[0] - link.before * MIN,
       range[1] + (link.duration + link.after) * MIN,
     ];
-    const key = [revision, ...window].join(":");
+    const generation = this.generation;
+    const key = [generation, revision, ...window].join(":");
     const cached = this.cache.get(key);
     let busy: Interval[];
     if (cached && cached.expires > Date.now()) busy = cached.busy;
@@ -144,6 +152,7 @@ export class Ledger {
         load = this.provider(dest)
           .then((p) => p.busy(window))
           .then((result) => {
+            check(this.generation === generation, "stale_revision", 409);
             if (this.cache.size >= 16)
               this.cache.delete(this.cache.keys().next().value!);
             this.cache.set(key, { expires: Date.now() + 15000, busy: result });
@@ -154,7 +163,11 @@ export class Ledger {
       }
       busy = await load;
     }
-    check(this.db.config().revision === revision, "stale_revision", 409);
+    check(
+      this.generation === generation && this.db.config().revision === revision,
+      "stale_revision",
+      409,
+    );
     return {
       revision,
       slots: slots(
@@ -459,6 +472,25 @@ export class Ledger {
           this.db.run("UPDATE ops SET delete_ack=1 WHERE id=?", id);
       }
       const observed = await p.observe(i);
+      if (
+        o.kind !== "create" &&
+        observed?.cancelled &&
+        observed.id === b.event
+      ) {
+        this.db.tx(() => {
+          const cur = this.operation(id);
+          if (cur?.phase !== "intent" || cur.fence !== claim) return;
+          this.closeCancelled(b);
+          this.db.run(
+            "UPDATE ops SET phase=?,error=? WHERE id=?",
+            o.kind === "cancel" ? "done" : "failed",
+            o.kind === "cancel" ? "" : "external_cancellation",
+            id,
+          );
+          this.db.audit(o.actor, o.kind, b.id, "cancelled", id);
+        });
+        return;
+      }
       if (o.kind === "cancel")
         check(
           (acknowledgedDelete && !observed) ||
@@ -491,20 +523,46 @@ export class Ledger {
             ? "ready"
             : (observed!.conference ?? "pending");
           this.db.run(
-            "INSERT OR REPLACE INTO conference VALUES(?,?,0,?)",
+            "INSERT INTO conference VALUES(?,?,0,?) ON CONFLICT(booking) DO UPDATE SET state=excluded.state,attempt=0,due=excluded.due",
             b.id,
             state,
             Date.now() + 15000,
           );
         }
-        this.cache.clear();
-        this.db.run("UPDATE ops SET phase='done' WHERE id=?", id);
+        this.invalidate();
+        this.db.run("UPDATE ops SET phase='done',error='' WHERE id=?", id);
         this.db.audit(o.actor, o.kind, b.id, "success", o.id);
       });
     } catch (error) {
       this.db.tx(() => {
         const cur = this.operation(id);
+        if (
+          error instanceof ConditionalRejection &&
+          cur &&
+          ["intent", "review"].includes(cur.phase)
+        ) {
+          this.db.run(
+            "UPDATE ops SET phase='review',error='prior_event_changed',fence=fence+1 WHERE id=?",
+            id,
+          );
+          this.db.run(
+            "UPDATE bookings SET state='needs_review' WHERE id=?",
+            b.id,
+          );
+          this.db.audit(o.actor, o.kind, b.id, "review", id);
+          return;
+        }
         if (cur?.fence !== claim) return;
+        if (error instanceof Error && error.message === "slot_changed")
+          this.invalidate();
+        if (cur.phase === "intent" && error instanceof ProviderThrottle) {
+          this.db.run(
+            "UPDATE ops SET due=?,error='provider_throttled' WHERE id=?",
+            error.retryAt,
+            id,
+          );
+          return;
+        }
         if (
           cur.phase === "prepared" ||
           (cur.phase === "intent" && error instanceof RejectedWrite)
@@ -546,7 +604,7 @@ export class Ledger {
       Date.now() + 3600000,
       b.id,
     );
-    this.cache.clear();
+    this.invalidate();
   }
   async pollConference(id: string) {
     const b = this.booking(id),
@@ -573,12 +631,14 @@ export class Ledger {
       id,
     )!;
     let observed: Observation | null = null;
+    let retryAt = 0;
     try {
       const intent = await this.intent(b, { ...op, target: b.start }),
         provider = await this.provider(b.destination);
       const event = await provider.observe(intent);
       if (this.verify(event, intent)) observed = event;
-    } catch {
+    } catch (error) {
+      if (error instanceof ProviderThrottle) retryAt = error.retryAt;
       /* Retry boundedly without changing the last verified appointment. */
     }
     this.db.tx(() => {
@@ -591,6 +651,10 @@ export class Ledger {
         )
       )
         return;
+      if (retryAt) {
+        this.db.run("UPDATE conference SET due=? WHERE booking=?", retryAt, id);
+        return;
+      }
       const state = observed?.meet
         ? "ready"
         : observed?.conference === "failed" || c.attempt >= 6
@@ -615,11 +679,19 @@ export class Ledger {
     const op = this.operation(id);
     check(op, "unknown_operation", 404);
     if (op.phase === "done" || op.phase === "failed") return;
+    if (
+      op.phase === "intent" &&
+      op.due > Date.now() &&
+      op.error === "provider_throttled"
+    )
+      return;
+    await this.arm(Date.now() + 1000);
     if (op.error === "prior_event_changed" && op.phase === "review") {
       const b = this.booking(op.booking)!,
         intent = await this.intent(b, { ...op, target: b.start });
       const p = await this.provider(b.destination),
         event = await p.observe(intent);
+      await this.arm(Date.now() + 1000);
       if (event?.cancelled && event.id === b.event) {
         this.db.tx(() => {
           if (this.operation(id)?.phase !== "review") return;
@@ -656,6 +728,8 @@ export class Ledger {
       id,
     );
     await this.execute(id);
+    const next = this.nextWork();
+    if (next != null) await this.arm(Math.max(Date.now() + 1000, next));
   }
   async view(b: Booking, manage: boolean) {
     const op = this.db.one<Op>(
@@ -679,7 +753,16 @@ export class Ledger {
           "SELECT state FROM conference WHERE booking=?",
           b.id,
         )?.state ?? "not_applicable",
-      operation: { kind: op.kind, phase: op.phase },
+      operation: {
+        kind: op.kind,
+        phase: op.phase,
+        ...(op.phase === "failed" &&
+        ["slot_changed", "stale_revision", "booking_unavailable"].includes(
+          op.error,
+        )
+          ? { error: op.error }
+          : {}),
+      },
       ...(manage &&
       b.state === "confirmed" &&
       b.salt &&

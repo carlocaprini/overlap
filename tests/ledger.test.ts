@@ -131,7 +131,7 @@ test("SQL migrations repeat safely and unknown versions fail closed", () => {
   const db = store();
   db.migrate();
   assert.equal(db.config().revision, 1);
-  db.run("INSERT INTO migrations VALUES(3)");
+  db.run("INSERT INTO migrations VALUES(9)");
   assert.throws(() => db.migrate(), /unsupported_schema/);
 });
 test("a stale pre-write runner cannot dispatch after its prepared hold was recovered", async () => {
@@ -288,13 +288,15 @@ test("display reads coalesce and cap simultaneous distinct ranges", async () => 
 test("ledger constraints reject invalid persisted relationships, states and periods across upgrade", async () => {
   const { db, input, ledger } = fixture(),
     created = await ledger.submit(input(), "guest", "status", ok);
-  db.run("DELETE FROM migrations WHERE version=2");
+  db.run("DELETE FROM migrations WHERE version>=2");
   db.migrate();
   assert.equal(ledger.booking(created.id)?.state, "confirmed");
   for (const sql of [
     "UPDATE bookings SET state='unknown'",
     "UPDATE bookings SET duration=0",
     "UPDATE holds SET before=-1",
+    "UPDATE holds SET start='invalid'",
+    "UPDATE bookings SET duration=2.5",
     "UPDATE ops SET phase='invalid'",
     "UPDATE ops SET booking='missing'",
   ])
@@ -322,4 +324,100 @@ test("conference work in review neither starves ready bookings nor contributes t
   assert.equal(ledger.nextWork(), null);
   db.run("UPDATE bookings SET state='confirmed' WHERE id=?", ids[0]);
   assert.equal(ledger.nextWork(), 1);
+});
+test("conditional failures and authoritative tombstones reconcile once against the original event", async () => {
+  const { ConditionalRejection } = await import("../src/providers/calendar");
+  for (const kind of ["move", "cancel", "repair"] as const)
+    for (const deleted of [false, true]) {
+      const { db, provider, ledger, input } = fixture();
+      const r = await ledger.submit(input(), "g", "s", ok),
+        b = ledger.booking(r.id)!;
+      const wakeups: number[] = [];
+      ledger.arm = async (due) => {
+        wakeups.push(due);
+      };
+      provider.beforeWrite = async () => {
+        const event = provider.events.get(b.event)!;
+        event.etag = "new";
+        if (deleted) {
+          event.cancelled = true;
+          throw Error("transport");
+        }
+        throw new ConditionalRejection("prior_event_changed", 409);
+      };
+      const m = { ...input(120), kind, booking: b.id, version: b.version };
+      const update = await ledger.submit(m, "owner", "", ok);
+      await ledger.reconcile(update.operation);
+      await ledger.reconcile(update.operation);
+      assert.equal(provider.writes, 2);
+      assert.equal(db.rows("SELECT * FROM holds").length, deleted ? 0 : 1);
+      assert.equal(
+        ledger.booking(b.id)?.state,
+        deleted ? "cancelled" : "confirmed",
+      );
+      assert.ok(wakeups.some((at) => at <= Date.now() + 1500));
+    }
+});
+test("provider retry-after persists the observation deadline without spending attempts", async () => {
+  const { payload } = await import("../src/providers/calendar");
+  const { ledger, provider, input } = fixture();
+  const r = await ledger.submit(input(), "g", "s", ok),
+    b = ledger.booking(r.id)!;
+  const observe = provider.observe.bind(provider);
+  provider.afterWrite = async () => {
+    provider.observe = async () =>
+      payload(
+        new Response(null, { status: 429, headers: { "Retry-After": "7200" } }),
+      );
+  };
+  const started = Date.now(),
+    result = await ledger.submit(
+      { ...input(120), kind: "move", booking: b.id, version: b.version },
+      "g",
+      "",
+      ok,
+    );
+  const op = ledger.operation(result.operation)!;
+  assert.equal(op.phase, "intent");
+  assert.equal(op.attempt, 0);
+  assert.ok(op.due >= started + 7200000);
+  await ledger.reconcile(op.id);
+  assert.equal(ledger.operation(op.id)?.fence, op.fence);
+  provider.observe = observe;
+  await ledger.execute(op.id);
+  assert.equal(ledger.operation(op.id)?.phase, "done");
+});
+test("an older provider read cannot refill the cache across verified cancellation", async () => {
+  const { provider, ledger, input, id } = fixture();
+  const created = await ledger.submit(input(), "g", "s", ok),
+    b = ledger.booking(created.id)!;
+  let entered!: () => void,
+    release!: () => void,
+    calls = 0;
+  const waiting = new Promise<void>((r) => {
+      entered = r;
+    }),
+    held = new Promise<void>((r) => {
+      release = r;
+    });
+  provider.beforeBusy = async () => {
+    if (!calls++) {
+      entered();
+      await held;
+    }
+  };
+  const range: [number, number] = [b.start, b.start + 1];
+  const old = ledger.available(id, range);
+  await waiting;
+  await ledger.submit(
+    { ...input(), kind: "cancel", booking: b.id, version: b.version },
+    "g",
+    "",
+    ok,
+  );
+  assert.deepEqual((await ledger.available(id, range)).slots, [b.start]);
+  release();
+  await assert.rejects(old, /stale_revision/);
+  assert.deepEqual((await ledger.available(id, range)).slots, [b.start]);
+  assert.equal(calls, 2);
 });

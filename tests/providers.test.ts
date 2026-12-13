@@ -227,3 +227,32 @@ test("RDATE-only series includes DTSTART, observing exceptions and civil-day dur
   );
   assert.equal(hourly[1][1] - hourly[1][0], 24 * 3600000);
 });
+test("detached nominal days and elapsed hours cross DST, instantaneous overrides release the original interval", () => {
+  for (const [date, hours] of [
+    ["20260328", 23],
+    ["20261024", 25],
+  ] as const) {
+    const fields = [
+      "RECURRENCE-ID;TZID=Europe/Rome:" + date + "T100000",
+      "DTSTART;TZID=Europe/Rome:" + date + "T120000",
+    ];
+    for (const [duration, expected] of [
+      ["PT24H", 24],
+      ["P1D", hours],
+    ] as const) {
+      const [[a, b]] = expandedBusy(
+        ics([...fields, "DURATION:" + duration]),
+        "UTC",
+      );
+      assert.equal(b - a, expected * 3600000);
+    }
+    assert.deepEqual(expandedBusy(ics(fields), "UTC"), []);
+  }
+  assert.deepEqual(expandedBusy(ics(["DTSTART:20260328T120000Z"]), "UTC"), []);
+  assert.throws(() =>
+    expandedBusy(
+      ics(["DTSTART:20260328T120000Z", "DTEND:20260328T110000Z"]),
+      "UTC",
+    ),
+  );
+});

@@ -111,7 +111,17 @@ test("every link field survives editor, configuration file and scoped MCP round 
     .getByRole("button", { name: "Add window" })
     .click();
   await button("Preview guest experience").click();
+  await page.getByLabel("Start interval (min)").fill("-1");
+  await expect(
+    page.getByText("Check the invitation fields to preview this draft."),
+  ).toBeVisible();
+  await page.getByLabel("Start interval (min)").fill("12");
   await button("Mobile preview").click();
+  expect(
+    await page
+      .locator(".preview .invite-panel img")
+      .evaluate((e) => getComputedStyle(e).width),
+  ).toBe("32px");
   const summary = await page.locator(".preview .invite-panel").boundingBox(),
     work = await page.locator(".preview .guest-work").boundingBox();
   expect(work!.y).toBeGreaterThanOrEqual(summary!.y + summary!.height);

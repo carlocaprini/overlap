@@ -26,7 +26,7 @@ test("localized public demo works without API traffic and supports reduced motio
   ).toBeVisible();
   await page.getByRole("button", { name: "Sposta", exact: true }).click();
   await page.getByRole("button", { name: /Scegli il primo/ }).click();
-  await page.getByRole("button", { name: "Conferma prenotazione" }).click();
+  await page.getByRole("button", { name: "Conferma spostamento" }).click();
   await page.getByRole("button", { name: "Annulla prenotazione" }).click();
   await page.getByRole("button", { name: "Conferma annullamento" }).click();
   await expect(
@@ -66,6 +66,13 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
     expect(r.status(), path + " " + (r.ok() ? "" : await r.text())).toBe(200);
     return r.json();
   };
+  const archive = await post("archive/export-start", {});
+  for (let page = 0; page < archive.pages; page++)
+    expect(
+      (await post("archive/export-page", { manifest: archive.manifest, page }))
+        .envelope,
+    ).toBeTruthy();
+  await post("archive/export-end", { manifest: archive.manifest });
   await post("fixture", {});
   st = await state();
   await page.reload();
@@ -192,17 +199,19 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   expect(new URL(guest.url()).hash).toBe("");
   await guest.getByRole("button", { name: "Reschedule" }).click();
   await guest.getByRole("button", { name: /Pick earliest time/ }).click();
+  await expect(guest.getByText("Current time", { exact: true })).toBeVisible();
+  await expect(guest.getByText(/Proposed time/)).toBeVisible();
   await guest.route(
     "**/manage/mutate*",
     (r) => r.fulfill({ status: 409, json: { error: "slot_changed" } }),
     { times: 1 },
   );
-  await guest.getByRole("button", { name: "Confirm booking" }).click();
+  await guest.getByRole("button", { name: "Confirm reschedule" }).click();
   await expect(
     guest.getByText("That time changed. Choose an available time again."),
   ).toBeVisible();
   await guest.getByRole("button", { name: /Pick earliest time/ }).click();
-  await guest.getByRole("button", { name: "Confirm booking" }).click();
+  await guest.getByRole("button", { name: "Confirm reschedule" }).click();
   await expect(
     guest.getByRole("button", { name: "Cancel booking" }),
   ).toBeVisible();

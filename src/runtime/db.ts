@@ -1,15 +1,15 @@
 import { emptyConfig, fileSchema, type Config } from "../domain/config";
 import { check, random } from "./security";
-const ledgerTables = `CREATE TABLE bookings(id TEXT PRIMARY KEY,link TEXT NOT NULL,version INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','confirmed','cancelled','failed','needs_review')),start INTEGER NOT NULL CHECK(start>=0),duration INTEGER NOT NULL CHECK(duration BETWEEN 1 AND 60),before INTEGER NOT NULL CHECK(before BETWEEN 0 AND 240),after INTEGER NOT NULL CHECK(after BETWEEN 0 AND 240),destination TEXT NOT NULL,event TEXT NOT NULL UNIQUE,guest TEXT NOT NULL,snapshot TEXT NOT NULL,salt TEXT NOT NULL,manage TEXT NOT NULL,status TEXT NOT NULL,etag TEXT NOT NULL,meet TEXT NOT NULL,ended INTEGER);
+const ledgerTables = `CREATE TABLE bookings(id TEXT PRIMARY KEY,link TEXT NOT NULL,version INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','confirmed','cancelled','failed','needs_review')),start INTEGER NOT NULL CHECK(start>=0),duration INTEGER NOT NULL CHECK(duration BETWEEN 1 AND 60),before INTEGER NOT NULL CHECK(before BETWEEN 0 AND 240),after INTEGER NOT NULL CHECK(after BETWEEN 0 AND 240),destination TEXT NOT NULL,event TEXT NOT NULL UNIQUE,guest TEXT NOT NULL,snapshot TEXT NOT NULL,salt TEXT NOT NULL,manage TEXT NOT NULL,status TEXT NOT NULL,etag TEXT NOT NULL,meet TEXT NOT NULL,ended INTEGER) STRICT;
         CREATE INDEX bookings_start ON bookings(start);
         CREATE INDEX bookings_manage ON bookings(manage);
         CREATE INDEX bookings_status ON bookings(status);
-        CREATE TABLE holds(booking TEXT NOT NULL REFERENCES bookings(id) DEFERRABLE INITIALLY DEFERRED,link TEXT NOT NULL,start INTEGER NOT NULL,duration INTEGER NOT NULL CHECK(duration BETWEEN 1 AND 60),before INTEGER NOT NULL,after INTEGER NOT NULL CHECK(after BETWEEN 0 AND 240),CHECK(start>=0 AND before BETWEEN 0 AND 240),PRIMARY KEY(booking,start));
+        CREATE TABLE holds(booking TEXT NOT NULL REFERENCES bookings(id) DEFERRABLE INITIALLY DEFERRED,link TEXT NOT NULL,start INTEGER NOT NULL,duration INTEGER NOT NULL CHECK(duration BETWEEN 1 AND 60),before INTEGER NOT NULL,after INTEGER NOT NULL CHECK(after BETWEEN 0 AND 240),CHECK(start>=0 AND before BETWEEN 0 AND 240),PRIMARY KEY(booking,start)) STRICT;
         CREATE INDEX holds_start ON holds(start);
-        CREATE TABLE ops(id TEXT PRIMARY KEY,booking TEXT NOT NULL REFERENCES bookings(id),kind TEXT NOT NULL CHECK(kind IN ('create','move','cancel','repair')),actor TEXT NOT NULL,fingerprint TEXT NOT NULL,target INTEGER NOT NULL,revision INTEGER NOT NULL,phase TEXT NOT NULL CHECK(phase IN ('prepared','intent','review','done','failed')),attempt INTEGER NOT NULL DEFAULT 0,due INTEGER NOT NULL,fence INTEGER NOT NULL DEFAULT 0,dispatch_etag TEXT NOT NULL DEFAULT '',delete_ack INTEGER NOT NULL DEFAULT 0,error TEXT NOT NULL DEFAULT '');
+        CREATE TABLE ops(id TEXT PRIMARY KEY,booking TEXT NOT NULL REFERENCES bookings(id),kind TEXT NOT NULL CHECK(kind IN ('create','move','cancel','repair')),actor TEXT NOT NULL,fingerprint TEXT NOT NULL,target INTEGER NOT NULL,revision INTEGER NOT NULL,phase TEXT NOT NULL CHECK(phase IN ('prepared','intent','review','done','failed')),attempt INTEGER NOT NULL DEFAULT 0,due INTEGER NOT NULL,fence INTEGER NOT NULL DEFAULT 0,dispatch_etag TEXT NOT NULL DEFAULT '',delete_ack INTEGER NOT NULL DEFAULT 0,error TEXT NOT NULL DEFAULT '') STRICT;
         CREATE UNIQUE INDEX ops_active ON ops(booking) WHERE phase NOT IN ('done','failed');
         CREATE INDEX ops_due ON ops(phase,due);
-        CREATE TABLE conference(booking TEXT PRIMARY KEY REFERENCES bookings(id),state TEXT NOT NULL CHECK(state IN ('pending','ready','failed','not_applicable')),attempt INTEGER NOT NULL,due INTEGER NOT NULL);
+        CREATE TABLE conference(booking TEXT PRIMARY KEY REFERENCES bookings(id),state TEXT NOT NULL CHECK(state IN ('pending','ready','failed','not_applicable')),attempt INTEGER NOT NULL,due INTEGER NOT NULL) STRICT;
         CREATE INDEX conference_due ON conference(state,due)`;
 const ledgerNames = ["bookings", "holds", "ops", "conference"] as const;
 export type Bind = string | number | null;
@@ -39,11 +39,11 @@ export class Store {
         "SELECT max(version) v FROM migrations",
       )?.v;
       check(
-        !version || version === 1 || version === 2,
+        !version || version === 1 || version === 2 || version === 3,
         "unsupported_schema",
         503,
       );
-      if (version === 2) return;
+      if (version === 3) return;
       this.run(
         "CREATE TABLE IF NOT EXISTS destinations(id TEXT PRIMARY KEY,account TEXT NOT NULL,calendar TEXT NOT NULL)",
       );
@@ -70,7 +70,7 @@ export class Store {
           this.run("INSERT INTO " + t + " SELECT * FROM prior_" + t);
         for (const t of [...ledgerNames].reverse())
           this.run("DROP TABLE prior_" + t);
-        this.run("INSERT INTO migrations VALUES(2)");
+        this.run("INSERT OR IGNORE INTO migrations VALUES(2),(3)");
         return;
       }
       this
@@ -87,7 +87,7 @@ export class Store {
         CREATE TABLE budgets(key TEXT PRIMARY KEY,until INTEGER NOT NULL,count INTEGER NOT NULL);
         ${ledgerTables};
         CREATE TABLE requests(id TEXT PRIMARY KEY,actor TEXT NOT NULL,fingerprint TEXT NOT NULL,result TEXT NOT NULL);
-        INSERT INTO migrations VALUES(1),(2)`);
+        INSERT INTO migrations VALUES(1),(2),(3)`);
       this.run(
         "INSERT INTO config VALUES(1,1,?)",
         JSON.stringify(emptyConfig()),

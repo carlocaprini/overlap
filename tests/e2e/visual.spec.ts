@@ -112,3 +112,122 @@ for (const [state, phase, conference] of [
       ).toBeVisible();
   });
 }
+test("phone invitation keeps a long welcome accessible and renews a consumed challenge", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 760 });
+  const time = Date.now() + 86400000,
+    tokens: string[] = [];
+  await page.route("https://challenges.cloudflare.com/**", (r) =>
+    r.fulfill({
+      contentType: "application/javascript",
+      body: 'let count=0;window.turnstile={render(el,opt){opt.callback("proof"+(++count));return String(count)},remove(){}}',
+    }),
+  );
+  await page.route("**/api/v1/invites/example?*", (r) =>
+    r.fulfill({
+      json: {
+        id: "example",
+        lang: "en",
+        host: "Studio Loop",
+        title:
+          "A long invitation for a conversation about the next design research and planning session",
+        welcome: "Welcome to our scheduling page. ".repeat(24),
+        duration: 30,
+        note: false,
+        theme: "indigo",
+        siteKey: "sample",
+        paused: false,
+        revision: 1,
+        horizon: 14,
+      },
+    }),
+  );
+  await page.route("**/api/v1/invites/example/slots?*", (r) =>
+    r.fulfill({ json: { slots: [time], revision: 1 } }),
+  );
+  await page.route("**/api/v1/draft", (r) =>
+    r.fulfill({ json: { csrf: "test" } }),
+  );
+  await page.route("**/api/v1/invites/example/book", (r) => {
+    const token = r.request().postDataJSON().challenge;
+    expect(tokens).not.toContain(token);
+    tokens.push(token);
+    return tokens.length === 1
+      ? r.fulfill({ status: 503, json: { error: "booking_unavailable" } })
+      : r.fulfill({ json: { phase: "done" } });
+  });
+  await page.route("**/api/v1/status?*", (r) =>
+    r.fulfill({
+      json: {
+        state: "confirmed",
+        link: "example",
+        id: "booking",
+        start: time,
+        version: 1,
+        duration: 30,
+        csrf: "test",
+        revision: 1,
+        operation: { kind: "create", phase: "done" },
+      },
+    }),
+  );
+  await page.goto("/b/example?lang=en");
+  const earliest = page.getByRole("button", { name: /Pick earliest/ });
+  await expect(earliest).toBeInViewport({ ratio: 1 });
+  await page.getByText("Invitation details", { exact: true }).click();
+  await expect(page.locator("details p")).toBeVisible();
+  await page.getByText("Invitation details", { exact: true }).click();
+  await earliest.click();
+  await page.getByLabel("Name", { exact: true }).fill("Synthetic Guest");
+  await page.getByLabel("Email", { exact: true }).fill("guest@example.invalid");
+  const confirm = page.getByRole("button", { name: "Confirm booking" });
+  await confirm.click();
+  await expect(page.getByText(/cannot verify availability/)).toBeVisible();
+  await confirm.click();
+  await expect(
+    page.getByRole("heading", { name: "Booking confirmed" }),
+  ).toBeVisible();
+  expect(tokens).toEqual(["proof1", "proof2"]);
+});
+for (const scope of ["manage", "status"]) {
+  test(
+    scope + " shows private receipt loading and recovers after retry",
+    async ({ page }) => {
+      let release!: () => void;
+      const waiting = new Promise<void>((r) => {
+        release = r;
+      });
+      let calls = 0;
+      await page.route(
+        "**/api/v1/" + (scope === "manage" ? "manage/status" : "status"),
+        async (r) => {
+          if (!calls++) {
+            await waiting;
+            return r.fulfill({ status: 503, json: { error: "unavailable" } });
+          }
+          return r.fulfill({
+            json: {
+              id: "test",
+              link: "example",
+              state: "cancelled",
+              start: Date.now(),
+              version: 2,
+              duration: 30,
+              csrf: "test",
+              revision: 1,
+              operation: { kind: "cancel", phase: "done" },
+            },
+          });
+        },
+      );
+      await page.goto("/" + scope + "?lang=en");
+      await expect(page.getByText("Checking your booking…")).toBeVisible();
+      await expect(page.getByText("Find a time")).toHaveCount(0);
+      release();
+      await page.getByRole("button", { name: "Retry" }).click();
+      await expect(page.getByText("Booking cancelled")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+    },
+  );
+}

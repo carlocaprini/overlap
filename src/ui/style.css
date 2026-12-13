@@ -535,7 +535,7 @@ fieldset {
   background: #ffd4bd;
   color: #241b2f;
 }
-@container (max-width:680px) {
+@container (max-width:760px) {
   .preview .guest-shell {
     display: block;
   }
@@ -744,7 +744,53 @@ fieldset {
 .preview-viewport {
   container-type: inline-size;
 }
-@media (max-width: 600px) {
+.guest-page {
+  container-type: inline-size;
+}
+.compact-welcome {
+  display: none;
+}
+@container (max-width:760px) {
+  .guest-shell,
+  .preview .guest-shell {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    padding: 1rem;
+    gap: 1rem;
+  }
+  .preview .invite-panel {
+    margin-bottom: 0;
+  }
+  .guest-work {
+    padding: clamp(1.2rem, 3cqw, 2.6rem);
+  }
+  .invite-panel dl {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+  }
+  .invite-panel dd {
+    margin: 0 0.6rem 0 0;
+  }
+  .guest-work .controls {
+    grid-template-columns: 1fr;
+  }
+  .invite-panel .small {
+    margin-bottom: 0;
+  }
+}
+@container (max-width: 600px) {
+  .wide-welcome {
+    display: none;
+  }
+  .compact-welcome {
+    display: block;
+  }
+  .guest-shell .invite-panel h1 {
+    font-size: clamp(1.6rem, 6cqw, 2.1rem);
+  }
+
   .guest-shell .invite-panel {
     padding: 1rem;
   }

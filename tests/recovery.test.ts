@@ -18,6 +18,24 @@ test("restore preserves uncertain holds in isolation without restoring access, P
   const { envelope } = await backupOperation(db, env, "/admin/backup", {}, ok);
   assert.ok(envelope && !envelope.includes("example.invalid"));
   const dest = store();
+  const used = store();
+  used.run(
+    "INSERT INTO tokens VALUES('existing','Existing','hash','[]',1,1,0,NULL)",
+  );
+  await assert.rejects(
+    backupOperation(
+      used,
+      env,
+      "/admin/restore",
+      { envelope, confirmIsolation: true },
+      ok,
+    ),
+    /restore_requires_empty/,
+  );
+  assert.equal(
+    used.one<{ revoked: number }>("SELECT revoked FROM tokens")!.revoked,
+    0,
+  );
   const result = await backupOperation(
     dest,
     env,
@@ -134,12 +152,19 @@ test("multipart encrypted archive restores a consistent ledger beyond 10,000 row
     "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10100) INSERT INTO requests SELECT 'r'||i,'actor','fp',json_object('text', printf('%0400d',i)) FROM n",
   );
   const dest = store();
+  const writtenBefore = db.one<{ n: number }>("SELECT total_changes() n")!.n;
   const exported = await archivePart(db, key, "export-start", {}, ok);
+  assert.ok(
+    db.one<{ n: number }>("SELECT total_changes() n")!.n - writtenBefore < 64,
+  );
   const { manifest, pages } = exported as { manifest: string; pages: number };
   const part = (op: string, fields = {}) =>
     archivePart(dest, key, op, { manifest, ...fields }, ok);
   await part("import-start", { confirmIsolation: true });
   db.run("DELETE FROM requests WHERE id='r1'");
+  db.run("UPDATE requests SET result='changed' WHERE id='r2'");
+  db.run("INSERT INTO requests VALUES('after','actor','fp','after')");
+
   for (let page = 0; page < pages; page++) {
     const { envelope } = (await archivePart(
       db,
@@ -157,6 +182,10 @@ test("multipart encrypted archive restores a consistent ledger beyond 10,000 row
     if (page === 0) await part("import-page", { page, envelope });
   }
   await part("import-end");
+  assert.ok(dest.one("SELECT 1 FROM requests WHERE id='r1'"));
+  assert.ok(
+    !dest.one("SELECT 1 FROM requests WHERE id='after' OR result='changed'"),
+  );
   assert.equal(
     dest.one<{ n: number }>("SELECT count(*) n FROM requests")!.n,
     10100,

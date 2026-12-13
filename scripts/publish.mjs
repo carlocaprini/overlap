@@ -48,6 +48,26 @@ export function activeVersion(deployments) {
     throw Error("Mixed or ambiguous deployment");
   return versions[0].version_id;
 }
+export async function checkInstallation(origin, token) {
+  const readiness = await fetch(origin + "/api/v1/readiness", {
+    headers: { Authorization: "Bearer " + token },
+    redirect: "error",
+    signal: AbortSignal.timeout(10000),
+  });
+  const status = readiness.ok && (await readiness.json());
+  if (status?.ready !== true || status.schema !== 3)
+    throw Error("Installation readiness failed");
+  const home = await fetch(origin, { redirect: "error" }),
+    privateState = await fetch(origin + "/api/v1/admin/state", {
+      redirect: "error",
+    });
+  if (
+    !home.ok ||
+    !(await home.text()).includes("Overlap") ||
+    privateState.status !== 401
+  )
+    throw Error("Smoke check failed");
+}
 async function publish() {
   const env = process.env,
     run = (bin, args) =>
@@ -75,10 +95,11 @@ async function publish() {
   verify();
   if (process.argv[2] === "verify") return;
   if (process.argv[2] !== "publish") throw Error("Expected publish mode");
-  const origin = new URL(env.PUBLIC_ORIGIN);
+  const configured = new URL(env.PUBLIC_ORIGIN),
+    origin = configured.origin;
   if (
-    origin.protocol !== "https:" ||
-    origin.origin !== env.PUBLIC_ORIGIN ||
+    configured.protocol !== "https:" ||
+    origin !== env.PUBLIC_ORIGIN ||
     !env.WORKER_NAME?.match(/^[a-z0-9-]+$/)
   )
     throw Error("Invalid production bindings");
@@ -137,7 +158,7 @@ async function publish() {
   if (active?.commit !== sha) {
     const config = installationConfig(
       JSON.parse(readFileSync("wrangler.json", "utf8")),
-      origin.origin,
+      origin,
       env.WORKER_NAME,
       { RELEASE_COMMIT: sha, RELEASE_VERSION: pkg.version },
     );
@@ -159,24 +180,7 @@ async function publish() {
     active.deployment !== (await deployed())
   )
     throw Error("Deployment readback failed");
-  const readiness = await fetch(origin + "/api/v1/readiness", {
-    headers: { Authorization: "Bearer " + env.READINESS_TOKEN },
-    redirect: "error",
-    signal: AbortSignal.timeout(10000),
-  });
-  const status = readiness.ok && (await readiness.json());
-  if (status?.ready !== true || status.schema !== 2)
-    throw Error("Installation readiness failed");
-  const home = await fetch(origin, { redirect: "error" }),
-    privateState = await fetch(origin + "/api/v1/admin/state", {
-      redirect: "error",
-    });
-  if (
-    !home.ok ||
-    !(await home.text()).includes("Overlap") ||
-    privateState.status !== 401
-  )
-    throw Error("Smoke check failed");
+  await checkInstallation(origin, env.READINESS_TOKEN);
   verify();
   if (!refs.length)
     gh(

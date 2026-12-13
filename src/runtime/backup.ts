@@ -1,3 +1,4 @@
+import { emptyInstallation } from "./archive";
 import { z } from "zod";
 import { fileSchema } from "../domain/config";
 import type { Store } from "./db";
@@ -61,13 +62,7 @@ export async function backupOperation(
   validate();
   // Import into a new installation for investigation only. Never reactivate historical grants or capabilities.
   db.tx(() => {
-    check(
-      !db.one(
-        "SELECT 1 FROM shares UNION ALL SELECT 1 FROM bookings UNION ALL SELECT 1 FROM connections LIMIT 1",
-      ) && db.config().revision === 1,
-      "restore_requires_empty",
-      409,
-    );
+    emptyInstallation(db);
     const file = fileSchema.parse(
       JSON.parse(String(backup.snapshot.config[0].body)),
     );

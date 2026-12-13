@@ -5,6 +5,12 @@ import type { Interval } from "../domain/availability";
 import { bounded, check, Fault } from "../runtime/security";
 
 export class RejectedWrite extends Fault {}
+export class ConditionalRejection extends Fault {}
+export class ProviderThrottle extends Fault {
+  constructor(public retryAt: number) {
+    super("provider_unavailable", 503);
+  }
+}
 export interface Source {
   id: string;
   label: string;
@@ -65,6 +71,17 @@ export async function remote(url: string, init: RequestInit = {}) {
   });
 }
 export async function payload<T>(response: Response): Promise<T> {
+  if ([429, 503].includes(response.status)) {
+    const header = response.headers.get("Retry-After");
+    if (header) {
+      const now = Date.now(),
+        at = /^\d+$/.test(header)
+          ? now + Number(header) * 1000
+          : Date.parse(header);
+      if (Number.isFinite(at) && at > now)
+        throw new ProviderThrottle(Math.min(now + 86400000, at));
+    }
+  }
   check(response.ok, "provider_unavailable", 503);
   return JSON.parse(await bounded(response, 512000));
 }
@@ -242,6 +259,8 @@ export class Google {
       kind === "create" ? undefined : i.etag,
     );
     await response.body?.cancel();
+    if (kind !== "create" && response.status === 412)
+      throw new ConditionalRejection("prior_event_changed", 409);
     if ([400, 401, 403, 422, 429].includes(response.status))
       throw new RejectedWrite("write_rejected", 409);
     check(response.ok, "write_uncertain", 503);
@@ -331,6 +350,34 @@ function transparent(c: ICAL.Component) {
     c.getFirstPropertyValue("transp") === "TRANSPARENT"
   );
 }
+function occurrenceEnd(
+  c: ICAL.Component,
+  e: ICAL.Event,
+  at: ICAL.Time,
+  startZone: string,
+) {
+  const endZone = clockZone(c, "dtend", startZone);
+  const duration = c.getFirstPropertyValue("duration") as ICAL.Duration | null;
+
+  const finish = at.clone();
+  if (duration) {
+    check(!duration.isNegative, "incomplete_busy", 503);
+    finish.adjust(duration.weeks * 7 + duration.days, 0, 0, 0);
+    return (
+      epoch(finish, startZone) +
+      (duration.hours * 3600 + duration.minutes * 60 + duration.seconds) * 1000
+    );
+  }
+  if (at.isDate) {
+    finish.addDuration(e.duration);
+    return epoch(finish, endZone);
+  }
+  return (
+    epoch(at, startZone) +
+    epoch(e.endDate, endZone) -
+    epoch(e.startDate, startZone)
+  );
+}
 export function expandedBusy(
   ics: string,
   zone: string,
@@ -367,9 +414,16 @@ export function expandedBusy(
     exceptions.set(uid, set);
     if (!transparent(c)) {
       check(c.hasProperty("dtstart"), "incomplete_busy", 503);
+      if (
+        !e.startDate.isDate &&
+        !c.hasProperty("dtend") &&
+        !c.hasProperty("duration")
+      )
+        continue;
+      const startZone = clockZone(c, "dtstart", zone);
       append(
-        epoch(e.startDate, clockZone(c, "dtstart", zone)),
-        epoch(e.endDate, clockZone(c, "dtend", clockZone(c, "dtstart", zone))),
+        epoch(e.startDate, startZone),
+        occurrenceEnd(c, e, e.startDate, startZone),
       );
     }
   }
@@ -384,8 +438,7 @@ export function expandedBusy(
       503,
     );
     const e = new ICAL.Event(c),
-      startZone = clockZone(c, "dtstart", zone),
-      endZone = clockZone(c, "dtend", startZone);
+      startZone = clockZone(c, "dtstart", zone);
     const skip = exceptions.get(e.uid) ?? new Set<number>();
     for (const prop of c.getAllProperties("exdate")) {
       for (const value of prop.getValues()) {
@@ -393,30 +446,13 @@ export function expandedBusy(
         skip.add(epoch(value, prop.getFirstParameter("tzid") || startZone));
       }
     }
-    const duration = c.getFirstPropertyValue(
-      "duration",
-    ) as ICAL.Duration | null;
-    const finishAt = (at: ICAL.Time) => {
-      const finish = at.clone();
-      if (duration) {
-        check(!duration.isNegative, "incomplete_busy", 503);
-        finish.adjust(duration.weeks * 7 + duration.days, 0, 0, 0);
-        return (
-          epoch(finish, startZone) +
-          (duration.hours * 3600 + duration.minutes * 60 + duration.seconds) *
-            1000
-        );
-      }
-      if (at.isDate) {
-        finish.addDuration(e.duration);
-        return epoch(finish, endZone);
-      }
-      return (
-        epoch(at, startZone) +
-        epoch(e.endDate, endZone) -
-        epoch(e.startDate, startZone)
-      );
-    };
+    if (
+      !e.startDate.isDate &&
+      !c.hasProperty("dtend") &&
+      !c.hasProperty("duration")
+    )
+      continue;
+    const finishAt = (at: ICAL.Time) => occurrenceEnd(c, e, at, startZone);
     const start = epoch(e.startDate, startZone),
       end = finishAt(e.startDate);
     check(start < end, "incomplete_busy", 503);

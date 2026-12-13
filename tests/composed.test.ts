@@ -68,6 +68,7 @@ test("selected Google and Apple sources protect display and commit; historical d
         .replaceAll(":", "")
         .replace(".000", "");
   let appleMode = "free",
+    ownsDestination = true,
     googlePartial = false,
     event: Record<string, unknown> | null = null;
   const writes: string[] = [];
@@ -101,6 +102,17 @@ test("selected Google and Apple sources protect display and commit; historical d
       );
     }
     assert.equal(u.hostname, "www.googleapis.com");
+    if (u.pathname.endsWith("/calendarList"))
+      return Response.json({
+        items: google.map((v) => ({
+          id: v.id,
+          summary: v.label,
+          accessRole:
+            v.owner && (v.id !== "original" || ownsDestination)
+              ? "owner"
+              : "reader",
+        })),
+      });
     if (u.pathname.endsWith("/freeBusy")) {
       const body = JSON.parse(String(init.body));
       assert.deepEqual(body.items.map((v: { id: string }) => v.id).sort(), [
@@ -138,7 +150,6 @@ test("selected Google and Apple sources protect display and commit; historical d
     (await ledger.submit(m, "guest", "status", ok)).error,
     "slot_changed",
   );
-  ledger.cache.clear();
   assert.deepEqual((await ledger.available(id, range)).slots, []);
   appleMode = "failure";
   ledger.cache.clear();
@@ -167,6 +178,25 @@ test("selected Google and Apple sources protect display and commit; historical d
   assert.equal(status("google", "original"), "verified");
   appleMode = "free";
   googlePartial = false;
+  ownsDestination = false;
+  await service.discover("google", ok);
+  await assert.rejects(ledger.available(id, range), /destination_not_owned/);
+  assert.equal(
+    (
+      await ledger.submit(
+        { ...m, revision: db.config().revision, request: crypto.randomUUID() },
+        "guest",
+        "status",
+        ok,
+      )
+    ).error,
+    "booking_unavailable",
+  );
+  assert.deepEqual(writes, []);
+  ownsDestination = true;
+  await service.discover("google", ok);
+  m.revision = db.config().revision;
+  assert.deepEqual((await ledger.available(id, range)).slots, [start]);
   const created = await ledger.submit(
     { ...m, request: crypto.randomUUID() },
     "guest",

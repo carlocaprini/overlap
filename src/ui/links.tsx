@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   defaultLink,
+  linkSchema,
   invitationPath,
   translate,
   type Link,
@@ -459,7 +460,13 @@ export function Links({
             className="preview-viewport"
             style={{ maxWidth: narrow ? 390 : undefined }}
           >
-            <Guest preview={draft} previewLang={lang} previewHost={host} />
+            {linkSchema.safeParse(draft).success ? (
+              <Guest preview={draft} previewLang={lang} previewHost={host} />
+            ) : (
+              <p role="status">
+                Check the invitation fields to preview this draft.
+              </p>
+            )}
           </div>
         </div>
       )}

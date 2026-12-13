@@ -133,7 +133,7 @@ export function slots(
     excluded?.(host.paused ? "paused" : "disabled");
     return [];
   }
-  if (range[0] >= range[1]) return [];
+  if (!Number.isInteger(link.step) || link.step < 1 || range[0] >= range[1]) return [];
   const zone = host.profile.zone,
     today = localDate(now, zone);
   const horizon = midnight(today.add({ days: link.horizon }), zone),

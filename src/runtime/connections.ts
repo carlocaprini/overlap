@@ -484,6 +484,17 @@ export class Connections {
             this.sourceHealth(id, complete ? "verified" : "unavailable");
         };
         const intervals = await tracked("google", () => {
+          const directory: DirectorySource[] = JSON.parse(
+            this.row("google")?.sources ?? "[]",
+          );
+          if (
+            !directory.some(
+              (s) => s.id === c.destination && s.owner && s.available,
+            )
+          ) {
+            source(c.destination!, false);
+            check(false, "destination_not_owned", 503);
+          }
           const sources = new Map(
             googleIds.map((id) => [this.external("google", id), id]),
           );

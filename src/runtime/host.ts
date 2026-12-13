@@ -83,9 +83,14 @@ export class HostObject extends DurableObject<Env> {
         await ctx.storage.setAlarm(Date.now() + 60000);
     });
   }
-  async arm(due: number) {
-    const alarm = await this.ctx.storage.getAlarm();
-    if (alarm === null || alarm > due) await this.ctx.storage.setAlarm(due);
+  private alarmUpdate = Promise.resolve();
+  arm(due: number) {
+    const update = this.alarmUpdate.then(async () => {
+      const alarm = await this.ctx.storage.getAlarm();
+      if (alarm === null || alarm > due) await this.ctx.storage.setAlarm(due);
+    });
+    this.alarmUpdate = update.catch(() => {});
+    return update;
   }
   async alarm() {
     purgeArchive(this.db);
@@ -256,7 +261,7 @@ export class HostObject extends DurableObject<Env> {
       const schema = this.db.one<{ version: number }>(
         "SELECT max(version) version FROM migrations",
       )?.version;
-      check(validSetup(this.env) && schema === 2, "setup_required", 503);
+      check(validSetup(this.env) && schema === 3, "setup_required", 503);
       this.db.writable();
       return json({ ready: true, schema });
     }

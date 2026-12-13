@@ -47,7 +47,7 @@ interface Receipt {
   management?: string;
   csrf: string;
   revision: number;
-  operation?: { kind: string; phase: string };
+  operation?: { kind: string; phase: string; error?: string };
   presentation?: { name: string; title: string };
 }
 type Widget = {
@@ -77,6 +77,7 @@ function Challenge({
           action: "book",
           callback: onToken,
           "expired-callback": () => onToken(""),
+          "error-callback": () => onToken(""),
         });
     };
     let script = document.querySelector<HTMLScriptElement>(
@@ -184,6 +185,7 @@ export function Guest({
     [attempt, setAttempt] = useState(0);
   const [guest, setGuest] = useState({ name: "", email: "", note: "" }),
     [challenge, setChallenge] = useState(""),
+    [challengeVersion, setChallengeVersion] = useState(0),
     [fresh, setFresh] = useState(false),
     [cancel, setCancel] = useState(false);
   const request = useRef(""),
@@ -230,6 +232,10 @@ export function Guest({
     try {
       await fn();
     } catch (e) {
+      if (invite?.siteKey) {
+        setChallenge("");
+        setChallengeVersion((v) => v + 1);
+      }
       if (
         e instanceof ApiError &&
         ["slot_changed", "stale_revision"].includes(e.code)
@@ -279,6 +285,29 @@ export function Guest({
   }, [invite, preview]);
   useEffect(() => {
     let live = true;
+    function failedAttempt(r: Receipt) {
+      if (r.state !== "failed" || r.operation?.kind !== "create") return false;
+      const path = sessionStorage.getItem(
+        "overlap.attempt.path." +
+          new URLSearchParams(receiptPath().split("?")[1]).get("attempt"),
+      );
+      if (
+        statusPage &&
+        (!path || !/^\/b\/[A-Za-z0-9_-]+(?:\/[a-z0-9-]+)?\/?$/.test(path))
+      )
+        return false;
+      if (statusPage) history.replaceState(null, "", path + "?lang=" + lang);
+      request.current = "";
+      sessionStorage.removeItem("overlap.attempt.id");
+      sessionStorage.removeItem("overlap.attempt.link");
+      setReceipt(null);
+      setStart(null);
+      setDetails(false);
+      setStale(true);
+      setError("");
+      setAttempt((v) => v + 1);
+      return true;
+    }
     async function load() {
       if (demo) {
         setInvite(mockInvite(preview ?? sample, lang));
@@ -301,6 +330,8 @@ export function Guest({
           manage ? managePath("status") : receiptPath(),
         );
         if (live) {
+          if (failedAttempt(r)) return;
+          setError("");
           csrf.current = r.csrf;
           setReceipt(r);
           setRev(r.revision);
@@ -313,6 +344,7 @@ export function Guest({
         try {
           const status = await api<Receipt>(receiptPath());
           if (live && status.link === inv.id && status.state !== "draft") {
+            if (failedAttempt(status)) return;
             csrf.current = status.csrf;
             setReceipt(status);
             sessionStorage.removeItem("overlap.attempt.link");
@@ -397,40 +429,49 @@ export function Guest({
     const id = setTimeout(() => {
       void api<Receipt>(manage ? managePath("status") : receiptPath())
         .then((r) => {
+          setError("");
           setFresh(receipt.state === "pending" && r.state === "confirmed");
           setReceipt(r);
+          if (r.state === "failed") setAttempt((v) => v + 1);
         })
         .catch(() => setError("unavailable"));
     }, 4500);
     return () => clearTimeout(id);
   }, [receipt, demo, manage]);
   const showError = () =>
-    error === "booking_unavailable" || error === "unavailable"
+    (manage || statusPage) &&
+    !moving &&
+    ["unavailable", "booking_unavailable"].includes(error)
       ? t(
-          "We cannot verify availability right now. Try again shortly.",
-          "Al momento non possiamo verificare la disponibilità. Riprova tra poco.",
+          "We cannot check your booking right now.",
+          "Al momento non possiamo verificare la prenotazione.",
         )
-      : error === "paused"
-        ? t("Booking is paused.", "Le prenotazioni sono sospese.")
-        : error === "slot_changed" || error === "stale_revision"
-          ? t(
-              "That time changed. Choose an available time again.",
-              "La disponibilità è cambiata. Scegli un nuovo orario.",
-            )
-          : error === "unauthorized"
+      : error === "booking_unavailable" || error === "unavailable"
+        ? t(
+            "We cannot verify availability right now. Try again shortly.",
+            "Al momento non possiamo verificare la disponibilità. Riprova tra poco.",
+          )
+        : error === "paused"
+          ? t("Booking is paused.", "Le prenotazioni sono sospese.")
+          : error === "slot_changed" || error === "stale_revision"
             ? t(
-                "Open the management link from your invitation.",
-                "Apri il link di gestione dal tuo invito.",
+                "That time changed. Choose an available time again.",
+                "La disponibilità è cambiata. Scegli un nuovo orario.",
               )
-            : error.startsWith("challenge")
+            : error === "unauthorized"
               ? t(
-                  "Complete the verification and retry.",
-                  "Completa la verifica e riprova.",
+                  "Open the management link from your invitation.",
+                  "Apri il link di gestione dal tuo invito.",
                 )
-              : t(
-                  "This request is unavailable. Try again shortly.",
-                  "Richiesta non disponibile. Riprova tra poco.",
-                );
+              : error.startsWith("challenge")
+                ? t(
+                    "Complete the verification and retry.",
+                    "Completa la verifica e riprova.",
+                  )
+                : t(
+                    "This request is unavailable. Try again shortly.",
+                    "Richiesta non disponibile. Riprova tra poco.",
+                  );
   const choose = (value: number) => {
     setStale(false);
     setStart(value);
@@ -492,6 +533,10 @@ export function Guest({
         const q = await api<{ csrf: string }>("/draft", {});
         csrf.current = q.csrf;
       }
+      sessionStorage.setItem(
+        "overlap.attempt.path." + request.current,
+        location.pathname,
+      );
       sessionStorage.setItem("overlap.attempt.link", i!.id);
       sessionStorage.setItem("overlap.attempt.id", request.current);
       await api(
@@ -610,7 +655,19 @@ export function Guest({
               receipt?.presentation?.title ||
               t("Your appointment", "Il tuo appuntamento")}
           </h1>
-          <p>{invite?.welcome || invite?.description}</p>
+          {(invite?.welcome || invite?.description) && (
+            <>
+              <p className="wide-welcome">
+                {invite.welcome || invite.description}
+              </p>
+              <details className="compact-welcome">
+                <summary>
+                  {t("Invitation details", "Dettagli dell’invito")}
+                </summary>
+                <p>{invite.welcome || invite.description}</p>
+              </details>
+            </>
+          )}
           <dl>
             <dt>{t("Host", "Organizzatore")}</dt>
             <dd>
@@ -642,7 +699,13 @@ export function Guest({
               </button>
             </Notice>
           )}
-          {receipt && !moving ? (
+          {(statusPage || manage) && !receipt ? (
+            error ? null : (
+              <p role="status">
+                {t("Checking your booking…", "Verifica della prenotazione…")}
+              </p>
+            )
+          ) : receipt && !moving ? (
             <>
               <svg
                 aria-hidden="true"
@@ -819,7 +882,16 @@ export function Guest({
                   ? t("Confirm new time", "Conferma nuovo orario")
                   : t("Your details", "I tuoi dati")}
               </h2>
+              {moving && receipt && (
+                <p>
+                  <strong>{t("Current time", "Orario attuale")}</strong> ·{" "}
+                  {label(receipt.start)} · {clock(receipt.start)} · {tz}
+                </p>
+              )}
               <p>
+                {moving && (
+                  <strong>{t("Proposed time", "Nuovo orario")} · </strong>
+                )}
                 {label(start)} · {clock(start)} · {tz}
               </p>
               {zoneField}
@@ -868,7 +940,11 @@ export function Guest({
                 </>
               )}
               {invite?.siteKey && !moving && (
-                <Challenge siteKey={invite.siteKey} onToken={setChallenge} />
+                <Challenge
+                  key={challengeVersion}
+                  siteKey={invite.siteKey}
+                  onToken={setChallenge}
+                />
               )}
               <button
                 disabled={
@@ -878,7 +954,9 @@ export function Guest({
                 }
                 className="primary"
               >
-                {t("Confirm booking", "Conferma prenotazione")}
+                {moving
+                  ? t("Confirm reschedule", "Conferma spostamento")
+                  : t("Confirm booking", "Conferma prenotazione")}
               </button>
             </form>
           ) : (
