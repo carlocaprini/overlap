@@ -2,14 +2,18 @@ import { createRoot } from "react-dom/client";
 import { lazy, Suspense } from "react";
 
 import "./style.css";
-import { Home } from "./common";
+import { Theme } from "./common";
+import { Home } from "./home";
 const Admin = lazy(() => import("./admin").then((m) => ({ default: m.Admin })));
 const Guest = lazy(() => import("./guest").then((m) => ({ default: m.Guest })));
 const path =
   location.pathname.replace(/^\/it(?:\/|$)/, "/").replace(/\/$/, "") || "/";
-createRoot(document.getElementById("root")!).render(
+const guideTheme = document.getElementById("guide-theme");
+createRoot(guideTheme ?? document.getElementById("root")!).render(
   <Suspense>
-    {path === "/" ? (
+    {guideTheme ? (
+      <Theme />
+    ) : path === "/" ? (
       <Home />
     ) : path === "/admin" ? (
       <Admin />

@@ -120,7 +120,10 @@ export default {
     }
     const body = (await html.text())
       .replace(/<!--overlap-meta-->[\s\S]*?<!--end-meta-->/, () => head)
-      .replace(/<div id="root">[\s\S]*?<\/div>/, '<div id="root"></div>')
+      .replace(
+        /<div id="root">[\s\S]*?<!--end-overlap-root-->/,
+        '<div id="root"></div>',
+      )
       .replace('<html lang="en">', '<html lang="' + lang + '">');
     headers.delete("Content-Length");
     headers.delete("Location");

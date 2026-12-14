@@ -35,27 +35,46 @@ const windows = z.array(windowSchema).max(8);
 export const week = z.array(windows).length(7);
 const override = z
   .strictObject({ from: date, through: date, windows })
-  .refine(
-    (row) => row.from <= row.through && row.windows.every(([a, b]) => a < b),
-    "Use day segments for dated overrides",
-  );
+  .superRefine((row, context) => {
+    if (row.from > row.through)
+      context.addIssue({
+        code: "custom",
+        path: ["through"],
+        message: "The end date must be on or after the start date.",
+      });
+    row.windows.forEach(([start, end], index) => {
+      if (start > end)
+        context.addIssue({
+          code: "custom",
+          path: ["windows", index],
+          message:
+            "A dated time window must end after it starts. Split overnight hours across dates.",
+        });
+    });
+  });
 const overrides = z
   .array(override)
   .max(64)
-  .refine(
-    (rows) =>
-      rows.every((r, i) =>
-        rows
-          .slice(i + 1)
-          .every(
-            (s) =>
-              (r.from === r.through) !== (s.from === s.through) ||
-              r.through < s.from ||
-              s.through < r.from,
-          ),
-      ),
-    "Overlapping overrides",
-  );
+  .superRefine((rows, context) => {
+    if (rows.length > 64) return;
+    for (let i = 0; i < rows.length; i++) {
+      const current = rows[i];
+      for (let j = 0; j < i; j++) {
+        const other = rows[j];
+        if (
+          (current.from === current.through) !==
+            (other.from === other.through) ||
+          current.from > other.through ||
+          other.from > current.through
+        )
+          continue;
+        const message = `Exception ${j + 1} (${other.from} – ${other.through}) overlaps exception ${i + 1} (${current.from} – ${current.through}). Adjust or remove one of these exceptions.`;
+        for (const index of [j, i])
+          context.addIssue({ code: "custom", path: [index, "from"], message });
+        break;
+      }
+    }
+  });
 export const schedule = z.strictObject({
   weekly: week.nullable(),
   overrides,

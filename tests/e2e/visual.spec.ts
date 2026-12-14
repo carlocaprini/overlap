@@ -1,5 +1,5 @@
 import { test, expect, type Locator } from "@playwright/test";
-import { emptyConfig } from "../../src/domain/config";
+import { defaultLink, emptyConfig } from "../../src/domain/config";
 import AxeBuilder from "@axe-core/playwright";
 async function controlContrast(control: Locator, outline = false) {
   return control.evaluate((el, outline) => {
@@ -81,6 +81,12 @@ test("owner sign-in supports narrow view, keyboard and zoom", async ({
   expect(
     (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
   ).toEqual([]);
+  await page.route("**/api/v1/login", (route) =>
+    route.fulfill({ status: 401, json: { error: "unauthorized" } }),
+  );
+  await page.getByLabel("Owner password").fill("invalid");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("status")).toHaveAttribute("data-tone", "error");
   await page.evaluate(() => {
     document.documentElement.style.fontSize = "200%";
   });
@@ -137,6 +143,13 @@ for (const [state, phase, conference] of [
     await expect(
       page.getByRole("heading", { name: "Consultation", exact: true }),
     ).toBeVisible();
+    await expect(page.locator(".receipt-heading")).toHaveAttribute(
+      "data-state",
+      state,
+    );
+    await expect(page.locator(".confirmed-mark")).toHaveCount(
+      state === "confirmed" ? 1 : 0,
+    );
     expect(await page.locator(".converge").count()).toBe(0);
     if (conference === "failed")
       await expect(
@@ -424,7 +437,11 @@ test("invitation metadata and earliest search remain distinct from empty weeks a
   const zone = page.getByLabel("Time zone");
   await zone.fill("Invalid/Zone");
   await zone.press("Tab");
-  await expect(zone).toHaveValue("UTC");
+  await expect(zone).toHaveValue("Invalid/Zone");
+  await expect(page.getByRole("alert")).toContainText(
+    "Times are still shown in UTC",
+  );
+  await zone.fill("UTC");
   await page.getByRole("button", { name: "Afternoon", exact: true }).click();
   await expect(page.getByText(/Select All to see other times/)).toBeVisible();
   await expect(earliest).toHaveCount(0);
@@ -432,11 +449,18 @@ test("invitation metadata and earliest search remain distinct from empty weeks a
   await earliest.click();
   await zone.fill("Invalid/Zone");
   await zone.press("Tab");
-  await expect(zone).toHaveValue("UTC");
+  await expect(zone).toHaveValue("Invalid/Zone");
+  await expect(page.getByRole("alert")).toContainText(
+    "Times are still shown in UTC",
+  );
+  await zone.fill("UTC");
   await page.getByRole("button", { name: /Change time/ }).click();
-  await page.getByRole("button", { name: /Earlier/ }).click();
+  const earlier = page.getByRole("button", { name: /Earlier/ });
+  await earlier.focus();
+  await earlier.press("Enter");
   await expect(page.getByText(/Try later dates/)).toBeVisible();
   await expect(page.getByRole("button", { name: /Later/ })).toBeEnabled();
+  await expect(earlier).toBeFocused();
   expect(days.at(-1)).toBe("2027-02-09");
 });
 
@@ -1159,10 +1183,10 @@ for (const lang of ["en", "it"]) {
         ),
       ).toBeVisible();
       await expect(
-        page.getByRole("button", { name: /Earlier|Prima/ }),
+        page.getByRole("button", { name: /Earlier|Date precedenti/ }),
       ).toBeDisabled();
       await expect(
-        page.getByRole("button", { name: /Later|Dopo/ }),
+        page.getByRole("button", { name: /Later|Date successive/ }),
       ).toBeDisabled();
     },
   );
@@ -1441,3 +1465,304 @@ for (const demo of [false, true]) {
     },
   );
 }
+
+test("homepage preferences, booking guide and poster work across viewport sizes", async ({
+  page,
+}) => {
+  await page.goto("/it/");
+  const footer = page.getByRole("contentinfo");
+  const header = page.getByRole("banner");
+  await expect(header.getByRole("combobox")).toHaveCount(0);
+  await expect(
+    header.getByRole("link", { name: "GitHub", exact: true }),
+  ).toHaveAttribute("href", /github\.com\/[^/]+\/overlap$/);
+  for (const width of [320, 390, 768, 1280]) {
+    await page.setViewportSize({ width, height: 840 });
+    await page.evaluate(() => document.fonts.ready);
+    const geometry = await page.locator("svg.poster").evaluate((poster) => {
+      const frame = poster.getBoundingClientRect();
+      return {
+        fullPage: document.documentElement.scrollWidth <= innerWidth,
+        withinHero:
+          frame.left >= 0 &&
+          frame.right <= innerWidth &&
+          frame.width > 0 &&
+          frame.height > 0,
+        artwork: [...poster.querySelectorAll("image,text")].every((el) => {
+          const box = el.getBoundingClientRect();
+          return (
+            box.width > 0 &&
+            box.height > 0 &&
+            box.left > frame.left &&
+            box.top > frame.top &&
+            box.right < frame.right &&
+            box.bottom < frame.bottom
+          );
+        }),
+      };
+    });
+    expect(geometry).toEqual({
+      fullPage: true,
+      withinHero: true,
+      artwork: true,
+    });
+  }
+  await page.getByRole("link", { name: "Come funziona", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Come funziona Overlap" }),
+  ).toBeInViewport();
+  await expect(
+    page
+      .locator("#how-it-works")
+      .getByRole("heading", { name: "Gestisci Overlap dal tuo agente" }),
+  ).toBeVisible();
+  await expect(
+    footer.getByRole("link", { name: "Carlo Caprini" }),
+  ).toHaveAttribute("href", "https://carlocaprini.com/");
+  await footer.getByRole("combobox", { name: "Tema" }).selectOption("dark");
+  await expect(page.locator("html")).toHaveAttribute("data-mode", "dark");
+  await footer.getByRole("combobox", { name: "Lingua" }).selectOption("en");
+  await expect(
+    page.getByRole("heading", { name: "How Overlap works" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Try the demo", exact: true }),
+  ).toHaveAttribute("href", "/demo/?lang=en");
+  await expect(page).toHaveTitle("Where our time meets · Overlap");
+  await page.reload();
+  await expect(footer.getByLabel("Theme")).toHaveValue("dark");
+  for (const [url, heading] of [
+    ["/", "How Overlap works"],
+    ["/it/", "Come funziona Overlap"],
+  ]) {
+    const response = await page.request.get(url);
+    expect(await response.text()).toContain(heading);
+  }
+  const agentGuide = page
+    .locator("#how-it-works")
+    .getByRole("link", { name: "Connect your agent" });
+  await agentGuide.click();
+  await expect(
+    page.getByRole("heading", { name: "Delegated MCP access" }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Theme")).toHaveValue("dark");
+  await expect(page.locator("html")).toHaveAttribute("data-mode", "dark");
+  await expect(
+    page.getByRole("navigation", { name: "Related guides" }),
+  ).toBeVisible();
+  expect(
+    (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+  ).toEqual([]);
+  const guide = await page.request.get("/guides/install/");
+  expect(guide.ok()).toBe(true);
+  expect(await guide.text()).toContain("<h2>Manual installation</h2>");
+  const privateShell = await page.request.get("/admin");
+  expect(await privateShell.text()).not.toContain('class="home-footer"');
+});
+
+test("Control Center navigation and form rows fit narrow screens", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 760 });
+  await page.goto("/admin");
+  await page
+    .getByLabel("Owner password")
+    .fill(process.env.OVERLAP_TEST_PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  const chooser = page.getByRole("combobox", {
+    name: "Control Center section",
+  });
+  await expect(chooser).toBeVisible();
+  for (const tab of [
+    "Overview",
+    "Links",
+    "Availability",
+    "Bookings",
+    "Calendars",
+    "Profile",
+    "Agent access",
+    "Activity",
+    "Configuration",
+  ]) {
+    await chooser.selectOption(tab);
+    await expect(page.locator(".admin-content h2")).toBeVisible();
+    if (tab === "Availability") {
+      const row = page.locator(".weekday").first();
+      await row.getByRole("button", { name: "Add window" }).click();
+      const bounds = await row.locator(".window-row").first().boundingBox();
+      expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(320);
+    }
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+      tab,
+    ).toBe(true);
+  }
+  await chooser.selectOption("Overview");
+  await page.setViewportSize({ width: 1200, height: 850 });
+  await expect(chooser).toBeHidden();
+  await expect(
+    page
+      .getByRole("navigation", { name: "Control Center sections" })
+      .getByRole("button", { name: "Overview" }),
+  ).toHaveAttribute("aria-current", "page");
+  const stats = await page.locator(".summary-grid").boundingBox(),
+    policy = await page.locator(".policy-status").boundingBox(),
+    upcoming = await page.locator(".upcoming").boundingBox();
+  expect(policy!.y - (stats!.y + stats!.height)).toBeGreaterThanOrEqual(16);
+  expect(upcoming!.y - (policy!.y + policy!.height)).toBeGreaterThanOrEqual(16);
+});
+
+test("mobile guests see a choice immediately and can correct the displayed time zone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.clock.setFixedTime(new Date("2027-01-05T07:00Z"));
+  await page.goto("/it/demo/");
+  const firstSlot = page.locator("[data-slot]").first();
+  await expect(firstSlot).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  await expect(firstSlot).toBeInViewport({ ratio: 1 });
+  await page.getByRole("button", { name: /Data e filtri/ }).click();
+  const zone = page.getByLabel("Fuso orario");
+  await zone.fill("Roma");
+  await zone.press("Tab");
+  await expect(page.getByRole("alert")).toContainText("UTC");
+  await zone.fill("Europe/Rome");
+  await page.getByRole("button", { name: /Data e filtri/ }).click();
+  await expect(
+    page.getByRole("button", { name: /Data e filtri/ }),
+  ).toContainText("Europe/Rome");
+  await page.locator(".quick-time button").click();
+  await page.getByLabel("Nome", { exact: true }).fill("Demo");
+  await page.getByLabel("Email", { exact: true }).fill("demo@example.invalid");
+  await zone.fill("Invalid/Zone");
+  await page.getByRole("button", { name: "Conferma prenotazione" }).click();
+  await expect(zone).toBeFocused();
+  await expect(page.getByRole("alert")).toContainText("Europe/Rome");
+  await zone.fill("Europe/Rome");
+  await page.getByRole("button", { name: "Conferma prenotazione" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Prenotazione confermata" }),
+  ).toBeFocused();
+  await page.getByRole("button", { name: "Annulla prenotazione" }).click();
+  await page.getByRole("button", { name: "Conferma annullamento" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Prenotazione annullata" }),
+  ).toBeFocused();
+});
+
+test("owner can resolve a schedule conflict, protect a draft and share in the saved language", async ({
+  page,
+  context,
+}) => {
+  const { host } = emptyConfig();
+  host.paused = false;
+  host.calendars.destination = "primary";
+  const config = defaultLink();
+  config.enabled = true;
+  config.shareLocale = "it";
+  await page.route("**/api/v1/admin/state", (r) =>
+    r.fulfill({
+      json: {
+        host,
+        links: [{ id: "sample", key: "example", config }],
+        health: [
+          {
+            provider: "google",
+            health: "reauth_required",
+            checked: Date.UTC(2027, 0, 1),
+            sources: [],
+          },
+        ],
+        csrf: "test",
+        usage: { day: null, week: null },
+        upcoming: [],
+        recoveryCount: 1,
+        recovery: [],
+        revision: 1,
+      },
+    }),
+  );
+  await page.goto("/admin");
+  await expect(page.locator(".summary-grid")).toContainText(
+    "Calendar unavailable",
+  );
+  await expect(page.locator(".policy-details")).toContainText("last checked");
+  await page
+    .getByRole("button", { name: "Review calendar connection" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Calendar connections" }),
+  ).toBeVisible();
+  const nav = page.getByRole("navigation", { name: "Control Center sections" });
+  await nav.getByRole("button", { name: "Availability" }).click();
+  const add = page.getByRole("button", { name: "Add date exception" });
+  await add.click();
+  await add.click();
+  await page.getByRole("button", { name: "Save availability" }).click();
+  await expect(page.getByRole("alert")).toContainText(
+    /Exception 1 .*overlaps exception 2/,
+  );
+  await expect(page.getByLabel("From", { exact: true }).first()).toBeFocused();
+  await expect(page.getByLabel("From", { exact: true }).last()).toHaveAttribute(
+    "aria-invalid",
+    "true",
+  );
+  await page.getByRole("button", { name: "Remove exception" }).last().click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Add window for Monday" }),
+  ).toBeVisible();
+  await nav.getByRole("button", { name: "Links" }).click();
+  await expect(page.getByLabel("Share language")).toHaveValue("it");
+  await expect(
+    page.getByRole("link", { name: "Open invitation" }),
+  ).toHaveAttribute("href", /lang=it$/);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.getByRole("button", { name: "Copy URL" }).click();
+  await expect(page.getByRole("status")).toHaveText("URL copied.");
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByLabel("Invitation title").fill("Unsaved title");
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await nav.getByRole("button", { name: "Calendars" }).click();
+  await expect(page.getByLabel("Invitation title")).toHaveValue(
+    "Unsaved title",
+  );
+  page.once("dialog", (dialog) => dialog.accept());
+  await nav.getByRole("button", { name: "Agent access" }).click();
+  await expect(
+    page.getByRole("checkbox", { name: /guest contact details/ }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: /agent connection guide/ }),
+  ).toHaveAttribute("href", "/guides/mcp/");
+});
+
+test("homepage time illustration matches booking controls in both display modes", async ({
+  page,
+}) => {
+  for (const mode of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: mode });
+    await page.goto("/it/");
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.evaluate(() => document.fonts.ready);
+    await expect(
+      page.getByRole("link", { name: "Prova la demo" }),
+    ).toBeInViewport({ ratio: 1 });
+    await expect(
+      page.getByRole("link", { name: "Installa Overlap", exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+    const swatches = await page
+      .locator(".poster g[transform] rect")
+      .evaluateAll((nodes) =>
+        nodes.slice(0, 2).map((node) => getComputedStyle(node).fill),
+      );
+    await page.getByRole("link", { name: "Prova la demo" }).click();
+    const active = page.locator(".date-tabs button[aria-pressed=true]").first();
+    const slot = page.locator("[data-slot]").first();
+    await expect(active).toHaveCSS("border-bottom-color", swatches[0]);
+    await expect(slot).toHaveCSS("background-color", swatches[1]);
+  }
+});

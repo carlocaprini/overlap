@@ -148,7 +148,7 @@ function Challenge({
     <>
       <div ref={ref} />
       {failed && (
-        <Notice>
+        <Notice tone="error">
           {tr(
             lang,
             "Verification could not be loaded.",
@@ -338,6 +338,9 @@ export function Guest({
   };
   const detailsHeading = useRef<HTMLHeadingElement>(null),
     choicesHeading = useRef<HTMLHeadingElement>(null);
+  const outcomeHeading = useRef<HTMLHeadingElement>(null);
+  const [showFilters, setShowFilters] = useState(false);
+  const [zoneProblem, setZoneProblem] = useState(false);
   const [dayKey, setDayKey] = useState("");
   const manualZone = useRef(false);
   useEffect(() => {
@@ -347,6 +350,10 @@ export function Guest({
       setZoneEdit(saved);
     }
   }, [receipt?.zone]);
+  useEffect(() => {
+    if (!moving && document.activeElement === document.body)
+      outcomeHeading.current?.focus();
+  }, [receipt?.state, moving]);
   const returnFocus = useRef(false);
   const [bookingIssue, setBookingIssue] = useState("");
   const [details, setDetails] = useState(false),
@@ -899,7 +906,13 @@ export function Guest({
   }
   async function submit() {
     if (!start) return;
-    setZoneEdit(tz);
+    if (zoneEdit !== tz) {
+      setZoneProblem(true);
+      guestForm.current
+        ?.querySelector<HTMLInputElement>("input[list]")
+        ?.focus();
+      return;
+    }
     if (preview) return;
     const i = invite;
     const contact = { ...guest, note: i?.note ? guest.note : "" };
@@ -1017,32 +1030,77 @@ export function Guest({
     groups.set(d, [...(groups.get(d) ?? []), ms]);
   }
   const zoneField = (
-    <Field label={t("Time zone", "Fuso orario")}>
-      <input
-        list="zones"
-        value={zoneEdit}
-        aria-invalid={zoneEdit !== tz}
-        onBlur={() => setZoneEdit(tz)}
-        onChange={(e) => {
-          setZoneEdit(e.target.value);
-          const nextZone = e.target.value;
-          if (zone.safeParse(nextZone).success) {
-            manualZone.current = true;
-            if (findFirst) setDate(localDate(Date.now(), nextZone).toString());
-            setZone(nextZone);
+    <div>
+      <Field label={t("Time zone", "Fuso orario")}>
+        <input
+          list={fieldPrefix + "zones"}
+          value={zoneEdit}
+          aria-invalid={zoneEdit !== tz}
+          aria-describedby={
+            zoneProblem ? fieldPrefix + "zone-error" : undefined
           }
-        }}
-      />
-      <datalist id="zones">
-        {["UTC", ...zones].map((s) => (
-          <option key={s}>{s}</option>
-        ))}
-      </datalist>
-    </Field>
+          onBlur={(event) => {
+            // Let submit report the error after the click lands on its target.
+            const next = event.relatedTarget;
+            if (
+              next instanceof HTMLButtonElement &&
+              next.type === "submit" &&
+              next.form === guestForm.current &&
+              next.form
+            )
+              return;
+            setZoneProblem(zoneEdit !== tz);
+          }}
+          onChange={(e) => {
+            setZoneProblem(false);
+            setZoneEdit(e.target.value);
+            const nextZone = e.target.value;
+            if (zone.safeParse(nextZone).success) {
+              manualZone.current = true;
+              if (findFirst)
+                setDate(localDate(Date.now(), nextZone).toString());
+              setZone(nextZone);
+            }
+          }}
+        />
+        <datalist id={fieldPrefix + "zones"}>
+          {["UTC", ...zones].map((s) => (
+            <option key={s}>{s}</option>
+          ))}
+        </datalist>
+      </Field>
+      {zoneProblem && (
+        <p className="field-error" role="alert" id={fieldPrefix + "zone-error"}>
+          {t(
+            "Choose a time zone from the list. Times are still shown in",
+            "Scegli un fuso dall’elenco. Gli orari sono ancora espressi in",
+          )}{" "}
+          {tz}.
+        </p>
+      )}
+    </div>
   );
   const active = groups.has(dayKey) ? dayKey : groups.keys().next().value;
   const hasLaterPage =
     midnight(Temporal.PlainDate.from(pageDate).add({ days: 7 }), tz) < pageEnd;
+  const earlierDisabled =
+    loading || pageDate <= localDate(Date.now(), tz).toString();
+  const laterDisabled = loading || !hasLaterPage;
+  const firstDay = Temporal.PlainDate.from(loading ? date : pageDate);
+  const rangeStart = midnight(firstDay, tz);
+  const rangeEnd = midnight(firstDay.add({ days: 7 }), tz) - 1;
+  const weekRange = new Intl.DateTimeFormat(lang, {
+    timeZone: tz,
+    month: "short",
+    day: "numeric",
+  }).formatRange(
+    rangeStart,
+    Math.max(rangeStart, Math.min(rangeEnd, pageEnd ? pageEnd - 1 : rangeEnd)),
+  );
+  const demoNotice = t(
+    "Synthetic appointments. No calendar events or emails are sent.",
+    "Appuntamenti simulati. Nessun evento o email viene inviato.",
+  );
   const GuestRegion = preview ? "section" : "main";
   return (
     <div className="guest-page">
@@ -1073,22 +1131,23 @@ export function Guest({
             </span>
           )}
           <h1>{title}</h1>
-          {(copy?.welcome || copy?.description) && (
+          {(demo || copy?.welcome || copy?.description) && (
             <>
               <div className="wide-welcome">
-                {copy.welcome && <p>{copy.welcome}</p>}
-                {copy.description && copy.description !== copy.welcome && (
-                  <p>{copy.description}</p>
+                {copy?.welcome && <p>{copy?.welcome}</p>}
+                {copy?.description && copy?.description !== copy?.welcome && (
+                  <p>{copy?.description}</p>
                 )}
               </div>
               <details className="compact-welcome">
                 <summary>
                   {t("Invitation details", "Dettagli dell’invito")}
                 </summary>
-                {copy.welcome && <p>{copy.welcome}</p>}
-                {copy.description && copy.description !== copy.welcome && (
-                  <p>{copy.description}</p>
+                {copy?.welcome && <p>{copy?.welcome}</p>}
+                {copy?.description && copy?.description !== copy?.welcome && (
+                  <p>{copy?.description}</p>
                 )}
+                {demo && <p>{demoNotice}</p>}
               </details>
             </>
           )}
@@ -1108,18 +1167,11 @@ export function Guest({
               <dd>Google Meet</dd>
             </div>
           </dl>
-          {demo && (
-            <p className="small">
-              {t(
-                "Synthetic appointments. No calendar events or emails are sent.",
-                "Appuntamenti simulati. Nessun evento o email viene inviato.",
-              )}
-            </p>
-          )}
+          {demo && <p className="small demo-notice">{demoNotice}</p>}
         </aside>
         <section className="guest-work">
           {error && (
-            <Notice>
+            <Notice tone="error">
               {showError()}{" "}
               {error !== "invitation_unavailable" &&
                 !(manage && error === "unauthorized" && !fragment.current) && (
@@ -1151,27 +1203,37 @@ export function Guest({
             )
           ) : receipt && !moving ? (
             <>
-              <svg
-                aria-hidden="true"
-                className={fresh ? "confirmed-mark converge" : "confirmed-mark"}
-                viewBox="0 0 160 110"
+              {receipt.state === "confirmed" && (
+                <svg
+                  aria-hidden="true"
+                  className={
+                    fresh ? "confirmed-mark converge" : "confirmed-mark"
+                  }
+                  viewBox="0 0 160 110"
+                >
+                  <defs>
+                    <clipPath id="confirmation-lens">
+                      <circle cx="56" cy="55" r="44" />
+                    </clipPath>
+                  </defs>
+                  <circle className="disc-host" cx="56" cy="55" r="44" />
+                  <circle className="disc-guest" cx="104" cy="55" r="44" />
+                  <circle
+                    className="disc-lens"
+                    cx="104"
+                    cy="55"
+                    r="44"
+                    clipPath="url(#confirmation-lens)"
+                  />
+                </svg>
+              )}
+              <h2
+                className="receipt-heading"
+                data-state={receipt.state}
+                aria-live="polite"
+                tabIndex={-1}
+                ref={outcomeHeading}
               >
-                <defs>
-                  <clipPath id="confirmation-lens">
-                    <circle cx="56" cy="55" r="44" />
-                  </clipPath>
-                </defs>
-                <circle className="disc-host" cx="56" cy="55" r="44" />
-                <circle className="disc-guest" cx="104" cy="55" r="44" />
-                <circle
-                  className="disc-lens"
-                  cx="104"
-                  cy="55"
-                  r="44"
-                  clipPath="url(#confirmation-lens)"
-                />
-              </svg>
-              <h2 aria-live="polite">
                 {receipt.state === "confirmed"
                   ? t("Booking confirmed", "Prenotazione confermata")
                   : receipt.state === "cancelled"
@@ -1194,7 +1256,11 @@ export function Guest({
                 </p>
               )}
               {receipt.operation && receipt.operation.phase !== "done" && (
-                <Notice>
+                <Notice
+                  tone={
+                    receipt.operation.phase === "failed" ? "error" : "warning"
+                  }
+                >
                   {receipt.operation.phase === "failed" &&
                   receipt.operation.kind === "create"
                     ? bookingIssueMessage(receipt.operation.error)
@@ -1307,6 +1373,7 @@ export function Guest({
                           {t("Reschedule", "Sposta")}
                         </button>
                         <button
+                          className="destructive"
                           onClick={() => {
                             setCancel(true);
                             request.current = "";
@@ -1319,7 +1386,7 @@ export function Guest({
                 </>
               )}
               {cancel && (
-                <div className="notice">
+                <div className="notice" data-tone="warning">
                   <p>
                     {t(
                       "Cancel this appointment and free the time?",
@@ -1328,6 +1395,7 @@ export function Guest({
                   </p>
                   <button
                     disabled={busy}
+                    className="destructive"
                     onClick={() => void act(cancelBooking)}
                   >
                     {t("Confirm cancellation", "Conferma annullamento")}
@@ -1466,7 +1534,9 @@ export function Guest({
                   : t("Find a time", "Trova un orario")}
               </h2>
               {bookingIssue && !error && (
-                <Notice>{bookingIssueMessage(bookingIssue)}</Notice>
+                <Notice tone="warning">
+                  {bookingIssueMessage(bookingIssue)}
+                </Notice>
               )}
               {!loading && visible.length > 0 && (
                 <div className="quick-time">
@@ -1476,44 +1546,131 @@ export function Guest({
                   </button>
                 </div>
               )}
-              <div className="controls">
-                {zoneField}
-                <Field label={t("Starting date", "Data iniziale")}>
-                  <input
-                    type="date"
-                    value={loading ? date : pageDate}
-                    max={
-                      pageEnd
-                        ? localDate(pageEnd - 1, tz).toString()
-                        : undefined
-                    }
-                    min={localDate(Date.now(), tz).toString()}
-                    onChange={(e) => {
-                      if (e.target.value && e.target.validity.valid) {
-                        setFindFirst(false);
-                        setDate(e.target.value);
-                      }
-                    }}
-                  />
-                </Field>
-              </div>
-              <div
-                className="segments"
-                aria-label={t("Filter times", "Filtra orari")}
+              <button
+                type="button"
+                className="filter-disclosure"
+                aria-controls={fieldPrefix + "filters"}
+                aria-expanded={showFilters}
+                onClick={() => setShowFilters(!showFilters)}
               >
-                {[
-                  ["all", "All", "Tutti"],
-                  ["am", "Morning", "Mattina"],
-                  ["pm", "Afternoon", "Pomeriggio"],
-                ].map(([v, en, it]) => (
-                  <button
-                    key={v}
-                    aria-pressed={filter === v}
-                    onClick={() => setFilter(v)}
+                {t("Date and filters", "Data e filtri")} · {tz}
+                {filter === "am"
+                  ? t(" · Morning", " · Mattina")
+                  : filter === "pm"
+                    ? t(" · Afternoon", " · Pomeriggio")
+                    : ""}
+              </button>
+              <div
+                id={fieldPrefix + "filters"}
+                className="time-filters"
+                data-open={showFilters}
+              >
+                <div className="controls">
+                  {zoneField}
+                  <Field label={t("Starting date", "Data iniziale")}>
+                    <input
+                      type="date"
+                      value={loading ? date : pageDate}
+                      max={
+                        pageEnd
+                          ? localDate(pageEnd - 1, tz).toString()
+                          : undefined
+                      }
+                      min={localDate(Date.now(), tz).toString()}
+                      onChange={(e) => {
+                        if (e.target.value && e.target.validity.valid) {
+                          setFindFirst(false);
+                          setDate(e.target.value);
+                        }
+                      }}
+                    />
+                  </Field>
+                </div>
+                <span className="period-label" id={fieldPrefix + "period"}>
+                  {t("Time of day", "Momento della giornata")}
+                </span>
+                <div
+                  className="period-filter"
+                  role="group"
+                  aria-labelledby={fieldPrefix + "period"}
+                >
+                  {[
+                    ["all", "All", "Tutti"],
+                    ["am", "Morning", "Mattina"],
+                    ["pm", "Afternoon", "Pomeriggio"],
+                  ].map(([v, en, it]) => (
+                    <button
+                      key={v}
+                      aria-pressed={filter === v}
+                      onClick={() => setFilter(v)}
+                    >
+                      {t(en, it)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="week-picker">
+                <div className="week-bar">
+                  <span className="week-range" aria-live="polite">
+                    {weekRange}
+                  </span>
+                  <div className="week-controls">
+                    <button
+                      aria-label={t("Earlier dates", "Date precedenti")}
+                      title={t("Earlier dates", "Date precedenti")}
+                      aria-disabled={earlierDisabled}
+                      onClick={() => {
+                        if (earlierDisabled) return;
+                        setFindFirst(false);
+                        setDate(
+                          [
+                            Temporal.PlainDate.from(pageDate)
+                              .subtract({ days: 7 })
+                              .toString(),
+                            localDate(Date.now(), tz).toString(),
+                          ].sort()[1],
+                        );
+                      }}
+                    >
+                      <span aria-hidden="true">‹</span>
+                    </button>
+                    <button
+                      aria-label={t("Later dates", "Date successive")}
+                      title={t("Later dates", "Date successive")}
+                      aria-disabled={laterDisabled}
+                      onClick={() => {
+                        if (laterDisabled) return;
+                        setFindFirst(false);
+                        setDate(
+                          Temporal.PlainDate.from(pageDate)
+                            .add({ days: 7 })
+                            .toString(),
+                        );
+                      }}
+                    >
+                      <span aria-hidden="true">›</span>
+                    </button>
+                  </div>
+                </div>
+                {!loading && !error && visible.length > 0 && (
+                  <div
+                    className="date-tabs"
+                    role="group"
+                    aria-label={t("Available days", "Giorni disponibili")}
                   >
-                    {t(en, it)}
-                  </button>
-                ))}
+                    {[...groups].map(([d, values]) => (
+                      <button
+                        aria-pressed={active === d}
+                        aria-description={label(values[0])}
+                        key={d}
+                        onClick={() => setDayKey(d)}
+                      >
+                        {fmt(values[0], { weekday: "short" })}
+                        <strong>{fmt(values[0], { day: "numeric" })}</strong>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
               {loading ? (
                 <Notice>
@@ -1524,24 +1681,18 @@ export function Guest({
                   <>
                     {visible.length ? (
                       <>
-                        <div className="date-tabs">
-                          {[...groups].map(([d, values]) => (
-                            <button
-                              aria-pressed={active === d}
-                              key={d}
-                              onClick={() => setDayKey(d)}
-                            >
-                              {fmt(values[0], { weekday: "short" })}
-                              <strong>
-                                {fmt(values[0], {
-                                  month: "short",
-                                  day: "numeric",
-                                })}
-                              </strong>
-                            </button>
-                          ))}
-                        </div>
-                        <div className="slot-grid">
+                        <h3
+                          className="slot-heading"
+                          id={fieldPrefix + "available-times"}
+                        >
+                          {t("Available times", "Orari disponibili")}
+                          <span>{active && label(groups.get(active)![0])}</span>
+                        </h3>
+                        <div
+                          className="slot-grid"
+                          role="group"
+                          aria-labelledby={fieldPrefix + "available-times"}
+                        >
                           {active &&
                             groups.get(active)?.map((ms) => {
                               const time = fmt(ms, {
@@ -1596,37 +1747,6 @@ export function Guest({
                   </>
                 )
               )}
-              <div className="actions">
-                <button
-                  disabled={pageDate <= localDate(Date.now(), tz).toString()}
-                  onClick={() => {
-                    setFindFirst(false);
-                    setDate(
-                      [
-                        Temporal.PlainDate.from(pageDate)
-                          .subtract({ days: 7 })
-                          .toString(),
-                        localDate(Date.now(), tz).toString(),
-                      ].sort()[1],
-                    );
-                  }}
-                >
-                  ← {t("Earlier", "Prima")}
-                </button>
-                <button
-                  disabled={loading || !hasLaterPage}
-                  onClick={() => {
-                    setFindFirst(false);
-                    setDate(
-                      Temporal.PlainDate.from(pageDate)
-                        .add({ days: 7 })
-                        .toString(),
-                    );
-                  }}
-                >
-                  {t("Later", "Dopo")} →
-                </button>
-              </div>
               {moving && (
                 <button onClick={() => setMoving(false)}>
                   {t("Keep original time", "Mantieni l’orario originale")}

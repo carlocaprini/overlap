@@ -2,7 +2,16 @@
 
 ## Local development
 
-Follow the quick start in the README. Keep the synthetic directory private. To start over, stop the local server and move `.wrangler/synthetic` to a separate private location, then run `npm run dev` again. The launcher only binds loopback and uses a separate storage directory for each browser test run. The public demo never calls the API.
+From a checkout, use the Node version in `.node-version` and run:
+
+```sh
+npm ci
+npm run dev
+```
+
+Open <http://127.0.0.1:8787/> for the homepage, <http://127.0.0.1:8787/demo/> for the demo or <http://127.0.0.1:8787/admin> for the Control Center. The launcher writes the local owner password to `.wrangler/synthetic/owner-password`.
+
+Keep the synthetic directory private. To start over, stop the local server and move `.wrangler/synthetic` to a separate private location, then run `npm run dev` again. The launcher only binds loopback and uses a separate storage directory for each browser test run. The public demo never calls the API.
 
 ## Manual installation
 

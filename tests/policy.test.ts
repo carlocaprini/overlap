@@ -2,7 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fc from "fast-check";
 import { Temporal } from "@js-temporal/polyfill";
-import { slots, midnight, MIN, type Hold } from "../src/domain/availability";
+import {
+  slots,
+  midnight,
+  MIN,
+  hasUpcomingHostHours,
+  type Hold,
+} from "../src/domain/availability";
 import {
   defaultLink,
   emptyConfig,
@@ -340,4 +346,16 @@ test("host and link exact dates override ranges independently before their windo
       }
     }
   }
+});
+
+test("owner overview counts only remaining host hours within the enabled booking horizon", () => {
+  const { host } = emptyConfig();
+  host.profile.zone = "Europe/Rome";
+  host.schedule.overrides = [
+    { from: "2027-10-31", through: "2027-10-31", windows: [[120, 150]] },
+  ];
+  // Rome's 02:00–02:30 interval occurs twice when daylight saving time ends.
+  assert.equal(hasUpcomingHostHours(host, ms("2027-10-31T00:50Z"), 1), true);
+  assert.equal(hasUpcomingHostHours(host, ms("2027-10-31T01:30Z"), 1), false);
+  assert.equal(hasUpcomingHostHours(host, ms("2027-10-29T12:00Z"), 1), false);
 });

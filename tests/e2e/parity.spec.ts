@@ -137,6 +137,9 @@ test("every link field survives editor, configuration file and scoped MCP round 
     page.getByRole("region", { name: /Invitation preview|Anteprima invito/ }),
   ).toBeVisible();
   await button("Mobile preview").click();
+  const editorViewport = page.viewportSize()!;
+  await page.setViewportSize({ width: 760, height: 850 });
+  await expect(page.locator(".preview .invite-panel")).toHaveCSS("display", "block");
   expect(
     await page
       .locator(".preview .invite-panel img")
@@ -145,6 +148,7 @@ test("every link field survives editor, configuration file and scoped MCP round 
   const summary = await page.locator(".preview .invite-panel").boundingBox(),
     work = await page.locator(".preview .guest-work").boundingBox();
   expect(work!.y).toBeGreaterThanOrEqual(summary!.y + summary!.height);
+  await page.setViewportSize(editorViewport);
   await button("Close guest preview").click();
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
   await button("Save invitation").click();
@@ -575,7 +579,7 @@ test("older grants can be revoked and issuance preserves the one-time token afte
       : r.fallback(),
   );
   await page.getByLabel("Token name").fill("Read links");
-  await page.getByLabel("links:read", { exact: true }).check();
+  await page.getByRole("checkbox", { name: /View invitation settings and share links/ }).check();
   await page.getByRole("button", { name: "Issue token" }).click();
   await expect(page.getByLabel("Copy this token now")).toHaveValue(
     "synthetic-one-time-value",

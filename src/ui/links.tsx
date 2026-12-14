@@ -73,12 +73,16 @@ export function Links({
   command,
   revision,
   defaultLocale,
+  zone,
+  onDirtyChange,
 }: {
   links: Saved[];
   host: string;
   command: Command;
   revision: number;
   defaultLocale: Locale;
+  zone: string;
+  onDirtyChange: (dirty: boolean) => void;
 }) {
   const [edit, setEdit] = useState<string | null>(null),
     [draft, set] = useState<Link>(defaultLink),
@@ -87,7 +91,20 @@ export function Links({
     [narrow, setNarrow] = useState(false),
     [mode, setMode] = useState("light"),
     [tab, setTab] = useState("Invitation"),
-    [shareLang, setShareLang] = useState("en");
+    [shareLang, setShareLang] = useState<Record<string, Locale>>({}),
+    [copyResult, setCopyResult] = useState({ id: "", message: "" });
+  const initialDraft = useRef("");
+  const dirty = edit !== null && JSON.stringify(draft) !== initialDraft.current;
+  useEffect(() => {
+    onDirtyChange(dirty);
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty, onDirtyChange]);
   const [baseRevision, setBaseRevision] = useState(revision);
   const [problems, setProblems] = useState<{ path: string; reason: string }[]>(
     [],
@@ -181,7 +198,11 @@ export function Links({
           <button
             className="primary"
             onClick={() => {
-              set({ ...defaultLink(), shareLocale: defaultLocale });
+              const next = { ...defaultLink(), shareLocale: defaultLocale };
+              initialDraft.current = JSON.stringify(next);
+              set(next);
+              setTab("Invitation");
+              setPreview(false);
               setBaseRevision(revision);
               setEdit("new");
             }}
@@ -189,15 +210,6 @@ export function Links({
             Create link
           </button>
         </div>
-        <Field label="Share language">
-          <select
-            value={shareLang}
-            onChange={(e) => setShareLang(e.target.value)}
-          >
-            <option value="en">English</option>
-            <option value="it">Italiano</option>
-          </select>
-        </Field>
         {links.length === 0 && (
           <p>
             No invitations yet. Create a link to set its hours and guest
@@ -211,10 +223,27 @@ export function Links({
               {l.config.duration} minutes ·{" "}
               {l.config.enabled ? "Enabled" : "Disabled"}
             </p>
+            <Field label="Share language">
+              <select
+                value={shareLang[l.id] || l.config.shareLocale}
+                onChange={(e) => {
+                  setShareLang({
+                    ...shareLang,
+                    [l.id]: e.target.value as Locale,
+                  });
+                  setCopyResult({ id: "", message: "" });
+                }}
+              >
+                <option value="en">English</option>
+                <option value="it">Italiano</option>
+              </select>
+            </Field>
             <div className="actions">
               <button
                 onClick={() => {
+                  initialDraft.current = JSON.stringify(l.config);
                   set(structuredClone(l.config));
+                  setTab("Invitation");
                   setBaseRevision(revision);
                   setEdit(l.id);
                   setPreview(false);
@@ -240,21 +269,41 @@ export function Links({
                 {l.config.enabled ? "Disable" : "Enable"}
               </button>
               <a
-                href={invitationPath(l.key, l.config.slug, shareLang as Locale)}
+                href={invitationPath(
+                  l.key,
+                  l.config.slug,
+                  shareLang[l.id] || l.config.shareLocale,
+                )}
               >
-                Open invitation ↗
+                Open invitation
               </a>
               <button
-                onClick={() =>
-                  void navigator.clipboard.writeText(
-                    location.origin +
-                      invitationPath(l.key, l.config.slug, shareLang as Locale),
-                  )
-                }
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(
+                      location.origin +
+                        invitationPath(
+                          l.key,
+                          l.config.slug,
+                          shareLang[l.id] || l.config.shareLocale,
+                        ),
+                    );
+                    setCopyResult({ id: l.id, message: "URL copied." });
+                  } catch {
+                    setCopyResult({
+                      id: l.id,
+                      message:
+                        "Copy the Open invitation link using your browser.",
+                    });
+                  }
+                }}
               >
                 Copy URL
               </button>
             </div>
+            {copyResult.id === l.id && (
+              <p role="status">{copyResult.message}</p>
+            )}
           </article>
         ))}
       </section>
@@ -262,9 +311,14 @@ export function Links({
   return (
     <section>
       <div className="section-title">
-        <h2>{edit === "new" ? "Create invitation" : "Edit invitation"}</h2>
+        <div>
+          <h2>{edit === "new" ? "Create invitation" : "Edit invitation"}</h2>
+          {dirty && <small>Unsaved changes</small>}
+        </div>
         <button
           onClick={() => {
+            if (dirty && !confirm("Discard your unsaved invitation changes?"))
+              return;
             setProblems([]);
             setEdit(null);
           }}
@@ -280,13 +334,19 @@ export function Links({
         ))}
       </div>
       {baseRevision !== revision && (
-        <p role="alert">
+        <p className="notice" data-tone="warning" role="alert">
           This draft is based on an older revision. Discard it and reopen the
           saved link before editing.
         </p>
       )}
       {problems.length > 0 && (
-        <div role="alert" tabIndex={-1} ref={problemSummary}>
+        <div
+          className="notice"
+          data-tone="error"
+          role="alert"
+          tabIndex={-1}
+          ref={problemSummary}
+        >
           <strong>Check the invitation settings</strong>
           <ul>
             {problems.map((issue, i) => (
@@ -509,6 +569,10 @@ export function Links({
               })}
             </div>
             <Policy
+              zone={zone}
+              invalidPaths={problems
+                .filter((p) => p.path.startsWith("schedule."))
+                .map((p) => p.path.slice(9))}
               value={draft.schedule}
               set={(schedule) => set({ ...draft, schedule })}
             />

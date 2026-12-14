@@ -68,6 +68,26 @@ function offsets(d: Temporal.PlainDate, zone: string) {
   }
   return segments;
 }
+// A configuration summary can establish host hours without reading any calendar.
+export function hasUpcomingHostHours(host: Host, now: number, days: number) {
+  const zone = host.profile.zone;
+  let day = localDate(now, zone);
+  for (let i = 0; i < days; i++, day = day.add({ days: 1 })) {
+    const ranges = windows(host.schedule, day);
+    if (!ranges.length) continue;
+    for (const { from, to, wallZero } of offsets(day, zone)) {
+      if (
+        ranges.some(
+          ([a, b]) =>
+            Math.max(now, from, wallZero + a * MIN) <
+            Math.min(to, wallZero + b * MIN),
+        )
+      )
+        return true;
+    }
+  }
+  return false;
+}
 function period(d: Temporal.PlainDate, weekly: boolean) {
   return (weekly ? d.subtract({ days: d.dayOfWeek - 1 }) : d).toString();
 }

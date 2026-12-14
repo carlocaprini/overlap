@@ -1,14 +1,24 @@
+import "./admin.css";
 import { discardExport, exportBackup } from "./archive";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { hasUpcomingHostHours } from "../domain/availability";
 import { type Host, type Config } from "../domain/config";
 import { scopes, type Scope } from "../domain/scopes";
-import { api, ApiError, Brand, Field, Notice, Theme } from "./common";
+import {
+  api,
+  ApiError,
+  Brand,
+  Field,
+  Notice,
+  Theme,
+  type NoticeTone,
+} from "./common";
 import { Links, type Saved, type Command } from "./links";
-import { Policy } from "./policy";
+import { HostAvailability } from "./policy";
 type Health = {
   provider: "google" | "icloud";
   health: string;
-  checked: number;
+  checked: number | null;
   lastSuccess: number | null;
   nextRetry: number | null;
   sources: {
@@ -75,6 +85,49 @@ function healthLabel(value: string) {
   };
   return labels[value] ?? "Not checked";
 }
+function bookingReadiness(state: State) {
+  const { host, health, links } = state;
+  if (state.quarantine) return "Read-only recovery";
+  if (host.paused) return "Bookings paused";
+  if (!host.calendars.destination) return "Destination needed";
+  let unchecked = false;
+  for (const provider of ["google", "icloud"] as const) {
+    const required = new Set(host.calendars[provider]);
+    if (provider === "google") required.add(host.calendars.destination);
+    if (!required.size) continue;
+    const connection = health.find((h) => h.provider === provider);
+    if (
+      !connection ||
+      ["reauth_required", "permission_lost", "unavailable"].includes(
+        connection.health,
+      )
+    )
+      return "Calendar unavailable";
+    if (connection.health !== "verified") unchecked = true;
+    for (const id of required) {
+      const source = connection.sources.find((s) => s.id === id);
+      if (
+        !source?.available ||
+        (provider === "google" &&
+          id === host.calendars.destination &&
+          !source.owner) ||
+        ["reauth_required", "permission_lost", "unavailable"].includes(
+          source.health,
+        )
+      )
+        return "Calendar unavailable";
+      if (source.health !== "verified") unchecked = true;
+    }
+  }
+  const horizons = links
+    .filter((l) => l.config.enabled)
+    .map((l) => l.config.horizon);
+  if (!horizons.length) return "No enabled links";
+  if (!hasUpcomingHostHours(host, Date.now(), Math.max(...horizons)))
+    return "Hours needed";
+  return unchecked ? "Calendar check needed" : "Ready for slot checks";
+}
+
 function Connections({
   state,
   command,
@@ -109,8 +162,9 @@ function Connections({
             <p>
               {h
                 ? healthLabel(h.health) +
-                  " · " +
-                  new Date(h.checked).toLocaleString()
+                  (h.checked
+                    ? " · " + new Date(h.checked).toLocaleString()
+                    : "")
                 : "Disconnected"}
               {h?.lastSuccess != null &&
                 " · Last success " + new Date(h.lastSuccess).toLocaleString()}
@@ -132,7 +186,7 @@ function Connections({
               </p>
             )}
             {h?.sources.map((s) => (
-              <label className="check" key={s.id}>
+              <label className="calendar-source" key={s.id}>
                 <input
                   type="checkbox"
                   checked={
@@ -151,17 +205,19 @@ function Connections({
                     })
                   }
                 />
-                {s.label}{" "}
-                <small>
-                  {!s.available ? "Unavailable" : healthLabel(s.health)}
-                  {s.lastSuccess
-                    ? " · Last success " +
-                      new Date(s.lastSuccess).toLocaleString()
-                    : ""}
-                  {s.checked
-                    ? " · " + new Date(s.checked).toLocaleString()
-                    : ""}
-                </small>
+                <span>
+                  {s.label}
+                  <small>
+                    {!s.available ? "Unavailable" : healthLabel(s.health)}
+                    {s.lastSuccess
+                      ? " · Last success " +
+                        new Date(s.lastSuccess).toLocaleString()
+                      : ""}
+                    {s.checked
+                      ? " · " + new Date(s.checked).toLocaleString()
+                      : ""}
+                  </small>
+                </span>
               </label>
             ))}
             {provider === "google" ? (
@@ -261,6 +317,7 @@ function Connections({
             )}
             {h && (
               <button
+                className="destructive"
                 onClick={() => {
                   if (
                     confirm(
@@ -377,13 +434,13 @@ function Bookings({ state, post }: { state: State; post: Post }) {
       </div>
       {listState === "loading" && <Notice>Loading bookings…</Notice>}
       {listState === "failed" && (
-        <Notice>
+        <Notice tone="error">
           Bookings could not be loaded.{" "}
           <button onClick={() => setRetry((r) => r + 1)}>Retry</button>
         </Notice>
       )}
       {listState === "expired" && (
-        <Notice>
+        <Notice tone="warning">
           Your session expired. <a href="/admin">Sign in again</a>
         </Notice>
       )}
@@ -399,7 +456,10 @@ function Bookings({ state, post }: { state: State; post: Post }) {
             })}
           </button>
           <p>
-            {b.state} · {b.duration} min
+            <span className="appointment-state" data-state={b.state}>
+              {b.state.replaceAll("_", " ")}
+            </span>{" "}
+            · {b.duration} min
           </p>
           {selected === b.id && (
             <>
@@ -435,6 +495,7 @@ function Bookings({ state, post }: { state: State; post: Post }) {
               {b.state === "confirmed" && (
                 <div className="actions">
                   <button
+                    className="destructive"
                     onClick={() => {
                       if (
                         confirm("Cancel this appointment and notify its guest?")
@@ -472,6 +533,7 @@ function Bookings({ state, post }: { state: State; post: Post }) {
                   b.state === "failed" ||
                   b.start + b.duration * 60000 < Date.now()) && (
                   <button
+                    className="destructive"
                     onClick={() => {
                       if (confirm("Remove guest data and revoke access?"))
                         void post("/redact", { id: b.id });
@@ -520,6 +582,19 @@ interface Token {
   used: number | null;
   expires: number;
 }
+const scopeDescriptions: Record<Scope, string> = {
+  "links:read": "View invitation settings and share links",
+  "links:write": "Create, edit or disable invitations",
+  "availability:read": "View available times and booking rules",
+  "availability:write": "Change hours, limits or pause bookings",
+  "bookings:read": "Read appointments and guest contact details",
+  "bookings:cancel": "Cancel appointments and notify guests",
+  "integrations:read": "Check calendar connection health",
+  "calendars:read": "View calendar names and roles",
+  "calendars:write": "Change conflict calendars and the booking destination",
+  "settings:read": "View host profile and retention settings",
+  "settings:write": "Change host profile, language and retention",
+};
 function Access({ state, post }: { state: State; post: Post }) {
   const [tokens, set] = useState<Token[]>([]),
     [pages, setPages] = useState<number[]>([]),
@@ -563,7 +638,8 @@ function Access({ state, post }: { state: State; post: Post }) {
       <h2>Agent access</h2>
       <p>
         Connect a Streamable HTTP client to <code>{location.origin}/mcp</code>{" "}
-        with a bearer token.
+        with a bearer token.{" "}
+        <a href="/guides/mcp/">Read the agent connection guide</a>.
       </p>
       <form
         onSubmit={(e) => {
@@ -606,7 +682,10 @@ function Access({ state, post }: { state: State; post: Post }) {
                     )
                   }
                 />{" "}
-                {s}
+                <span>
+                  {scopeDescriptions[s]}
+                  <code>{s}</code>
+                </span>
               </label>
             ))}
           </div>
@@ -625,7 +704,7 @@ function Access({ state, post }: { state: State; post: Post }) {
       )}
       {loadState === "loading" && <Notice>Loading tokens…</Notice>}
       {loadState === "failed" && (
-        <Notice>
+        <Notice tone="error">
           Could not load tokens.{" "}
           <button onClick={() => setRetry((r) => r + 1)}>Retry</button>
         </Notice>
@@ -663,6 +742,7 @@ function Access({ state, post }: { state: State; post: Post }) {
                 Rotate
               </button>
               <button
+                className="destructive"
                 onClick={() => {
                   if (confirm("Revoke this token immediately?"))
                     void post("/revoke", { id: t.id });
@@ -788,20 +868,24 @@ function Activity() {
       </div>
       {loading && <Notice>Loading activity…</Notice>}
       {failed && (
-        <Notice>
+        <Notice tone="error">
           Could not load activity.{" "}
           <button onClick={() => setRetry((r) => r + 1)}>Retry</button>
         </Notice>
       )}
       {!loading && !failed && !rows.length && <p>No matching activity.</p>}
-      {rows.map((r) => (
-        <p key={r.id}>
-          {new Date(r.at).toLocaleString()} · {r.channel} · {r.label} ·{" "}
-          {r.action} · {r.outcome} · {r.resource}{" "}
-          {r.error && <small>{r.error} </small>}
-          {r.correlation && <small>Reference {r.correlation}</small>}
-        </p>
-      ))}
+      {rows.length > 0 && (
+        <ul className="activity-list">
+          {rows.map((r) => (
+            <li key={r.id}>
+              {new Date(r.at).toLocaleString()} · {r.channel} · {r.label} ·{" "}
+              {r.action} · {r.outcome} · {r.resource}{" "}
+              {r.error && <small>{r.error} </small>}
+              {r.correlation && <small>Reference {r.correlation}</small>}
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="actions">
         <button disabled={!offset} onClick={() => setOffset(offset - 40)}>
           Previous
@@ -830,12 +914,22 @@ function download(name: string, data: unknown) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 500);
 }
+function useNoticeMessage() {
+  const [notice, setNotice] = useState<{ text: string; tone: NoticeTone }>({
+    text: "",
+    tone: "info",
+  });
+  const setMessage = (text: string, tone: NoticeTone = "info") =>
+    setNotice({ text, tone });
+  return [notice.text, setMessage, notice.tone] as const;
+}
+
 function ConfigFiles({ state, post }: { state: State; post: Post }) {
   const [exporting, setExporting] = useState(false);
   const [file, setFile] = useState(""),
     [checked, setChecked] = useState(""),
     [validatedRevision, setValidatedRevision] = useState(0),
-    [message, setMsg] = useState("");
+    [message, setMsg, messageTone] = useNoticeMessage();
   async function apply(dry: boolean) {
     try {
       const data: Config = JSON.parse(file);
@@ -854,7 +948,7 @@ function ConfigFiles({ state, post }: { state: State; post: Post }) {
           : "Configuration applied.",
       );
     } catch {
-      setMsg("Check the JSON, revision and references.");
+      setMsg("Check the JSON, revision and references.", "error");
     }
   }
   const part = async (action: string, payload: unknown) => {
@@ -889,6 +983,7 @@ function ConfigFiles({ state, post }: { state: State; post: Post }) {
           : error instanceof Error && error.message === "archive_in_use"
             ? "Another tab is exporting this backup."
             : "Export interrupted. Resume the download in this browser after service recovers.",
+        "error",
       );
     } finally {
       setExporting(false);
@@ -948,27 +1043,32 @@ function ConfigFiles({ state, post }: { state: State; post: Post }) {
           Apply configuration
         </button>
       </div>
-      <Notice>{message}</Notice>
+      <Notice tone={messageTone}>{message}</Notice>
       <h3>Operational backup</h3>
       {state.quarantine && (
         <a href="/api/v1/admin/recovery-directory">
           Inspect original event and calendar identities
         </a>
       )}
-      <button disabled={exporting} onClick={() => void exportArchive()}>
-        Download encrypted backup
-      </button>
-      <button
-        disabled={exporting}
-        onClick={() => {
-          if (confirm("Discard encrypted download progress in this browser?"))
-            void discardExport()
-              .then(() => setMsg("Download progress cleared."))
-              .catch(() => setMsg("Close other export tabs and retry."));
-        }}
-      >
-        Discard unfinished download
-      </button>
+      <div className="actions">
+        <button disabled={exporting} onClick={() => void exportArchive()}>
+          Download encrypted backup
+        </button>
+        <button
+          className="destructive"
+          disabled={exporting}
+          onClick={() => {
+            if (confirm("Discard encrypted download progress in this browser?"))
+              void discardExport()
+                .then(() => setMsg("Download progress cleared."))
+                .catch(() =>
+                  setMsg("Close other export tabs and retry.", "error"),
+                );
+          }}
+        >
+          Discard unfinished download
+        </button>
+      </div>
       <Field label="Restore to an empty, isolated installation">
         <input
           type="file"
@@ -977,7 +1077,10 @@ function ConfigFiles({ state, post }: { state: State; post: Post }) {
             const f = e.target.files?.[0];
             if (f && confirm("Import into read-only quarantine?"))
               void importArchive(f).catch(() =>
-                setMsg("Restore interrupted. Select the same file to resume."),
+                setMsg(
+                  "Restore interrupted. Select the same file to resume.",
+                  "error",
+                ),
               );
           }}
         />
@@ -1000,7 +1103,7 @@ export function Admin() {
   const [state, set] = useState<State | null>(null),
     [auth, setAuth] = useState(false),
     [password, setPassword] = useState(""),
-    [message, setMsg] = useState(""),
+    [message, setMsg, messageTone] = useNoticeMessage(),
     [pending, setPending] = useState(false),
     [tab, setTab] = useState(
       new URLSearchParams(location.search).get("tab") || "Overview",
@@ -1019,7 +1122,7 @@ export function Admin() {
     document.documentElement.lang = "en";
     document.title = "Control Center · Overlap";
     void load().catch((e) => {
-      if (e.status !== 401) setMsg("Control Center unavailable.");
+      if (e.status !== 401) setMsg("Control Center unavailable.", "error");
     });
   }, []);
   const post: Post = async (path, data) => {
@@ -1034,6 +1137,9 @@ export function Admin() {
         state?.csrf,
       );
       let message = "Saved.";
+      let tone: NoticeTone = "info";
+      if (r.phase === "failed") tone = "error";
+      else if (r.phase && r.phase !== "done") tone = "warning";
       if (path === "/tools/cancel_booking") {
         message =
           r.phase === "done"
@@ -1053,15 +1159,17 @@ export function Admin() {
         try {
           await load();
         } catch {
+          if (tone === "info") tone = "warning";
           message +=
             " Could not refresh the Control Center. Reload to check the latest state.";
         }
       }
-      setMsg(message);
+      setMsg(message, tone);
       return r;
     } catch (e) {
       setMsg(
         e instanceof ApiError ? e.code.replaceAll("_", " ") : "Request failed.",
+        "error",
       );
       if (e instanceof ApiError && e.status === 401) {
         setAuth(false);
@@ -1091,28 +1199,43 @@ export function Admin() {
       await load();
       setMsg("");
     } catch {
-      setMsg("Sign-in failed. Check your password or try again later.");
+      setMsg(
+        "Sign-in failed. Check your password or try again later.",
+        "error",
+      );
     } finally {
       setPending(false);
     }
   }
+  const [dirtyLink, setDirtyLink] = useState(false);
+  const allowLeave = () =>
+    tab !== "Links" ||
+    !dirtyLink ||
+    confirm(
+      "Discard unsaved invitation changes? Choose Cancel to keep editing.",
+    );
   const navigate = (v: string) => {
+    if (v === tab || !allowLeave()) return;
+    setDirtyLink(false);
     setTab(v);
     setMsg("");
     const u = new URL(location.href);
     u.searchParams.set("tab", v);
     history.replaceState(null, "", u);
   };
+  const readiness = tab === "Overview" && state ? bookingReadiness(state) : "";
   return (
     <>
-      <header className="mast">
+      <header className="mast admin-mast">
         <Brand />
         <nav>
           <Theme />
           {auth && (
             <button
               onClick={() =>
+                allowLeave() &&
                 void post("/logout", {}).then(() => {
+                  setDirtyLink(false);
                   setAuth(false);
                   set(null);
                   setMsg("");
@@ -1141,13 +1264,21 @@ export function Admin() {
               Sign in
             </button>
           </form>
-          {message && <Notice>{message}</Notice>}
+          {message && <Notice tone={messageTone}>{message}</Notice>}
         </main>
       ) : (
         <main className="admin">
           <aside>
             <h1>Control Center</h1>
-            <nav>
+            <label className="section-picker">
+              <span className="sr">Control Center section</span>
+              <select value={tab} onChange={(e) => navigate(e.target.value)}>
+                {tabs.map((v) => (
+                  <option key={v}>{v}</option>
+                ))}
+              </select>
+            </label>
+            <nav aria-label="Control Center sections">
               {tabs.map((v) => (
                 <button
                   key={v}
@@ -1161,13 +1292,13 @@ export function Admin() {
           </aside>
           <div className="admin-content" aria-busy={pending}>
             {state.quarantine && (
-              <Notice>
+              <Notice tone="warning">
                 Restored in read-only quarantine. Review the ledger and current
                 external state before recovery.
               </Notice>
             )}
             {message && (
-              <Notice>
+              <Notice tone={messageTone}>
                 {message}{" "}
                 {message.includes("stale") && (
                   <button onClick={() => void load()}>
@@ -1187,79 +1318,132 @@ export function Admin() {
                     Enabled links
                   </div>
                   <div>
-                    <strong>
-                      {state.host.paused
-                        ? "Paused"
-                        : !state.host.calendars.destination
-                          ? "Setup"
-                          : "Active"}
-                    </strong>
-                    Booking policy
+                    <strong>{readiness}</strong>
+                    Guest booking availability
                   </div>
                   <div>
                     <strong>{state.recoveryCount}</strong>Unresolved operations
                   </div>
                 </div>
-                <p>
-                  {state.host.profile.name} · {state.host.profile.zone}
-                </p>
-                <p>
-                  {state.health
-                    .map(
-                      (h) =>
-                        (h.provider === "google"
-                          ? "Google Calendar"
-                          : "iCloud Calendar") +
-                        " · " +
-                        healthLabel(h.health),
-                    )
-                    .join(" · ") || "Calendar connection required"}
-                </p>
-                {(["day", "week"] as const).map(
-                  (period) =>
-                    state.usage[period] && (
-                      <p key={period}>
-                        This {period}: {state.usage[period]!.count} meetings /{" "}
-                        {state.host.schedule.limits[
-                          period === "day" ? "dayCount" : "weekCount"
-                        ] ?? "unlimited"}
-                        , {state.usage[period]!.minutes} minutes /{" "}
-                        {state.host.schedule.limits[
-                          period === "day" ? "dayMinutes" : "weekMinutes"
-                        ] ?? "unlimited"}
-                        .
-                      </p>
-                    ),
-                )}
-                <button
-                  onClick={() => {
-                    if (
-                      confirm(
-                        "Change availability for all new bookings and reschedules?",
-                      )
-                    )
-                      void command("set_booking_pause", {
-                        paused: !state.host.paused,
-                        confirmed: true,
-                      });
-                  }}
-                >
-                  {state.host.paused ? "Resume bookings" : "Pause bookings"}
-                </button>
-                <h3>Upcoming appointments</h3>
-                {state.upcoming.length ? (
-                  state.upcoming.map((b) => (
-                    <p key={b.id}>
-                      {JSON.parse(b.snapshot).title} ·{" "}
-                      {new Date(b.start).toLocaleString("en", {
-                        timeZone: state.host.profile.zone,
-                      })}{" "}
-                      · {b.state}
+                <div className="policy-status">
+                  <div className="policy-details">
+                    <p>
+                      {state.host.profile.name} · {state.host.profile.zone}
                     </p>
-                  ))
-                ) : (
-                  <p>No upcoming appointments.</p>
-                )}
+                    <p>
+                      {state.health
+                        .map(
+                          (h) =>
+                            (h.provider === "google"
+                              ? "Google Calendar"
+                              : "iCloud Calendar") +
+                            " · " +
+                            healthLabel(h.health),
+                        )
+                        .join(" · ") || "Calendar connection required"}
+                    </p>
+                    <p>
+                      Booking policy: {state.host.paused ? "Paused" : "Enabled"}
+                    </p>
+                    {state.health.map(
+                      (h) =>
+                        h.checked !== null &&
+                        h.checked > 0 && (
+                          <small key={h.provider}>
+                            {h.provider === "google" ? "Google" : "iCloud"} last
+                            checked{" "}
+                            {new Date(h.checked).toLocaleString("en", {
+                              timeZone: state.host.profile.zone,
+                            })}{" "}
+                            · {state.host.profile.zone}
+                          </small>
+                        ),
+                    )}
+                    <div className="actions">
+                      <button onClick={() => navigate("Calendars")}>
+                        {state.health.some(
+                          (h) => h.health === "reauth_required",
+                        )
+                          ? "Review calendar connection"
+                          : "Check calendars"}
+                      </button>
+                      {state.recoveryCount > 0 && (
+                        <button onClick={() => navigate("Bookings")}>
+                          Review operations
+                        </button>
+                      )}
+                      {!state.links.some((l) => l.config.enabled) && (
+                        <button onClick={() => navigate("Links")}>
+                          Manage links
+                        </button>
+                      )}
+                      {readiness === "Hours needed" && (
+                        <button onClick={() => navigate("Availability")}>
+                          Set available hours
+                        </button>
+                      )}
+                    </div>
+                    {(["day", "week"] as const).map(
+                      (period) =>
+                        state.usage[period] && (
+                          <p key={period}>
+                            This {period}: {state.usage[period]!.count} meetings
+                            /{" "}
+                            {state.host.schedule.limits[
+                              period === "day" ? "dayCount" : "weekCount"
+                            ] ?? "unlimited"}
+                            , {state.usage[period]!.minutes} minutes /{" "}
+                            {state.host.schedule.limits[
+                              period === "day" ? "dayMinutes" : "weekMinutes"
+                            ] ?? "unlimited"}
+                            .
+                          </p>
+                        ),
+                    )}
+                  </div>
+                  <button
+                    onClick={() => {
+                      if (
+                        confirm(
+                          "Change availability for all new bookings and reschedules?",
+                        )
+                      )
+                        void command("set_booking_pause", {
+                          paused: !state.host.paused,
+                          confirmed: true,
+                        });
+                    }}
+                  >
+                    {state.host.paused ? "Resume bookings" : "Pause bookings"}
+                  </button>
+                </div>
+                <section className="upcoming">
+                  <h3>Upcoming appointments</h3>
+                  {state.upcoming.length ? (
+                    <ul className="appointment-list">
+                      {state.upcoming.map((b) => (
+                        <li key={b.id}>
+                          <div>
+                            <strong>{JSON.parse(b.snapshot).title}</strong>
+                            <time dateTime={new Date(b.start).toISOString()}>
+                              {new Date(b.start).toLocaleString("en", {
+                                timeZone: state.host.profile.zone,
+                              })}
+                            </time>
+                          </div>
+                          <span
+                            className="appointment-state"
+                            data-state={b.state}
+                          >
+                            {b.state.replaceAll("_", " ")}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p>No upcoming appointments.</p>
+                  )}
+                </section>
               </section>
             )}
             {tab === "Links" && (
@@ -1269,35 +1453,18 @@ export function Admin() {
                 command={command}
                 revision={state.revision}
                 defaultLocale={state.host.profile.locale}
+                zone={state.host.profile.zone}
+                onDirtyChange={setDirtyLink}
               />
             )}
             {tab === "Availability" && schedule && (
-              <section>
-                <h2>Host availability</h2>
-                <p>
-                  Weekly hours and exceptions use {state.host.profile.zone}.
-                </p>
-                <Policy
-                  host
-                  value={schedule}
-                  set={(v) =>
-                    v.weekly && setSchedule({ ...v, weekly: v.weekly })
-                  }
-                />
-                <div className="actions">
-                  <button
-                    className="primary"
-                    onClick={() =>
-                      void command("update_availability_policy", { schedule })
-                    }
-                  >
-                    Save availability
-                  </button>
-                  <button onClick={() => setSchedule(state.host.schedule)}>
-                    Discard changes
-                  </button>
-                </div>
-              </section>
+              <HostAvailability
+                value={schedule}
+                saved={state.host.schedule}
+                zone={state.host.profile.zone}
+                set={setSchedule}
+                save={() => command("update_availability_policy", { schedule })}
+              />
             )}
             {tab === "Profile" && profile && (
               <section>

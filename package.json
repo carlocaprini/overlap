@@ -6,7 +6,7 @@
   "license": "MIT",
   "scripts": {
     "dev": "npm run build && node scripts/local.mjs",
-    "build": "vite build && node scripts/static-pages.mjs && wrangler deploy --dry-run --outdir .build --metafile .build/bundle-meta.json && node scripts/notices.mjs",
+    "build": "vite build && node --import tsx scripts/static-pages.mjs && wrangler deploy --dry-run --outdir .build --metafile .build/bundle-meta.json && node scripts/notices.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src scripts tests",
     "test": "node --import tsx --test tests/*.test.ts",
@@ -40,6 +40,7 @@
     "@types/react-dom": "19.3.0",
     "eslint": "10.17.0",
     "fast-check": "4.11.0",
+    "marked": "18.4.1",
     "miniflare": "5.20261208.1",
     "prettier": "3.10.2",
     "tsx": "4.23.16",
