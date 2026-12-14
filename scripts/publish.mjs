@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync, readdirSync, mkdtempSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -205,7 +205,7 @@ export async function publish({
       return data;
     };
   const desired = { commit: sha, version: pkg.version };
-  const deployed = async () => {
+  const providerResource = async (path) => {
     if (!/^[a-f0-9]{32}$/.test(env.CLOUDFLARE_ACCOUNT_ID || ""))
       throw Error("Invalid Cloudflare account");
     const u =
@@ -213,7 +213,8 @@ export async function publish({
       env.CLOUDFLARE_ACCOUNT_ID +
       "/workers/scripts/" +
       env.WORKER_NAME +
-      "/deployments";
+      "/" +
+      path;
     const response = await fetch(u, {
       headers: { Authorization: "Bearer " + env.CLOUDFLARE_API_TOKEN },
       redirect: "error",
@@ -223,12 +224,47 @@ export async function publish({
     if (response.status === 404 && data.errors?.some((e) => e.code === 10007))
       return null;
     if (!response.ok || !data.success)
-      throw Error("Cannot verify active Cloudflare deployment");
-    return activeVersion(data.result.deployments);
+      throw Error("Cannot verify Cloudflare version state");
+    return data;
+  };
+  const deployed = async () => {
+    const data = await providerResource("deployments");
+    return data ? activeVersion(data.result.deployments) : null;
+  };
+  const nextVersionNumber = async () => {
+    let highest = 0;
+    for (let page = 1; page <= 100; page++) {
+      const data = await providerResource("versions?per_page=100&page=" + page);
+      if (!data) {
+        if (page !== 1) throw Error("Incomplete Worker version history");
+        return 1;
+      }
+      const items = data.result?.items;
+      if (
+        !Array.isArray(items) ||
+        items.some((v) => !Number.isSafeInteger(v.number) || v.number < 1)
+      )
+        throw Error("Invalid Worker version history");
+      for (const row of items) highest = Math.max(highest, row.number);
+      if (
+        data.result_info?.total_pages != null
+          ? page >= data.result_info.total_pages
+          : items.length < 100
+      )
+        return highest + 1;
+    }
+    throw Error("Worker version history is incomplete");
   };
   const artifact = artifactDigest(root),
     target = [origin, env.CLOUDFLARE_ACCOUNT_ID, env.WORKER_NAME];
   const proofFor = (id) => uploadProof(target, sha, artifact, id);
+  // Commit to a one-use tag and the next immutable provider version number
+  // before activation. A later upload that copies the tag has a different number.
+  const intentFor = (number, marker) =>
+    "Prepared Worker upload " +
+    createHash("sha256")
+      .update(JSON.stringify([target, sha, artifact, number, marker]))
+      .digest("hex");
   const receipts = () =>
     JSON.parse(
       gh(
@@ -245,12 +281,54 @@ export async function publish({
       .flat()
       .filter((row) => row.user?.id === 41898282 && row.user?.type === "Bot")
       .map((row) => row.body);
+  const record = (body) => {
+    if (!receipts().includes(body))
+      gh(
+        "api",
+        "--method",
+        "POST",
+        "repos/" +
+          env.GITHUB_REPOSITORY +
+          "/issues/" +
+          env.EVIDENCE +
+          "/comments",
+        "-f",
+        "body=" + body,
+      );
+    if (!receipts().includes(body)) throw Error("Upload proof readback failed");
+  };
   const before = await deployed();
   let active = before ? await readActive() : null;
   if (before && active?.deployment !== before)
     throw Error("Origin and Worker deployment disagree");
-  const recovered =
-    before && active?.commit === sha && receipts().includes(proofFor(before));
+  const recorded = receipts();
+  let recovered = Boolean(
+    before &&
+    active?.commit === sha &&
+    active?.version === pkg.version &&
+    recorded.includes(proofFor(before)),
+  );
+  if (
+    !recovered &&
+    before &&
+    active?.commit === sha &&
+    active?.version === pkg.version &&
+    recorded.some((row) => row.startsWith("Prepared Worker upload "))
+  ) {
+    const metadata = (await providerResource("versions/" + before))?.result;
+    const marker = metadata?.annotations?.["workers/tag"];
+    if (
+      metadata?.id === before &&
+      Number.isSafeInteger(metadata.number) &&
+      typeof marker === "string" &&
+      recorded.includes(intentFor(metadata.number, marker))
+    ) {
+      if ((await deployed()) !== before)
+        throw Error("Active version changed during recovery");
+      record(proofFor(before));
+      recovered = true;
+    }
+  }
   if (completionOnly && !recovered)
     throw Error("Historical release requires the proven active upload");
   if (!recovered && (before || "first") !== env.PREVIOUS_VERSION)
@@ -271,6 +349,9 @@ export async function publish({
       mkdtempSync(resolve(root, ".build/upload-")),
       "result.jsonl",
     );
+    const marker = randomUUID();
+    record(intentFor(await nextVersionNumber(), marker));
+    if (verify()) throw Error("Main advanced before upload");
     if ((await deployed()) !== before)
       throw Error("Previous deployment changed");
     run(
@@ -281,6 +362,8 @@ export async function publish({
         "--config",
         ".build/publish.json",
         "--keep-vars",
+        "--tag",
+        marker,
       ],
       { WRANGLER_OUTPUT_FILE_PATH: output },
     );
@@ -290,21 +373,7 @@ export async function publish({
     );
     if ((await deployed()) !== provedVersion)
       throw Error("Uploaded version is not active");
-    const proof = proofFor(provedVersion);
-    gh(
-      "api",
-      "--method",
-      "POST",
-      "repos/" +
-        env.GITHUB_REPOSITORY +
-        "/issues/" +
-        env.EVIDENCE +
-        "/comments",
-      "-f",
-      "body=" + proof,
-    );
-    if (!receipts().includes(proof))
-      throw Error("Upload proof readback failed");
+    record(proofFor(provedVersion));
     active = await readActive();
   }
   if (

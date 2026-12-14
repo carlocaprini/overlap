@@ -147,6 +147,8 @@ test("publication resumes only the exact tested upload and refuses inherited rel
     main = sha,
     compare = "ahead",
     interruptRelease = true,
+    failReceipt = true,
+    uploadMarker = "",
     ready = false,
     uploads = 0,
     tags = 0,
@@ -166,6 +168,20 @@ test("publication resumes only the exact tested upload and refuses inherited rel
             : [],
         },
       });
+    if (u.hostname === "api.cloudflare.com" && u.pathname.endsWith("/versions"))
+      return Response.json({ success: true, result: { items: [] } });
+    if (
+      u.hostname === "api.cloudflare.com" &&
+      u.pathname.includes("/versions/")
+    )
+      return Response.json({
+        success: true,
+        result: {
+          id: active,
+          number: active === upload ? 1 : 2,
+          annotations: { "workers/tag": uploadMarker },
+        },
+      });
     assert.equal(u.origin, origin);
     if (u.pathname === "/api/v1/version")
       return Response.json({ commit: sha, version, deployment: active });
@@ -183,6 +199,7 @@ test("publication resumes only the exact tested upload and refuses inherited rel
   ) => {
     if (bin === "git") return sha;
     if (bin.endsWith("/wrangler")) {
+      uploadMarker = args[args.indexOf("--tag") + 1];
       active = upload;
       uploads++;
       writeFileSync(
@@ -211,6 +228,11 @@ test("publication resumes only the exact tested upload and refuses inherited rel
       );
     if (path.includes("/comments?")) return JSON.stringify([comments]);
     if (path.endsWith("/comments")) {
+      if (
+        failReceipt &&
+        args.at(-1)?.startsWith("body=Verified Worker upload ")
+      )
+        throw Error("receipt unavailable");
       comments.push({
         user: { id: 41898282, type: "Bot" },
         body: args.at(-1)!.slice(5),
@@ -254,8 +276,18 @@ test("publication resumes only the exact tested upload and refuses inherited rel
       root,
       run,
     });
-  await assert.rejects(attempt(), /readiness/);
+  await assert.rejects(attempt(), /receipt unavailable/);
   assert.equal(comments.length, 1);
+  assert.equal(uploads, 1);
+  main = "b".repeat(40);
+  failReceipt = false;
+  active = crypto.randomUUID();
+  await assert.rejects(attempt(main), /proven active upload/);
+  active = upload;
+  await assert.rejects(attempt(main), /readiness/);
+  assert.equal(uploads, 1);
+  assert.equal(comments.length, 2);
+  main = sha;
   assert.equal(tags, 0);
   ready = true;
   active = crypto.randomUUID();

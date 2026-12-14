@@ -32,59 +32,81 @@ export class Store {
   }
   migrate() {
     this.tx(() => {
-      this.run(
-        "CREATE TABLE IF NOT EXISTS migrations(version INTEGER PRIMARY KEY)",
-      );
-      const version = this.one<{ v: number }>(
-        "SELECT max(version) v FROM migrations",
-      )?.v;
-      check(
-        !version || version === 1 || version === 2 || version === 3,
-        "unsupported_schema",
-        503,
-      );
-      this.run(
-        "CREATE TABLE IF NOT EXISTS provider_backoff(provider TEXT PRIMARY KEY,generation INTEGER NOT NULL,until INTEGER NOT NULL)",
-      );
-      this.run(
-        "CREATE TABLE IF NOT EXISTS connection_success(provider TEXT PRIMARY KEY,generation INTEGER NOT NULL,checked INTEGER NOT NULL)",
-      );
-      if (version)
-        this.run(
-          "INSERT INTO connection_success SELECT provider,generation,checked FROM connections WHERE health='verified' AND checked IS NOT NULL ON CONFLICT(provider) DO UPDATE SET generation=excluded.generation,checked=excluded.checked WHERE excluded.generation<>connection_success.generation OR excluded.checked>connection_success.checked",
-        );
-      if (version === 3) return;
-      this.run(
-        "CREATE TABLE IF NOT EXISTS destinations(id TEXT PRIMARY KEY,account TEXT NOT NULL,calendar TEXT NOT NULL)",
-      );
-      if (version) {
-        this.run(
-          "INSERT OR IGNORE INTO destinations SELECT json_extract(s.value,'$.id'), c.identity,json_extract(s.value,'$.external') FROM connections c, json_each(c.sources) s WHERE c.provider='google' AND json_extract(s.value,'$.external') IS NOT NULL",
-        );
-        // A pre-release v1 ledger may contain rows that predate database constraints.
-        // Rebuild atomically. Invalid source rows abort the entire migration.
-        for (const t of ledgerNames)
-          this.run("ALTER TABLE " + t + " RENAME TO prior_" + t);
-        for (const index of [
-          "bookings_start",
-          "bookings_manage",
-          "bookings_status",
-          "holds_start",
-          "ops_active",
-          "ops_due",
-          "conference_due",
-        ])
-          this.run("DROP INDEX IF EXISTS " + index);
-        this.run(ledgerTables);
-        for (const t of ledgerNames)
-          this.run("INSERT INTO " + t + " SELECT * FROM prior_" + t);
-        for (const t of [...ledgerNames].reverse())
-          this.run("DROP TABLE prior_" + t);
-        this.run("INSERT OR IGNORE INTO migrations VALUES(2),(3)");
-        return;
+      this.migrateLedger();
+      if (
+        !this.one("SELECT 1 FROM pragma_table_info('audit') WHERE name='error'")
+      ) {
+        this.run("ALTER TABLE audit ADD COLUMN error TEXT NOT NULL DEFAULT ''");
+        this.pruneDestinations();
       }
-      this
-        .run(`CREATE TABLE config(singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL, body TEXT NOT NULL);
+      if (
+        this.one("SELECT 1 FROM sqlite_master WHERE name='incoming_audit'") &&
+        !this.one(
+          "SELECT 1 FROM pragma_table_info('incoming_audit') WHERE name='error'",
+        )
+      )
+        this.run(
+          "ALTER TABLE incoming_audit ADD COLUMN error TEXT NOT NULL DEFAULT ''",
+        );
+      this.run(
+        "CREATE INDEX IF NOT EXISTS audit_operation ON audit(correlation,outcome)",
+      );
+    });
+  }
+  private migrateLedger() {
+    this.run(
+      "CREATE TABLE IF NOT EXISTS migrations(version INTEGER PRIMARY KEY)",
+    );
+    const version = this.one<{ v: number }>(
+      "SELECT max(version) v FROM migrations",
+    )?.v;
+    check(
+      !version || version === 1 || version === 2 || version === 3,
+      "unsupported_schema",
+      503,
+    );
+    this.run(
+      "CREATE TABLE IF NOT EXISTS provider_backoff(provider TEXT PRIMARY KEY,generation INTEGER NOT NULL,until INTEGER NOT NULL)",
+    );
+    this.run(
+      "CREATE TABLE IF NOT EXISTS connection_success(provider TEXT PRIMARY KEY,generation INTEGER NOT NULL,checked INTEGER NOT NULL)",
+    );
+    if (version)
+      this.run(
+        "INSERT INTO connection_success SELECT provider,generation,checked FROM connections WHERE health='verified' AND checked IS NOT NULL ON CONFLICT(provider) DO UPDATE SET generation=excluded.generation,checked=excluded.checked WHERE excluded.generation<>connection_success.generation OR excluded.checked>connection_success.checked",
+      );
+    if (version === 3) return;
+    this.run(
+      "CREATE TABLE IF NOT EXISTS destinations(id TEXT PRIMARY KEY,account TEXT NOT NULL,calendar TEXT NOT NULL)",
+    );
+    if (version) {
+      this.run(
+        "INSERT OR IGNORE INTO destinations SELECT json_extract(s.value,'$.id'), c.identity,json_extract(s.value,'$.external') FROM connections c, json_each(c.sources) s WHERE c.provider='google' AND json_extract(s.value,'$.external') IS NOT NULL",
+      );
+      // A pre-release v1 ledger may contain rows that predate database constraints.
+      // Rebuild atomically. Invalid source rows abort the entire migration.
+      for (const t of ledgerNames)
+        this.run("ALTER TABLE " + t + " RENAME TO prior_" + t);
+      for (const index of [
+        "bookings_start",
+        "bookings_manage",
+        "bookings_status",
+        "holds_start",
+        "ops_active",
+        "ops_due",
+        "conference_due",
+      ])
+        this.run("DROP INDEX IF EXISTS " + index);
+      this.run(ledgerTables);
+      for (const t of ledgerNames)
+        this.run("INSERT INTO " + t + " SELECT * FROM prior_" + t);
+      for (const t of [...ledgerNames].reverse())
+        this.run("DROP TABLE prior_" + t);
+      this.run("INSERT OR IGNORE INTO migrations VALUES(2),(3)");
+      return;
+    }
+    this
+      .run(`CREATE TABLE config(singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL, body TEXT NOT NULL);
         CREATE TABLE shares(id TEXT PRIMARY KEY, key TEXT UNIQUE NOT NULL);
         CREATE TABLE connection_epochs(provider TEXT PRIMARY KEY,generation INTEGER NOT NULL);
         CREATE TABLE source_health(source TEXT PRIMARY KEY,health TEXT NOT NULL,checked INTEGER NOT NULL,last_success INTEGER);
@@ -98,11 +120,19 @@ export class Store {
         ${ledgerTables};
         CREATE TABLE requests(id TEXT PRIMARY KEY,actor TEXT NOT NULL,fingerprint TEXT NOT NULL,result TEXT NOT NULL);
         INSERT INTO migrations VALUES(1),(2),(3)`);
-      this.run(
-        "INSERT INTO config VALUES(1,1,?)",
-        JSON.stringify(emptyConfig()),
-      );
-    });
+    this.run("INSERT INTO config VALUES(1,1,?)", JSON.stringify(emptyConfig()));
+  }
+  pruneDestinations() {
+    this.run(
+      "DELETE FROM destinations WHERE id NOT IN (SELECT destination FROM bookings)",
+    );
+  }
+  rememberDestination(id: string) {
+    this.run(
+      "INSERT OR IGNORE INTO destinations SELECT ?,c.identity,json_extract(s.value,'$.external') FROM connections c,json_each(c.sources) s WHERE c.provider='google' AND json_extract(s.value,'$.id')=? AND json_type(s.value,'$.external')='text'",
+      id,
+      id,
+    );
   }
   writable() {
     check(
@@ -125,6 +155,7 @@ export class Store {
     resource: string,
     outcome = "success",
     correlation = "",
+    error = "",
   ) {
     const token = this.one<{ name: string }>(
       "SELECT name FROM tokens WHERE id=?",
@@ -139,7 +170,7 @@ export class Store {
           : "guest";
     const safeActor = channel === "guest" ? "guest" : actor;
     this.run(
-      "INSERT INTO audit(at,actor,channel,label,action,resource,outcome,correlation) VALUES(?,?,?,?,?,?,?,?)",
+      "INSERT INTO audit(at,actor,channel,label,action,resource,outcome,correlation,error) VALUES(?,?,?,?,?,?,?,?,?)",
       Date.now(),
       safeActor,
       channel,
@@ -148,6 +179,7 @@ export class Store {
       resource,
       outcome,
       correlation,
+      error,
     );
   }
   denied(actor: string, action: string) {
@@ -168,6 +200,7 @@ export class Store {
     actor: string,
     action: string,
     dry = false,
+    record?: { resource: string; correlation: string },
   ) {
     this.writable();
     file = fileSchema.parse(file);
@@ -260,9 +293,9 @@ export class Store {
       this.audit(
         actor,
         action,
-        "configuration",
+        record?.resource ?? "configuration",
         "success",
-        String(revision + 1),
+        record?.correlation ?? String(revision + 1),
       );
       return { revision: revision + 1, changed: true };
     });

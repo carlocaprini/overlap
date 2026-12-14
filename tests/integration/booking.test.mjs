@@ -22,6 +22,13 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
       port: 0,
       cf: {},
       modules: true,
+      serviceBindings: {
+        ASSETS: () =>
+          new Response(
+            '<html lang="en"><head><!--overlap-meta--><title>Overlap</title><!--end-meta--></head><body></body></html>',
+            { headers: { "Content-Type": "text/html" } },
+          ),
+      },
       name: "booking",
       unsafeInspectDurableObjects: true,
       script:
@@ -194,6 +201,13 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
       locale: "en",
     },
   };
+  for (const endpoint of ["/manage/exchange", path]) {
+    for (const invalid of [null, [], "value", 1]) {
+      const malformed = await send(endpoint, invalid, draft);
+      assert.equal(malformed.status, 422);
+      assert.deepEqual(await malformed.json(), { error: "invalid_input" });
+    }
+  }
   const missing = await send("/status?attempt=" + m.request, undefined, draft);
   assert.equal(missing.status, 404);
   assert.equal((await missing.json()).error, "status_unavailable");
@@ -438,6 +452,116 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
   );
   assert.equal(pending.status, 202);
   assert.equal(pending.headers.get("Retry-After"), "5");
-  assert.notEqual((await pending.json()).phase, "done");
+  const pendingBody = await pending.json();
+  assert.notEqual(pendingBody.phase, "done");
+  assert.deepEqual(Object.keys(pendingBody).sort(), [
+    "id",
+    "operation",
+    "phase",
+    "state",
+  ]);
+  const activity = async () =>
+    await json("/admin/activity?action=cancel", undefined, owner);
+  const operationLog = async () =>
+    (await activity()).filter((r) => r.correlation === opBody.request);
+  assert.deepEqual(
+    (await operationLog()).map((r) => [r.outcome, r.error]),
+    [
+      ["pending", "provider_throttled"],
+      ["intent", ""],
+      ["prepared", ""],
+    ],
+  );
+  await send(
+    "/manage/mutate",
+    { ...opBody, revision: revisionAfter },
+    ownManagement,
+  );
+  assert.equal((await operationLog()).length, 3);
   assert.equal((await storedState(receipt.id)).state, "confirmed");
+
+  const external = events.get(receipt.id.replaceAll("-", ""));
+  external.status = "cancelled";
+  await db.exec("UPDATE provider_backoff SET until=?", now);
+  await db.exec("UPDATE ops SET due=? WHERE id=?", now, opBody.request);
+  await json("/admin/reconcile", { id: opBody.request }, owner);
+  await json("/admin/reconcile", { id: opBody.request }, owner);
+  assert.deepEqual(
+    (await operationLog()).map((r) => r.outcome),
+    ["cancelled", "pending", "intent", "prepared"],
+  );
+  // Crawlers fetch raw HTML and cards without a cookie, a browser or any calendar requests.
+  const crawlerRequests = outbound;
+  for (const [i, row] of file.links.entries()) {
+    for (const lang of ["en", "it"])
+      Object.assign(row.config.text[lang], {
+        title: "Visit " + i + " " + lang,
+        socialTitle: "Preview " + i + " " + lang,
+        socialDescription: "Details " + i + " " + lang,
+        imageAlt: "Card " + i + " " + lang,
+      });
+  }
+  await json(
+    "/admin/config",
+    { file, revision: (await state()).revision, dry: false },
+    owner,
+  );
+  const previewState = await state();
+  const keys = file.links.map(
+    (row) => previewState.links.find((v) => v.id === row.id).key,
+  );
+  const head = async (key, lang) =>
+    (await mf.dispatchFetch(origin + "/b/" + key + "?lang=" + lang)).text();
+  const images = [];
+  for (const [i, key] of keys.entries()) {
+    for (const lang of ["en", "it"]) {
+      const raw = await head(key, lang);
+      for (const field of ["og:title", "twitter:title"])
+        assert.ok(
+          raw.includes(field + '" content="Preview ' + i + " " + lang + '"'),
+        );
+      assert.ok(
+        raw.includes(
+          'og:description" content="Details ' + i + " " + lang + '"',
+        ),
+      );
+      assert.ok(
+        raw.includes('og:image:alt" content="Card ' + i + " " + lang + '"'),
+      );
+      const uri = raw
+        .match(/property="og:image" content="([^"]+)"/)[1]
+        .replaceAll("&amp;", "&");
+      const image = await mf.dispatchFetch(uri);
+      assert.equal(image.headers.get("Content-Type"), "image/png");
+      const bytes = Buffer.from(await image.arrayBuffer());
+      assert.equal(bytes.subarray(1, 4).toString(), "PNG");
+      assert.deepEqual(
+        Buffer.from(await (await mf.dispatchFetch(uri)).arrayBuffer()),
+        bytes,
+      );
+      assert.ok(!images.some((previous) => previous.bytes.equals(bytes)));
+      images.push({ uri, bytes });
+    }
+  }
+  file.links[0].config.text.it.socialTitle = "Revised preview";
+  file.links[1].config.enabled = false;
+  await json(
+    "/admin/config",
+    { file, revision: previewState.revision, dry: false },
+    owner,
+  );
+  assert.ok(
+    (await head(keys[0], "it")).includes('og:title" content="Revised preview"'),
+  );
+  const disabled = await head(keys[1], "en");
+  assert.ok(
+    disabled.includes('og:image" content="' + origin + '/project.png"'),
+  );
+  assert.ok(!disabled.includes("Preview 1"));
+  for (const { uri } of images) {
+    const stale = await mf.dispatchFetch(uri, { redirect: "manual" });
+    assert.equal(stale.status, 302);
+    assert.equal(stale.headers.get("Location"), origin + "/project.png");
+  }
+  assert.equal(outbound, crawlerRequests);
 });

@@ -790,3 +790,123 @@ test("a superseded conference read cannot reopen a cancelled booking", async ({
   ).toBeVisible();
   await expect(page.getByRole("button", { name: "Reschedule" })).toHaveCount(0);
 });
+
+test("an interrupted exchange never falls back to another managed appointment", async ({
+  page,
+}) => {
+  const old = {
+    id: "appointment-a",
+    state: "confirmed",
+    csrf: "a",
+    presentation: { title: "Appointment A" },
+    duration: 30,
+    revision: 1,
+    version: 1,
+    start: Date.now() + 86400000,
+  };
+  const reads: string[] = [];
+  await page.route("**/api/v1/manage/status*", (r) => {
+    const id = new URL(r.request().url()).searchParams.get("booking");
+    reads.push(id ?? "");
+    return r.fulfill({
+      json:
+        id === "appointment-b"
+          ? { ...old, id, csrf: "b", presentation: { title: "Appointment B" } }
+          : old,
+    });
+  });
+  let attempts = 0;
+  await page.route("**/api/v1/manage/exchange", (r) =>
+    ++attempts === 1
+      ? r.abort("failed")
+      : r.fulfill({ json: { booking: "appointment-b", csrf: "b" } }),
+  );
+  await page.goto("/manage?booking=appointment-a");
+  await expect(
+    page.getByRole("heading", { name: "Appointment A" }),
+  ).toBeVisible();
+  await page.goto("/manage#synthetic-second-link");
+  await expect(
+    page.getByRole("button", { name: "Retry", exact: true }),
+  ).toBeVisible();
+  expect(new URL(page.url()).hash).toBe("");
+  await page.reload();
+  await expect(page.getByText(/Open the management link/)).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Cancel booking" }),
+  ).toHaveCount(0);
+  expect(reads).toEqual(["appointment-a"]);
+  await page.goto("/manage#synthetic-second-link");
+  await expect(
+    page.getByRole("heading", { name: "Appointment B" }),
+  ).toBeVisible();
+  expect(reads).toEqual(["appointment-a", "appointment-b"]);
+});
+
+test("earliest search follows local midnight and both invitation texts remain available", async ({
+  page,
+}) => {
+  const now = Date.UTC(2027, 0, 2, 0, 30),
+    slot = now + 1800000;
+  await page.clock.setFixedTime(new Date(now));
+  await page.route("**/api/v1/invites/example?*", (r) =>
+    r.fulfill({
+      json: {
+        id: "example",
+        title: "Consultation",
+        host: "Studio Loop",
+        welcome: "Welcome to the studio",
+        description: "Review the revised plan",
+        note: false,
+        duration: 30,
+        revision: 1,
+        horizon: 1,
+        paused: false,
+      },
+    }),
+  );
+  const requests: string[] = [];
+  await page.route("**/api/v1/invites/example/slots?*", (r) => {
+    const query = new URL(r.request().url()).searchParams;
+    const date = query.get("date"),
+      zone = query.get("zone");
+    requests.push(zone + ":" + date);
+    return r.fulfill({
+      json: {
+        slots:
+          zone === "America/Los_Angeles" && date !== "2027-01-01" ? [] : [slot],
+        until: now + 86400000,
+        revision: 1,
+      },
+    });
+  });
+  await page.goto("/b/example?lang=en");
+  await expect(
+    page
+      .getByText("Review the revised plan", { exact: true })
+      .filter({ visible: true }),
+  ).toBeVisible();
+  await expect(
+    page
+      .getByText("Welcome to the studio", { exact: true })
+      .filter({ visible: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("combobox", { name: "Time zone", exact: true })
+    .fill("America/Los_Angeles");
+  await expect
+    .poll(() => requests.at(-1))
+    .toBe("America/Los_Angeles:2027-01-01");
+  await page.getByRole("button", { name: /Pick earliest/ }).click();
+  await expect(
+    page.getByRole("heading", { name: "Your details" }),
+  ).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 780 });
+  await page.getByText("Invitation details", { exact: true }).click();
+  await expect(
+    page.locator("details").getByText("Review the revised plan"),
+  ).toBeVisible();
+  await expect(
+    page.locator("details").getByText("Welcome to the studio"),
+  ).toBeVisible();
+});

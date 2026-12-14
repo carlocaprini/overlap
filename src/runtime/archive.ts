@@ -294,6 +294,7 @@ export async function archivePart(
       db.run("DELETE FROM grants");
       db.run("UPDATE tokens SET revoked=1");
       db.run("DELETE FROM sessions WHERE kind<>'owner'");
+      db.pruneDestinations();
       db.run("CREATE TABLE restore_quarantine(created INTEGER NOT NULL)");
       db.run("INSERT INTO restore_quarantine VALUES(?)", Date.now());
       clearStage(db);
@@ -337,6 +338,7 @@ export async function archivePart(
         });
       if (t === "ops" && !["done", "failed"].includes(String(value.phase)))
         value.phase = "review";
+      if (t === "audit") value.error ??= "";
       const names = columns(db, t);
       db.run(
         "INSERT INTO incoming_" +

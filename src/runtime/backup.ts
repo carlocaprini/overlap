@@ -84,6 +84,7 @@ export async function backupOperation(
         .rows<{ name: string }>("PRAGMA table_info(" + t + ")")
         .map((c) => c.name);
       for (const row of backup.snapshot[t] ?? []) {
+        if (t === "audit") row.error ??= "";
         if (t === "bookings")
           Object.assign(row, {
             manage: "",
@@ -106,6 +107,7 @@ export async function backupOperation(
         );
       }
     }
+    db.pruneDestinations();
     db.run("DELETE FROM grants");
     db.run("UPDATE tokens SET revoked=1");
     db.run("DELETE FROM sessions WHERE kind<>'owner'");

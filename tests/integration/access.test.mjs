@@ -1,3 +1,4 @@
+import { holdRangeQuery } from "../../src/runtime/bookings.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, scryptSync } from "node:crypto";
@@ -220,6 +221,12 @@ test("owner idle and absolute deadlines, verifier rotation and MCP expiry reject
     (await send("/api/v1/admin/state", undefined, owner)).status,
     200,
   );
+  await db.exec(
+    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<400) INSERT INTO holds SELECT 'scheduled','link',?+i*60000,30,0,0 FROM n",
+    now - 60 * 86400000,
+  );
+  await db.exec("INSERT INTO holds VALUES('scheduled','link',?,30,0,0)", now);
+  await db.exec("DELETE FROM migrations WHERE version>=3");
   const replacement = randomBytes(18).toString("base64url");
   await mf.setOptions(options(verifier(replacement)));
   assert.equal(
@@ -233,6 +240,28 @@ test("owner idle and absolute deadlines, verifier rotation and MCP expiry reject
     401,
   );
   const current = await login(replacement);
+  const reopened = await mf.unsafeGetDurableObjectStorage(
+    "access",
+    "HostObject",
+    { name: "installation" },
+  );
+  const plan = await reopened.exec(
+    "EXPLAIN QUERY PLAN " + holdRangeQuery,
+    now - 60000,
+    now + 60000,
+  );
+  assert.ok(
+    plan.some((row) =>
+      /SEARCH holds USING INDEX holds_start.*start>.*start</i.test(row.detail),
+    ),
+    JSON.stringify(plan),
+  );
+  assert.deepEqual(
+    (await reopened.exec(holdRangeQuery, now - 60000, now + 60000)).map(
+      (r) => r.start,
+    ),
+    [now],
+  );
   const currentState = await send("/api/v1/admin/state", undefined, current);
   assert.equal(currentState.status, 200);
   assert.equal((await currentState.json()).revision, snapshot[0].revision);

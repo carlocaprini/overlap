@@ -401,16 +401,26 @@ export function Guest({
         const epoch = receiptEpoch.current;
         if (manage && fragment.current) {
           const secret = fragment.current;
-          history.replaceState(null, "", location.pathname + location.search);
+          const awaiting = new URL(location.href);
+          awaiting.hash = "";
+          awaiting.searchParams.delete("booking");
+          awaiting.searchParams.set("exchange", "pending");
+          history.replaceState(null, "", awaiting);
           const exchange = await api<{ booking: string }>("/manage/exchange", {
             secret,
           });
           const nextUrl = new URL(location.href);
+          nextUrl.searchParams.delete("exchange");
           nextUrl.searchParams.set("booking", exchange.booking);
           history.replaceState(null, "", nextUrl);
 
           fragment.current = "";
         }
+        if (
+          manage &&
+          new URLSearchParams(location.search).get("exchange") === "pending"
+        )
+          throw new ApiError("unauthorized", 401);
         const r = await api<Receipt>(
           manage ? managePath("status") : receiptPath(),
         );
@@ -509,8 +519,9 @@ export function Guest({
       );
     };
     const run = async () => {
-      let cursor = Temporal.PlainDate.from(date);
-      let result = await readWeek(date);
+      const firstDate = findFirst ? localDate(Date.now(), tz).toString() : date;
+      let cursor = Temporal.PlainDate.from(firstDate);
+      let result = await readWeek(firstDate);
       const stop =
         result.until ??
         midnight(
@@ -544,7 +555,7 @@ export function Guest({
         ...result,
         stop,
         updated,
-        date: result.slots.length ? cursor.toString() : date,
+        date: result.slots.length ? cursor.toString() : firstDate,
       };
     };
     void run()
@@ -842,7 +853,11 @@ export function Guest({
         onBlur={() => setZoneEdit(tz)}
         onChange={(e) => {
           setZoneEdit(e.target.value);
-          if (zone.safeParse(e.target.value).success) setZone(e.target.value);
+          const nextZone = e.target.value;
+          if (zone.safeParse(nextZone).success) {
+            if (findFirst) setDate(localDate(Date.now(), nextZone).toString());
+            setZone(nextZone);
+          }
         }}
       />
       <datalist id="zones">
@@ -882,14 +897,22 @@ export function Guest({
           </h1>
           {(invite?.welcome || invite?.description) && (
             <>
-              <p className="wide-welcome">
-                {invite.welcome || invite.description}
-              </p>
+              <div className="wide-welcome">
+                {invite.welcome && <p>{invite.welcome}</p>}
+                {invite.description &&
+                  invite.description !== invite.welcome && (
+                    <p>{invite.description}</p>
+                  )}
+              </div>
               <details className="compact-welcome">
                 <summary>
                   {t("Invitation details", "Dettagli dell’invito")}
                 </summary>
-                <p>{invite.welcome || invite.description}</p>
+                {invite.welcome && <p>{invite.welcome}</p>}
+                {invite.description &&
+                  invite.description !== invite.welcome && (
+                    <p>{invite.description}</p>
+                  )}
               </details>
             </>
           )}

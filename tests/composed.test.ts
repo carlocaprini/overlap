@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { fixture } from "./support";
 import { Connections } from "../src/runtime/connections";
 import { Ledger } from "../src/runtime/bookings";
+import { scopes } from "../src/providers/calendar";
 import { random } from "../src/runtime/security";
 const ok = () => {};
 test("selected Google and Apple sources protect display and commit; historical destinations remain authoritative", async (t) => {
@@ -12,6 +13,8 @@ test("selected Google and Apple sources protect display and commit; historical d
     PUBLIC_ORIGIN: "https://example.invalid",
     CAPABILITY_KEY: random(),
     CREDENTIAL_KEY: random(),
+    GOOGLE_CLIENT_ID: "sample-client",
+    GOOGLE_CLIENT_SECRET: "sample-secret",
   };
   const service = new Connections(db, env, (destination) =>
       ledger.requiredSourceFailed(destination),
@@ -83,6 +86,15 @@ test("selected Google and Apple sources protect display and commit; historical d
   const writes: string[] = [];
   t.mock.method(globalThis, "fetch", async (raw: string, init: RequestInit) => {
     const u = new URL(raw);
+    if (u.hostname === "oauth2.googleapis.com")
+      return Response.json({
+        scope: scopes(true).join(" "),
+        refresh_token: "sample",
+        access_token: "new",
+        expires_in: 3600,
+      });
+    if (u.hostname === "openidconnect.googleapis.com")
+      return Response.json({ sub: "account" });
     if (u.hostname === "caldav.icloud.com") {
       assert.equal(u.pathname, "/selected/");
       assert.equal(init.method, "REPORT");
@@ -318,7 +330,24 @@ test("selected Google and Apple sources protect display and commit; historical d
     announceStart();
     await finishDirectory;
   };
+  // An OAuth reconnect can also overlap the same loss of write permission.
+  const secondDirectory = new Promise<void>((resolve) => {
+    const original = directoryGate!;
+    let calls = 0;
+    directoryGate = async () => {
+      if (++calls === 2) resolve();
+      await original();
+    };
+  });
+  const auth = await service.start("owner", true);
   const oldDirectory = service.discover("google", ok);
+  const reconnect = service.exchange(
+    new URL(auth.url).searchParams.get("state")!,
+    "code",
+    "owner",
+    ok,
+  );
+  await secondDirectory;
   await directoryStarted;
   denyWrite = true;
   ownsDestination = false;
@@ -330,7 +359,10 @@ test("selected Google and Apple sources protect display and commit; historical d
   );
   assert.equal(denied.phase, "failed");
   releaseResponse();
-  await assert.rejects(oldDirectory, /stale_grant/);
+  await Promise.all([
+    assert.rejects(oldDirectory, /stale_grant/),
+    assert.rejects(reconnect, /stale_grant/),
+  ]);
   directoryGate = undefined;
   assert.equal(service.row("google")?.health, "permission_lost");
   await assert.rejects(

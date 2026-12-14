@@ -698,6 +698,7 @@ function Activity() {
         at: number;
         resource: string;
         correlation: string;
+        error?: string;
         channel: string;
         label: string;
         actor: string;
@@ -789,6 +790,7 @@ function Activity() {
         <p key={r.id}>
           {new Date(r.at).toLocaleString()} · {r.channel} · {r.label} ·{" "}
           {r.action} · {r.outcome} · {r.resource}{" "}
+          {r.error && <small>{r.error} </small>}
           {r.correlation && <small>Reference {r.correlation}</small>}
         </p>
       ))}

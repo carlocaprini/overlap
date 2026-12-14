@@ -81,8 +81,18 @@ test("MCP link parity, exact replay, read/write separation and all-or-nothing up
     data: { id: string; config: typeof link };
   };
   assert.deepEqual(first.data.config, link);
+  const firstAudit = () =>
+    db.rows<{ resource: string; correlation: string }>(
+      "SELECT resource,correlation FROM audit WHERE actor=? AND action='create_link'",
+      actor.id,
+    );
+  assert.deepEqual(
+    firstAudit().map((r) => [r.resource, r.correlation]),
+    [[first.data.id, cmd.request]],
+  );
   assert.deepEqual(await tools.create_booking_link.call(cmd), first);
   assert.equal(db.config().revision, 3);
+  assert.equal(firstAudit().length, 1);
   await assert.rejects(
     tools.create_booking_link.call({
       ...cmd,

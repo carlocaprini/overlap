@@ -25,6 +25,7 @@ import {
   digest,
 } from "./security";
 import type { Store } from "./db";
+export const holdRangeQuery = "SELECT * FROM holds WHERE start BETWEEN ? AND ?";
 export const guestInput = z.strictObject({
   name: z.string().trim().min(1).max(100),
   email: z
@@ -148,7 +149,7 @@ export class Ledger {
   holds(from: number, to: number) {
     // Include the complete surrounding host weeks for capacity, plus both buffer margins.
     return this.db.rows<Hold>(
-      "SELECT * FROM holds WHERE start BETWEEN ? AND ?",
+      holdRangeQuery,
       from - 9 * 86400000,
       to + 9 * 86400000,
     );
@@ -308,6 +309,7 @@ export class Ledger {
           !m.booking && m.guest && (link.note || !m.guest.note) && statusHash,
           "invalid_guest",
         );
+        this.db.rememberDestination(file.host.calendars.destination!);
         this.db.run(
           "INSERT INTO bookings VALUES(?,?,1,'pending',?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
           id,
@@ -415,7 +417,7 @@ export class Ledger {
       reason,
       o.id,
     );
-    this.db.audit(o.actor, o.kind, o.booking, "failed", o.id);
+    this.db.audit(o.actor, o.kind, o.booking, "failed", o.id, reason);
   }
   async execute(id: string, authorize?: () => void) {
     const o = this.operation(id);
@@ -469,7 +471,14 @@ export class Ledger {
                   "UPDATE bookings SET state='needs_review' WHERE id=?",
                   b.id,
                 );
-                this.db.audit(o.actor, o.kind, b.id, "review", o.id);
+                this.db.audit(
+                  o.actor,
+                  o.kind,
+                  b.id,
+                  "review",
+                  o.id,
+                  "prior_event_changed",
+                );
               }
             });
             return;
@@ -505,6 +514,7 @@ export class Ledger {
             Date.now() + 15000,
             id,
           );
+          this.db.audit(o.actor, o.kind, b.id, "intent", id);
           claim++;
         });
         await p.write(o.kind, i);
@@ -514,9 +524,10 @@ export class Ledger {
       }
       const observed = await p.observe(i);
       if (
-        o.kind !== "create" &&
         observed?.cancelled &&
-        observed.id === b.event
+        observed.id === b.event &&
+        (o.kind !== "create" ||
+          (observed.booking === b.id && observed.op === o.id))
       ) {
         this.db.tx(() => {
           const cur = this.operation(id);
@@ -618,12 +629,24 @@ export class Ledger {
               ? error.message
               : "booking_unavailable",
           );
+        const diagnosis =
+          error instanceof ProviderThrottle
+            ? "provider_throttled"
+            : "write_uncertain";
+        if (
+          cur?.phase === "intent" &&
+          !this.db.one(
+            "SELECT 1 FROM audit WHERE correlation=? AND outcome='pending' LIMIT 1",
+            id,
+          )
+        )
+          this.db.audit(o.actor, o.kind, b.id, "pending", id, diagnosis);
         if (cur.phase === "intent" && cur.attempt >= 7) {
           this.db.run(
             "UPDATE bookings SET state='needs_review' WHERE id=?",
             b.id,
           );
-          this.db.audit(o.actor, o.kind, b.id, "review", o.id);
+          this.db.audit(o.actor, o.kind, b.id, "review", o.id, diagnosis);
         }
         if (cur?.phase === "intent")
           this.db.run(
@@ -633,9 +656,7 @@ export class Ledger {
               error instanceof ProviderThrottle ? error.retryAt : 0,
             ),
             cur.attempt >= 7 ? "review" : "intent",
-            error instanceof ProviderThrottle
-              ? "provider_throttled"
-              : "write_uncertain",
+            diagnosis,
             id,
           );
       });
@@ -871,7 +892,26 @@ export class Ledger {
       cutoff,
     );
     for (const b of expired) this.redact(b.id, "system");
-    return now + (expired.length === 25 ? 60000 : day);
+    // Keep an exact replay for the lifetime of its originating session. After
+    // redaction a spent request UUID still prevents reuse without retaining a
+    // digest that links guests or permits matching their submitted details.
+    const spent = this.db.rows<{ id: string }>(
+      `SELECT o.id FROM ops o JOIN bookings b ON b.id=o.booking
+      WHERE b.guest='{}' AND b.state IN ('confirmed','cancelled','failed') AND o.phase IN ('done','failed')
+      AND o.fingerprint<>'' AND (o.kind='create' OR o.actor='guest:'||b.id)
+      AND NOT EXISTS(SELECT 1 FROM ops active WHERE active.booking=b.id AND active.phase NOT IN ('done','failed'))
+      AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.kind='draft' AND s.hash=o.actor AND min(s.expires,s.idle)>?)
+      AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.kind='manage' AND s.subject=b.id AND min(s.expires,s.idle)>?)
+      LIMIT 25`,
+      now,
+      now,
+    );
+    for (const op of spent)
+      this.db.run(
+        "UPDATE ops SET actor='guest',fingerprint='' WHERE id=?",
+        op.id,
+      );
+    return now + (expired.length === 25 || spent.length === 25 ? 60000 : day);
   }
   redact(id: string, actor: string) {
     this.db.tx(() => {

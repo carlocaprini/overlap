@@ -121,7 +121,13 @@ export function catalog(
       const { file } = db.config(),
         data = apply(file);
       const result = {
-        ...db.save(file, input.revision, actor.id, action),
+        ...db.save(file, input.revision, actor.id, action, false, {
+          resource:
+            scope === "links:write"
+              ? z.object({ id: uuid }).parse(data).id
+              : "configuration",
+          correlation: input.request,
+        }),
         data,
       };
       db.run(

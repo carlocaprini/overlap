@@ -221,3 +221,171 @@ test("multipart encrypted archive restores a consistent ledger beyond 10,000 row
   assert.equal(dest.rows("SELECT * FROM connections").length, 0);
   assert.throws(() => dest.writable(), /quarantine/);
 });
+
+test("expired guest replay tombstones are unlinked; active sessions and unresolved operations survive cleanup and export", async () => {
+  const { db, ledger, provider, input } = fixture();
+  const dead = "expired-session",
+    live = "active-session";
+  // A preflight rejection persists its outcome while releasing the provisional hold.
+  provider.beforeBusy = async () => {
+    throw Error("temporary");
+  };
+  const failed = async (actor: string) =>
+    ledger.submit(input(), actor, actor, ok);
+  const a = await failed(dead),
+    b = await failed(dead),
+    c = await failed(live);
+  provider.beforeBusy = undefined;
+  provider.uncertain = true;
+  const pending = await failed(dead);
+  assert.deepEqual(
+    [a.phase, b.phase, c.phase, pending.phase],
+    ["failed", "failed", "failed", "intent"],
+  );
+  const now = Date.now();
+  db.run(
+    "UPDATE bookings SET ended=? WHERE state='failed'",
+    now - 100 * 86400000,
+  );
+  db.run(
+    "INSERT INTO sessions VALUES(?,'draft','one','csrf','',?,?)",
+    live,
+    now + 60000,
+    now + 60000,
+  );
+  db.run(
+    "INSERT INTO sessions VALUES(?,'draft','two','csrf','',?,?)",
+    dead,
+    now,
+    now,
+  );
+  ledger.sweepRetention(now);
+  const env = {
+    PUBLIC_ORIGIN: ledger.origin,
+    CAPABILITY_KEY: ledger.key,
+    CREDENTIAL_KEY: random(),
+  };
+  const { envelope } = (await backupOperation(
+    db,
+    env,
+    "/admin/backup",
+    {},
+    ok,
+  )) as { envelope: string };
+  const { unseal } = await import("../src/runtime/security");
+  const archive = await unseal<{
+    snapshot: { ops: { id: string; actor: string; fingerprint: string }[] };
+  }>(env.CREDENTIAL_KEY, "overlap-backup-v1", envelope);
+  for (const row of [a, b]) {
+    assert.equal(ledger.operation(row.operation)?.actor, "guest");
+    assert.equal(ledger.operation(row.operation)?.fingerprint, "");
+    const exported = archive.snapshot.ops.find((o) => o.id === row.operation)!;
+    assert.deepEqual([exported.actor, exported.fingerprint], ["guest", ""]);
+  }
+  assert.equal(ledger.operation(c.operation)?.actor, live);
+  assert.ok(ledger.operation(c.operation)?.fingerprint);
+  assert.equal(ledger.operation(pending.operation)?.actor, dead);
+  assert.ok(db.one("SELECT 1 FROM holds WHERE booking=?", pending.id));
+});
+
+test("both archive formats retain a used destination without retaining an unrelated shared directory entry", async () => {
+  const { db, ledger, input } = fixture();
+  const env = {
+    PUBLIC_ORIGIN: ledger.origin,
+    CREDENTIAL_KEY: random(),
+    CAPABILITY_KEY: ledger.key,
+  };
+  const { Connections } = await import("../src/runtime/connections");
+  const { archivePart } = await import("../src/runtime/archive");
+  const { unseal } = await import("../src/runtime/security");
+  const connections = new Connections(db, env);
+  db.run("DELETE FROM connections");
+  await connections.connect(
+    "google",
+    "account",
+    { write: true, refresh: "sample" },
+    [
+      { id: "used-calendar", label: "Team", owner: true },
+      { id: "unused@calendar.invalid", label: "Shared", owner: false },
+    ],
+    0,
+    ok,
+  );
+  const { file, revision } = db.config();
+  file.host.calendars = {
+    destination: connections.list()[0].sources[0].id,
+    google: [],
+    icloud: [],
+  };
+  db.save(file, revision, "owner", "select");
+  const booking = await ledger.submit(input(), "draft", "status", ok);
+  assert.equal(booking.phase, "done");
+  const b = ledger.booking(booking.id)!;
+  await ledger.submit(
+    {
+      kind: "cancel",
+      booking: b.id,
+      link: b.link,
+      version: b.version,
+      request: crypto.randomUUID(),
+      revision: db.config().revision,
+      confirmed: true,
+    },
+    "owner",
+    "",
+    ok,
+  );
+  const cfg = db.config();
+  cfg.file.host.calendars.destination = null;
+  db.save(cfg.file, cfg.revision, "owner", "deselect");
+  connections.disconnect("google", db.config().revision);
+  assert.deepEqual(
+    db
+      .rows<{ calendar: string }>("SELECT calendar FROM destinations")
+      .map((r) => r.calendar),
+    ["used-calendar"],
+  );
+  const v1 = (await backupOperation(db, env, "/admin/backup", {}, ok)) as {
+    envelope: string;
+  };
+  const plain = await unseal<{
+    snapshot: { destinations: { calendar: string }[] };
+  }>(env.CREDENTIAL_KEY, "overlap-backup-v1", v1.envelope);
+  assert.deepEqual(
+    plain.snapshot.destinations.map((x) => x.calendar),
+    ["used-calendar"],
+  );
+  const start = (await archivePart(
+    db,
+    env.CREDENTIAL_KEY,
+    "export-start",
+    {},
+    ok,
+  )) as { manifest: string; pages: number };
+  const manifest = await unseal<{ id: string }>(
+    env.CREDENTIAL_KEY,
+    "archive-manifest-v2",
+    start.manifest,
+  );
+  const references = [];
+  for (let page = 0; page < start.pages; page++) {
+    const { envelope } = (await archivePart(
+      db,
+      env.CREDENTIAL_KEY,
+      "export-page",
+      { manifest: start.manifest, page },
+      ok,
+    )) as { envelope: string };
+    const values = await unseal<{ body: string; category: string }[]>(
+      env.CREDENTIAL_KEY,
+      "archive-v2:" + manifest.id + ":" + page,
+      envelope,
+    );
+    references.push(
+      ...values
+        .filter((r) => r.category === "destinations")
+        .map((r) => JSON.parse(r.body).calendar),
+    );
+  }
+  assert.deepEqual(references, ["used-calendar"]);
+});

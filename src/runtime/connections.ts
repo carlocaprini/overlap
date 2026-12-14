@@ -114,6 +114,7 @@ export class Connections {
     sources: Source[],
     generation: number,
     authorize: () => void,
+    expectedSources = this.row(provider)?.sources,
   ) {
     const secret = await seal(
       this.env.CREDENTIAL_KEY,
@@ -130,6 +131,7 @@ export class Connections {
         "account_conflict",
         409,
       );
+      check(old?.sources === expectedSources, "stale_grant", 409);
       check(sources.length <= 500, "calendar_limit");
       if (provider === "google" && !credential.write)
         check(
@@ -145,7 +147,6 @@ export class Connections {
           owner: s.owner && provider === "google" && credential.write === true,
         })),
       );
-      if (provider === "google") this.rememberDestinations(identity, directory);
       this.advance(provider);
       this.db.run(
         "INSERT INTO connections VALUES(?,?,?,?,?,'verified',?) ON CONFLICT(provider) DO UPDATE SET secret=excluded.secret,generation=excluded.generation,sources=excluded.sources,health=excluded.health,checked=excluded.checked",
@@ -160,15 +161,6 @@ export class Connections {
       this.health(provider, "verified");
       this.db.audit("owner", "connect", provider);
     });
-  }
-  rememberDestinations(account: string, sources: DirectorySource[]) {
-    for (const source of sources)
-      this.db.run(
-        "INSERT OR IGNORE INTO destinations VALUES(?,?,?)",
-        source.id,
-        account,
-        source.external,
-      );
   }
   directory(old: Row | undefined, sources: Source[]): DirectorySource[] {
     const known: DirectorySource[] = JSON.parse(old?.sources ?? "[]");
@@ -241,8 +233,6 @@ export class Connections {
         provider,
         row.generation,
       );
-      if (provider === "google")
-        this.rememberDestinations(row.identity, directory);
       this.db.run(
         "UPDATE connections SET sources=?,generation=generation+1 WHERE provider=?",
         JSON.stringify(directory),
@@ -361,6 +351,7 @@ export class Connections {
       await new Google(grant.access_token).discover(),
       generation,
       authorize,
+      old?.sources,
     );
   }
   token(fields: Record<string, string>) {
@@ -538,6 +529,7 @@ export class Connections {
       this.advance(provider);
       this.db.run("DELETE FROM connections WHERE provider=?", provider);
       this.db.run("DELETE FROM connection_success WHERE provider=?", provider);
+      if (provider === "google") this.db.pruneDestinations();
       this.db.run("UPDATE config SET revision=revision+1");
       this.db.audit("owner", "disconnect", provider);
     });

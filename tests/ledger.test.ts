@@ -690,3 +690,55 @@ test("conference observation fences field drift and lets an owner verify the ori
     }
   }
 });
+
+test("an interrupted create adopts only a cancelled event bound to that creation", async () => {
+  const { db, ledger, input, provider } = fixture();
+  provider.uncertain = true;
+  const m = input(),
+    accepted = await ledger.submit(m, "draft", "status", ok);
+  assert.equal(accepted.phase, "intent");
+  const b = ledger.booking(accepted.id)!;
+  const restarted = new Ledger(
+    db,
+    ledger.key,
+    ledger.origin,
+    async () => provider,
+    async () => {},
+  );
+  const tombstone = {
+    id: b.event,
+    booking: "",
+    op: "",
+    start: 0,
+    end: 0,
+    email: "",
+    etag: "cancelled-v1",
+    meet: "",
+    cancelled: true,
+  };
+  for (const [booking, op] of [
+    ["", ""],
+    [b.id, "other"],
+    ["other", m.request],
+  ]) {
+    provider.events.set(b.event, { ...tombstone, booking, op });
+    await restarted.reconcile(m.request);
+    assert.ok(db.one("SELECT 1 FROM holds WHERE booking=?", b.id));
+    assert.equal(restarted.operation(m.request)?.phase, "intent");
+  }
+  provider.events.set(b.event, { ...tombstone, booking: b.id, op: m.request });
+  await restarted.reconcile(m.request);
+  await restarted.reconcile(m.request);
+  assert.equal(restarted.booking(b.id)?.state, "cancelled");
+  assert.equal(restarted.operation(m.request)?.phase, "failed");
+  assert.equal(restarted.operation(m.request)?.error, "external_cancellation");
+  assert.equal(db.one("SELECT 1 FROM holds WHERE booking=?", b.id), undefined);
+  assert.equal(
+    db.rows(
+      "SELECT id FROM audit WHERE correlation=? AND outcome='cancelled'",
+      m.request,
+    ).length,
+    1,
+  );
+  assert.equal(provider.writes, 1);
+});

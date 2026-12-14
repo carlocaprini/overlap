@@ -52,6 +52,38 @@ const json = (
   status = 200,
   extra: Record<string, string> = {},
 ) => Response.json(data, { status, headers: { ...baseHeaders, ...extra } });
+function guestOperation(
+  result: Awaited<ReturnType<Ledger["submit"]>>,
+  state?: string,
+) {
+  const { id, operation, phase } = result;
+  const error =
+    phase === "failed"
+      ? ["slot_changed", "stale_revision"].includes(result.error ?? "")
+        ? result.error
+        : "booking_unavailable"
+      : undefined;
+  const pending = phase !== "done" && phase !== "failed";
+  return json(
+    {
+      id,
+      operation,
+      phase,
+      ...(state ? { state } : {}),
+      ...(error ? { error } : {}),
+    },
+    phase === "failed"
+      ? error === "booking_unavailable"
+        ? 503
+        : 409
+      : pending
+        ? 202
+        : state
+          ? 200
+          : 201,
+    pending ? { "Retry-After": "5" } : {},
+  );
+}
 const tokenInput = z.strictObject({
   name: z.string().trim().min(1).max(64),
   scopes: z.array(z.enum(scopes)).min(1).max(scopes.length),
@@ -316,7 +348,7 @@ export class HostObject extends DurableObject<Env> {
       );
     const body = async () => {
       try {
-        return JSON.parse(
+        const parsed = JSON.parse(
           await bounded(
             req,
             p.startsWith("/admin/archive/") || p === "/admin/restore"
@@ -324,6 +356,14 @@ export class HostObject extends DurableObject<Env> {
               : 131072,
           ),
         );
+        check(
+          parsed !== null &&
+            typeof parsed === "object" &&
+            !Array.isArray(parsed),
+          "invalid_input",
+          422,
+        );
+        return parsed;
       } catch (e) {
         if (e instanceof Fault) throw e;
         throw new Fault("invalid_json");
@@ -764,17 +804,7 @@ export class HostObject extends DurableObject<Env> {
           "",
           validate,
         );
-        if (result.phase === "failed")
-          return json(
-            result,
-            result.error === "booking_unavailable" ? 503 : 409,
-          );
-        const pending = result.phase !== "done";
-        return json(
-          { ...result, state: this.ledger.booking(b.id)!.state },
-          pending ? 202 : 200,
-          pending ? { "Retry-After": "5" } : {},
-        );
+        return guestOperation(result, this.ledger.booking(b.id)!.state);
       }
       throw new Fault("not_found", 404);
     }
@@ -902,13 +932,7 @@ export class HostObject extends DurableObject<Env> {
         );
       }
       const result = await this.ledger.submit(m, s.hash, s.hash, validate);
-      if (result.phase === "failed")
-        return json(result, result.error === "booking_unavailable" ? 503 : 409);
-      return json(
-        result,
-        result.phase === "done" ? 201 : 202,
-        result.phase === "done" ? {} : { "Retry-After": "5" },
-      );
+      return guestOperation(result);
     }
     throw new Fault("not_found", 404);
   }

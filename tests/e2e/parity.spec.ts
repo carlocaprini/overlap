@@ -185,7 +185,7 @@ test("every link field survives editor, configuration file and scoped MCP round 
     text: { ...config.text, it: { ...config.text.it, image: null } },
     schedule: { ...config.schedule, weekly: null },
   };
-  await call("update_booking_link", {
+  const update = {
     id: link.id,
     revision: remote.revision,
     request: crypto.randomUUID(),
@@ -196,7 +196,30 @@ test("every link field survives editor, configuration file and scoped MCP round 
       text: { it: { image: null } },
       schedule: { weekly: null },
     },
+  };
+  const changedResult = await call("update_booking_link", update);
+  expect(await call("update_booking_link", update)).toEqual(changedResult);
+  const duplicateResult = await call("duplicate_booking_link", {
+    id: link.id,
+    revision: changedResult.revision,
+    request: crypto.randomUUID(),
   });
+  const otherId = duplicateResult.data.id;
+  const secondUpdate = {
+    ...update,
+    id: otherId,
+    revision: duplicateResult.revision,
+    request: crypto.randomUUID(),
+    patch: { duration: 42, text: { en: { title: "Second invitation" } } },
+  };
+  await call("update_booking_link", secondUpdate);
+  const audit = (await (
+    await req.get("/api/v1/admin/activity?action=edit_link&actor=" + token.id)
+  ).json()) as { resource: string; correlation: string }[];
+  expect(audit.map((r) => [r.resource, r.correlation])).toEqual([
+    [otherId, secondUpdate.request],
+    [link.id, update.request],
+  ]);
   await client.close();
   await page.reload();
   await button("Links").click();
