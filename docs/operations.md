@@ -39,3 +39,5 @@ Guest management returns HTTP 202 and a polling delay while a change remains unr
 Guest create replays are scoped to their original draft session. After contact redaction and session expiry, bounded retention sweeps unlink the actor and payload digest on terminal guest operations. The spent request identifier remains reserved. Unresolved operations retain their recovery records. Only calendars used as an actual booking destination enter the historical destination ledger and backup.
 
 Activity records the affected resource and request reference for link edits. Booking changes record prepared and dispatched intent, the first pending observation with its sanitized diagnosis, and the final outcome. A cancelled event with the matching event, booking and operation identifiers can settle an interrupted creation as cancelled. An absent event or an unmarked tombstone keeps the uncertain reservation protected.
+
+An isolated restore discards guest replay fingerprints and actor identifiers together with contact and capability data. It preserves operation IDs, holds and review state for investigation.

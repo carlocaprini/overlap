@@ -29,6 +29,14 @@ test("selected Google and Apple sources protect display and commit; historical d
     label: id,
     owner: false,
   }));
+  const ledger = new Ledger(
+    db,
+    env.CAPABILITY_KEY,
+    env.PUBLIC_ORIGIN,
+    (d) => service.provider(d),
+    async () => {},
+  );
+
   await service.connect(
     "google",
     "account",
@@ -37,6 +45,7 @@ test("selected Google and Apple sources protect display and commit; historical d
     0,
     ok,
   );
+
   await service.connect(
     "icloud",
     "sample@example.invalid",
@@ -57,13 +66,6 @@ test("selected Google and Apple sources protect display and commit; historical d
     icloud: [local("icloud", "selected")],
   };
   db.save(file, revision, "owner", "select");
-  const ledger = new Ledger(
-    db,
-    env.CAPABILITY_KEY,
-    env.PUBLIC_ORIGIN,
-    (d) => service.provider(d),
-    async () => {},
-  );
   const m = input(),
     start = m.start!,
     stamp = (n: number) =>
@@ -275,7 +277,27 @@ test("selected Google and Apple sources protect display and commit; historical d
   assert.equal(status("google", "original"), "verified");
   appleMode = "free";
   googlePartial = false;
+  const lastGood = service
+    .list()
+    .find((row) => row.provider === "google")!.lastSuccess;
+  now += 1000;
   ownsDestination = false;
+  const reconnectState = await service.start("owner", true);
+  await service.exchange(
+    new URL(reconnectState.url).searchParams.get("state")!,
+    "code",
+    "owner",
+    ok,
+  );
+  const readonly = service.list().find((row) => row.provider === "google")!;
+  assert.equal(readonly.health, "permission_lost");
+  assert.equal(readonly.lastSuccess, lastGood);
+  assert.equal(readonly.checked, now);
+  const destinationHealth = readonly.sources.find(
+    (source) => source.id === file.host.calendars.destination,
+  )!;
+  assert.equal(destinationHealth.health, "permission_lost");
+  assert.ok(destinationHealth.lastSuccess! < now);
   await service.discover("google", ok);
   await assert.rejects(ledger.available(id, range), /destination_not_owned/);
   assert.equal(
@@ -294,6 +316,14 @@ test("selected Google and Apple sources protect display and commit; historical d
   await service.discover("google", ok);
   m.revision = db.config().revision;
   assert.deepEqual((await ledger.available(id, range)).slots, [start]);
+  const healthy = service.list().find((row) => row.provider === "google")!;
+  assert.equal(healthy.health, "verified");
+  assert.equal(
+    healthy.sources.find(
+      (source) => source.id === file.host.calendars.destination,
+    )!.health,
+    "verified",
+  );
   // A fresh denied Google read overtakes the earlier successful Google portion
   // of a create while its Apple portion is still in flight.
   let entered!: () => void, release!: () => void;

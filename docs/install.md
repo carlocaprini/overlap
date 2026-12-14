@@ -25,7 +25,7 @@ For an authorized isolated installation, use the [Cloudflare deployment form](ht
 | CAPABILITY_KEY | Generate another independent 32-byte key for revocable guest management capabilities. |
 | GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET | Web application OAuth client in a project you control, with Google Calendar API enabled. |
 | TURNSTILE_SITE_KEY, TURNSTILE_SECRET | A site key for the booking hostname and its private server-side secret. |
-| READINESS_TOKEN | For release automation, provision a separate random 32-byte value as a Worker secret and same-named GitHub production environment secret. It authorizes only the read-only installation check. |
+| READINESS_TOKEN | Generate a separate random 32-byte value. For manual installation, provision it as a Worker secret. Protected publication uses the same-named production environment secret and binds it on the first upload. It authorizes only the read-only installation check. |
 | PUBLIC_ORIGIN | Exact HTTPS origin for production. The application rejects other origins. |
 
 Generate each symmetric key separately with `node -e 'console.log(require("node:crypto").randomBytes(32).toString("base64url"))'` in a private terminal. Keep independent encrypted recovery copies. Production must never set `LOCAL_FIXTURES`. Local mock bindings also require a loopback origin.

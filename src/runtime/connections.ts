@@ -147,7 +147,7 @@ export class Connections {
           owner: s.owner && provider === "google" && credential.write === true,
         })),
       );
-      this.advance(provider);
+      const next = this.advance(provider);
       this.db.run(
         "INSERT INTO connections VALUES(?,?,?,?,?,'verified',?) ON CONFLICT(provider) DO UPDATE SET secret=excluded.secret,generation=excluded.generation,sources=excluded.sources,health=excluded.health,checked=excluded.checked",
         provider,
@@ -158,7 +158,7 @@ export class Connections {
         Date.now(),
       );
       this.db.run("UPDATE config SET revision=revision+1");
-      this.health(provider, "verified");
+      this.directoryHealth(provider, directory, generation, next);
       this.db.audit("owner", "connect", provider);
     });
   }
@@ -228,28 +228,53 @@ export class Connections {
       );
       const generation = this.advance(provider);
       this.db.run(
-        "UPDATE connection_success SET generation=? WHERE provider=? AND generation=?",
-        generation,
-        provider,
-        row.generation,
-      );
-      this.db.run(
         "UPDATE connections SET sources=?,generation=generation+1 WHERE provider=?",
         JSON.stringify(directory),
         provider,
       );
       this.db.run("UPDATE config SET revision=revision+1");
-      const destination = this.db.config().file.host.calendars.destination;
-      const denied =
-        provider === "google" &&
-        destination &&
-        !directory.some(
-          (s) =>
-            s.id === destination && s.owner && s.available && !s.writeDenied,
-        );
-      this.health(provider, denied ? "permission_lost" : "verified");
+      this.directoryHealth(provider, directory, row.generation, generation);
       this.db.audit("owner", "discover", provider);
     });
+  }
+  private directoryHealth(
+    provider: Row["provider"],
+    directory: DirectorySource[],
+    previous: number,
+    current: number,
+  ) {
+    this.db.run(
+      "UPDATE connection_success SET generation=? WHERE provider=? AND generation=?",
+      current,
+      provider,
+      previous,
+    );
+    const calendars = this.db.config().file.host.calendars;
+    const destination = provider === "google" ? calendars.destination : null;
+    const required = new Set(calendars[provider]);
+    if (destination) required.add(destination);
+    let status = "verified";
+    for (const id of required) {
+      const entry = directory.find((source) => source.id === id);
+      if (
+        id === destination &&
+        (!entry?.available || !entry.owner || entry.writeDenied)
+      ) {
+        this.sourceHealth(id, "permission_lost");
+        status = "permission_lost";
+      } else if (!entry?.available) {
+        this.sourceHealth(id, "unavailable");
+        if (status !== "permission_lost") status = "unavailable";
+      } else if (status === "verified") {
+        // Listing a calendar does not establish that its busy data can be read.
+        const last = this.db.one<{ health: string }>(
+          "SELECT health FROM source_health WHERE source=?",
+          id,
+        )?.health;
+        status = last ?? "unknown";
+      }
+    }
+    this.health(provider, status);
   }
   async start(session: string, write: boolean) {
     this.db.writable();
@@ -631,7 +656,10 @@ export class Connections {
                   e instanceof Fault && e.code === "reauth_required"
                     ? "reauth_required"
                     : e instanceof Fault &&
-                        e.code === "destination_permission_lost"
+                        [
+                          "destination_not_owned",
+                          "destination_permission_lost",
+                        ].includes(e.code)
                       ? "permission_lost"
                       : "unavailable",
                 );
@@ -659,7 +687,20 @@ export class Connections {
             ) {
               // FreeBusy can remain readable after write access is revoked.
               // Only an authoritative owner-role check can clear a known denial.
-              if (!(await google.owns(entry.external))) {
+              const owns = await google.owns(entry.external);
+              const current = this.row("google");
+              check(
+                this.db.config().revision === revision &&
+                  current?.generation === generation &&
+                  (JSON.parse(current.sources) as DirectorySource[]).some(
+                    (s) =>
+                      s.id === required &&
+                      s.writeGeneration === entry.writeGeneration,
+                  ),
+                "stale_grant",
+                409,
+              );
+              if (!owns) {
                 failures.add(required!);
                 this.sourceHealth(required!, "permission_lost");
                 throw new Fault(
@@ -669,17 +710,6 @@ export class Connections {
                   503,
                 );
               }
-              const current = this.row("google");
-              check(
-                current?.generation === generation &&
-                  (JSON.parse(current.sources) as DirectorySource[]).some(
-                    (s) =>
-                      s.id === required &&
-                      s.writeGeneration === entry.writeGeneration,
-                  ),
-                "stale_grant",
-                409,
-              );
               this.destinationAccess(required!, false, generation);
             } else if (!entry?.owner || !entry.available) {
               source(required!, false);

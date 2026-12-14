@@ -1,6 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync, readdirSync, mkdtempSync } from "node:fs";
+import {
+  readFileSync,
+  writeFileSync,
+  readdirSync,
+  mkdtempSync,
+  rmSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { installationConfig } from "./install-config.mjs";
@@ -123,6 +130,40 @@ export function uploadedVersion(lines, worker) {
     throw Error("Missing unique Worker upload receipt");
   return uploads[0].version_id;
 }
+async function initialBindings(env) {
+  const names = [
+    "OWNER_VERIFIER",
+    "CREDENTIAL_KEY",
+    "CAPABILITY_KEY",
+    "GOOGLE_CLIENT_ID",
+    "GOOGLE_CLIENT_SECRET",
+    "TURNSTILE_SITE_KEY",
+    "TURNSTILE_SECRET",
+  ];
+  let settings;
+  try {
+    settings = JSON.parse(env.FIRST_INSTALL_BINDINGS);
+  } catch {
+    throw Error("Missing or invalid first-install bindings");
+  }
+  if (
+    !settings ||
+    typeof settings !== "object" ||
+    Object.keys(settings).length !== names.length ||
+    !names.every(
+      (name) => typeof settings[name] === "string" && settings[name].trim(),
+    )
+  )
+    throw Error("Invalid first-install bindings");
+  const { tsImport } = await import("tsx/esm/api");
+  const { validSetup } = await tsImport(
+    "../src/runtime/security.ts",
+    import.meta.url,
+  );
+  if (!validSetup(settings)) throw Error("Invalid first-install bindings");
+  return { ...settings, READINESS_TOKEN: env.READINESS_TOKEN };
+}
+
 export async function publish({
   env = process.env,
   mode = process.argv[2],
@@ -337,6 +378,7 @@ export async function publish({
     throw Error("Missing deployment readiness credential");
   let provedVersion = recovered ? before : null;
   if (!recovered) {
+    const bootstrap = before ? null : await initialBindings(env);
     const config = installationConfig(
       JSON.parse(readFileSync(resolve(root, "wrangler.json"), "utf8")),
       origin,
@@ -354,19 +396,33 @@ export async function publish({
     if (verify()) throw Error("Main advanced before upload");
     if ((await deployed()) !== before)
       throw Error("Previous deployment changed");
-    run(
-      "node_modules/.bin/wrangler",
-      [
-        "deploy",
-        "--no-bundle",
-        "--config",
-        ".build/publish.json",
-        "--keep-vars",
-        "--tag",
-        marker,
-      ],
-      { WRANGLER_OUTPUT_FILE_PATH: output },
-    );
+    const args = [
+      "deploy",
+      "--no-bundle",
+      "--config",
+      ".build/publish.json",
+      "--keep-vars",
+      "--tag",
+      marker,
+    ];
+    const privateDir = bootstrap
+      ? mkdtempSync(resolve(tmpdir(), "overlap-bindings-"))
+      : null;
+    try {
+      if (privateDir) {
+        const path = resolve(privateDir, "bindings.json");
+        writeFileSync(path, JSON.stringify(bootstrap), {
+          mode: 0o600,
+          flag: "wx",
+        });
+        args.push("--secrets-file", path);
+      }
+      run("node_modules/.bin/wrangler", args, {
+        WRANGLER_OUTPUT_FILE_PATH: output,
+      });
+    } finally {
+      if (privateDir) rmSync(privateDir, { recursive: true, force: true });
+    }
     provedVersion = uploadedVersion(
       readFileSync(output, "utf8"),
       env.WORKER_NAME,

@@ -16,6 +16,30 @@ const tables = [
 const pageSize = 32;
 type Table = (typeof tables)[number];
 
+// Isolated restores never resume guest sessions or replay guest writes.
+export function quarantineRow(
+  table: string,
+  value: Record<string, string | number | null>,
+) {
+  if (table === "bookings")
+    Object.assign(value, {
+      manage: "",
+      status: "",
+      salt: "",
+      meet: "",
+      guest: "{}",
+    });
+  if (table === "ops") {
+    if (value.kind === "create" || value.actor === "guest:" + value.booking) {
+      value.actor = "guest";
+      value.fingerprint = "";
+    }
+    if (!["done", "failed"].includes(String(value.phase)))
+      value.phase = "review";
+  }
+  if (table === "audit") value.error ??= "";
+}
+
 const manifestSchema = z.strictObject({
   version: z.literal(2),
   id: z.uuid(),
@@ -328,17 +352,7 @@ export async function archivePart(
       );
       const t = row.category,
         value = JSON.parse(row.body) as Record<string, string | number | null>;
-      if (t === "bookings")
-        Object.assign(value, {
-          manage: "",
-          status: "",
-          salt: "",
-          meet: "",
-          guest: "{}",
-        });
-      if (t === "ops" && !["done", "failed"].includes(String(value.phase)))
-        value.phase = "review";
-      if (t === "audit") value.error ??= "";
+      quarantineRow(t, value);
       const names = columns(db, t);
       db.run(
         "INSERT INTO incoming_" +

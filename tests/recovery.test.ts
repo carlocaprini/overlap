@@ -222,6 +222,90 @@ test("multipart encrypted archive restores a consistent ledger beyond 10,000 row
   assert.throws(() => dest.writable(), /quarantine/);
 });
 
+test("restoring a prior snapshot unlinks guest replay data in both isolated formats", async () => {
+  const { db, ledger, provider, input } = fixture();
+  const env = {
+    PUBLIC_ORIGIN: ledger.origin,
+    CAPABILITY_KEY: ledger.key,
+    CREDENTIAL_KEY: random(),
+  };
+  const { archivePart } = await import("../src/runtime/archive");
+  const { unseal } = await import("../src/runtime/security");
+  const draft = random();
+  provider.beforeBusy = async () => {
+    throw Error("not available");
+  };
+  const failed = [
+    await ledger.submit(input(), draft, draft, ok),
+    await ledger.submit(input(), draft, draft, ok),
+  ];
+  provider.beforeBusy = undefined;
+  provider.uncertain = true;
+  const uncertain = await ledger.submit(input(), draft, draft, ok);
+  const { envelope } = await backupOperation(db, env, "/admin/backup", {}, ok);
+  const parts = (await archivePart(
+    db,
+    env.CREDENTIAL_KEY,
+    "export-start",
+    {},
+    ok,
+  )) as { manifest: string; pages: number };
+  const snapshots = [store(), store()];
+  await backupOperation(
+    snapshots[0],
+    env,
+    "/admin/restore",
+    { envelope, confirmIsolation: true },
+    ok,
+  );
+  const part = (action: string, fields = {}) =>
+    archivePart(
+      snapshots[1],
+      env.CREDENTIAL_KEY,
+      action,
+      { manifest: parts.manifest, ...fields },
+      ok,
+    );
+  await part("import-start", { confirmIsolation: true });
+  for (let page = 0; page < parts.pages; page++) {
+    const chunk = (await archivePart(
+      db,
+      env.CREDENTIAL_KEY,
+      "export-page",
+      { manifest: parts.manifest, page },
+      ok,
+    )) as { envelope: string };
+    await part("import-page", { page, envelope: chunk.envelope });
+  }
+  await part("import-end");
+  for (const copy of snapshots) {
+    for (const result of [...failed, uncertain]) {
+      const op = copy.one<{
+        actor: string;
+        fingerprint: string;
+        phase: string;
+      }>(
+        "SELECT actor,fingerprint,phase FROM ops WHERE id=?",
+        result.operation,
+      )!;
+      assert.deepEqual(
+        [op.actor, op.fingerprint, op.phase],
+        ["guest", "", result === uncertain ? "review" : "failed"],
+      );
+    }
+    assert.ok(copy.one("SELECT 1 FROM holds WHERE booking=?", uncertain.id));
+    const exported = await backupOperation(copy, env, "/admin/backup", {}, ok);
+    const decoded = await unseal<{
+      snapshot: { ops: { actor: string; fingerprint: string }[] };
+    }>(env.CREDENTIAL_KEY, "overlap-backup-v1", exported.envelope!);
+    assert.ok(
+      decoded.snapshot.ops.every(
+        (op) => op.actor === "guest" && op.fingerprint === "",
+      ),
+    );
+  }
+  assert.equal(ledger.operation(failed[0].operation)?.actor, draft);
+});
 test("expired guest replay tombstones are unlinked; active sessions and unresolved operations survive cleanup and export", async () => {
   const { db, ledger, provider, input } = fixture();
   const dead = "expired-session",

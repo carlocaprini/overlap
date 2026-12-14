@@ -10,12 +10,16 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
   const origin = "https://booking.example.invalid",
     salt = randomBytes(16),
     password = randomBytes(24).toString("base64url");
-  const now = Date.now();
+  // The host clock is fixed. Keep scheduled work beyond the real alarm clock
+  // so this scenario advances recovery only through the explicit owner calls.
+  const now = Date.now() + 86400000;
   const proofs = new Set(),
     events = new Map();
   let outbound = 0;
   let writes = 0,
-    unavailable = true;
+    unavailable = true,
+    oversized = false,
+    conditionalCancellation = false;
   const mf = new Miniflare(
     convertV4MiniflareOptions({
       host: "127.0.0.1",
@@ -93,6 +97,7 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
             items: [{ id: "sample", summary: "Sample", accessRole: "owner" }],
           });
         if (u.pathname.endsWith("/freeBusy")) {
+          if (oversized) return new Response(" ".repeat(512001));
           if (unavailable) return new Response(null, { status: 503 });
           const query = await req.json();
           return Response.json({
@@ -107,6 +112,8 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
           events.set(input.id, event);
           return Response.json(event);
         }
+        if (req.method === "DELETE" && conditionalCancellation)
+          return new Response(null, { status: 412 });
         if (req.method === "DELETE")
           return new Response(null, {
             status: 503,
@@ -183,7 +190,20 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
   const path =
     "/invites/" + snapshot.links.find((row) => row.id === id).key + "/book";
   const draft = await session("/draft", {});
-  const start = new Date();
+  oversized = true;
+  const dense = await send(path.replace(/book$/, "slots") + "?zone=UTC");
+  assert.equal(dense.status, 503);
+  assert.deepEqual(await dense.json(), { error: "unavailable" });
+  oversized = false;
+  const oversizedGuest = await send(
+    path,
+    { padding: "x".repeat(513000) },
+    draft,
+  );
+  assert.equal(oversizedGuest.status, 413);
+  assert.deepEqual(await oversizedGuest.json(), { error: "too_large" });
+
+  const start = new Date(now);
   start.setUTCDate(start.getUTCDate() + 1);
   start.setUTCHours(12, 0, 0, 0);
   const m = {
@@ -402,6 +422,7 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
   const visitor = (
     await db.exec("SELECT key FROM budgets WHERE key LIKE 'visitor:%'")
   )[0].key;
+  let laterBooking;
   for (const [i, [key, limit]] of [
     [visitor, 150],
     ["host", 600],
@@ -438,7 +459,9 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
       0,
     );
     await db.exec("UPDATE budgets SET until=? WHERE key=?", now, key);
-    assert.equal((await send(path, blocked, draft)).status, 201);
+    const afterReset = await send(path, blocked, draft);
+    assert.equal(afterReset.status, 201);
+    laterBooking = (await afterReset.json()).id;
     assert.ok(outbound > beforeOutbound);
     assert.equal(
       (await db.exec("SELECT count FROM budgets WHERE key=?", key))[0].count,
@@ -490,15 +513,42 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
     (await operationLog()).map((r) => r.outcome),
     ["cancelled", "pending", "intent", "prepared"],
   );
+  conditionalCancellation = true;
+  const rejectedChange = {
+    id: laterBooking,
+    request: crypto.randomUUID(),
+    version: (await storedState(laterBooking)).version,
+    confirmed: true,
+  };
+  const drift = await json(
+    "/admin/tools/cancel_booking",
+    rejectedChange,
+    owner,
+  );
+  assert.equal(drift.phase, "review");
+  const diagnosis = async () =>
+    (await activity()).filter(
+      (row) =>
+        row.correlation === rejectedChange.request && row.outcome === "review",
+    );
+  assert.deepEqual(
+    (await diagnosis()).map((row) => [row.resource, row.error]),
+    [[laterBooking, "prior_event_changed"]],
+  );
+  await json("/admin/reconcile", { id: rejectedChange.request }, owner);
+  assert.deepEqual(
+    (await diagnosis()).map((row) => row.error),
+    ["prior_event_changed"],
+  );
   // Crawlers fetch raw HTML and cards without a cookie, a browser or any calendar requests.
   const crawlerRequests = outbound;
   for (const [i, row] of file.links.entries()) {
     for (const lang of ["en", "it"])
       Object.assign(row.config.text[lang], {
         title: "Visit " + i + " " + lang,
-        socialTitle: "Preview " + i + " " + lang,
-        socialDescription: "Details " + i + " " + lang,
-        imageAlt: "Card " + i + " " + lang,
+        socialTitle: "Preview " + i + " " + lang + " <studio> & friends",
+        socialDescription: "Details " + i + " " + lang + ' "today"',
+        imageAlt: "Card " + i + " " + lang + " 'design'",
       });
   }
   await json(
@@ -516,25 +566,42 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
   for (const [i, key] of keys.entries()) {
     for (const lang of ["en", "it"]) {
       const raw = await head(key, lang);
-      for (const field of ["og:title", "twitter:title"])
-        assert.ok(
-          raw.includes(field + '" content="Preview ' + i + " " + lang + '"'),
-        );
+      const expectedTitle =
+        "Preview " + i + " " + lang + " &lt;studio&gt; &amp; friends";
+      const expectedDescription =
+        "Details " + i + " " + lang + " &quot;today&quot;";
+      const expectedAlt = "Card " + i + " " + lang + " &#39;design&#39;";
+      for (const [field, expected] of Object.entries({
+        "og:title": expectedTitle,
+        "twitter:title": expectedTitle,
+        "og:description": expectedDescription,
+        "twitter:description": expectedDescription,
+        "og:image:alt": expectedAlt,
+        "twitter:image:alt": expectedAlt,
+        "og:image:type": "image/png",
+        "og:image:width": "600",
+        "og:image:height": "315",
+        "twitter:card": "summary_large_image",
+        "og:locale": lang === "en" ? "en_US" : "it_IT",
+      }))
+        assert.ok(raw.includes(field + '" content="' + expected + '"'), field);
+      assert.ok(!raw.includes("<studio>"));
+      const escapedImage = raw.match(
+        /property="og:image" content="([^"]+)"/,
+      )[1];
       assert.ok(
-        raw.includes(
-          'og:description" content="Details ' + i + " " + lang + '"',
-        ),
+        raw.includes('name="twitter:image" content="' + escapedImage + '"'),
       );
-      assert.ok(
-        raw.includes('og:image:alt" content="Card ' + i + " " + lang + '"'),
-      );
-      const uri = raw
-        .match(/property="og:image" content="([^"]+)"/)[1]
-        .replaceAll("&amp;", "&");
+      const uri = escapedImage.replaceAll("&amp;", "&");
+      assert.equal(new URL(uri).origin, origin);
       const image = await mf.dispatchFetch(uri);
       assert.equal(image.headers.get("Content-Type"), "image/png");
       const bytes = Buffer.from(await image.arrayBuffer());
       assert.equal(bytes.subarray(1, 4).toString(), "PNG");
+      assert.deepEqual(
+        [bytes.readUInt32BE(16), bytes.readUInt32BE(20)],
+        [600, 315],
+      );
       assert.deepEqual(
         Buffer.from(await (await mf.dispatchFetch(uri)).arrayBuffer()),
         bytes,
@@ -543,6 +610,29 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
       images.push({ uri, bytes });
     }
   }
+  for (const path of [
+    "/admin",
+    "/manage?booking=" + receipt.id,
+    "/status?attempt=" + retry.request,
+  ]) {
+    const res = await mf.dispatchFetch(origin + path);
+    const raw = await res.text();
+    assert.equal(res.headers.get("Referrer-Policy"), "no-referrer");
+    assert.ok(res.headers.get("X-Robots-Tag").includes("noindex"));
+    assert.ok(raw.includes("<title>Overlap</title>"));
+    for (const marker of [
+      receipt.id,
+      retry.request,
+      receipt.management,
+      "Preview 0",
+      "/card/",
+      m.guest.email,
+    ])
+      assert.ok(!raw.includes(marker));
+  }
+  file.links[0].config.text.en.socialTitle = "";
+  file.links[0].config.text.en.socialDescription = "";
+  file.links[0].config.text.en.description = "Invitation summary";
   file.links[0].config.text.it.socialTitle = "Revised preview";
   file.links[1].config.enabled = false;
   await json(
@@ -552,6 +642,11 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
   );
   assert.ok(
     (await head(keys[0], "it")).includes('og:title" content="Revised preview"'),
+  );
+  const fallback = await head(keys[0], "en");
+  assert.ok(fallback.includes('og:title" content="Visit 0 en"'));
+  assert.ok(
+    fallback.includes('twitter:description" content="Invitation summary"'),
   );
   const disabled = await head(keys[1], "en");
   assert.ok(
@@ -563,5 +658,30 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
     assert.equal(stale.status, 302);
     assert.equal(stale.headers.get("Location"), origin + "/project.png");
   }
+  // Duplicating gives the replacement a new key. The withdrawn invitation stays generic.
+  const newer = await state();
+  const copy = await json(
+    "/admin/tools/duplicate_booking_link",
+    { id, revision: newer.revision, request: crypto.randomUUID() },
+    owner,
+  );
+  const afterCopy = await state();
+  const duplicate = afterCopy.links.find((row) => row.id === copy.data.id);
+  assert.ok(duplicate && !keys.includes(duplicate.key));
+  assert.ok((await head(duplicate.key, "it")).includes("/project.png"));
+  await json(
+    "/admin/tools/set_booking_link_status",
+    {
+      id: copy.data.id,
+      enabled: true,
+      revision: afterCopy.revision,
+      request: crypto.randomUUID(),
+    },
+    owner,
+  );
+  const replacement = await head(duplicate.key, "it");
+  assert.ok(replacement.includes('og:title" content="Revised preview"'));
+  assert.ok(replacement.includes("/card/" + duplicate.key));
+  assert.ok((await head(keys[1], "it")).includes("/project.png"));
   assert.equal(outbound, crawlerRequests);
 });

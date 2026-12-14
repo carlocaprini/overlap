@@ -128,8 +128,15 @@ test("publication probes the configured origin and rejects incomplete readiness"
 test("publication resumes only the exact tested upload and refuses inherited release labels", async (t) => {
   // @ts-expect-error Release verification runs directly as an ES module.
   const { publish } = await import("../scripts/publish.mjs");
-  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } =
-    await import("node:fs");
+  const {
+    mkdtempSync,
+    mkdirSync,
+    writeFileSync,
+    readFileSync,
+    existsSync,
+    statSync,
+    rmSync,
+  } = await import("node:fs");
   const { tmpdir } = await import("node:os"),
     { join } = await import("node:path");
   const root = mkdtempSync(join(tmpdir(), "overlap-publisher-"));
@@ -153,45 +160,69 @@ test("publication resumes only the exact tested upload and refuses inherited rel
     uploads = 0,
     tags = 0,
     releases = 0;
+  const { random, validSetup } = await import("../src/runtime/security");
+  const credentials = {
+    OWNER_VERIFIER: "scrypt1." + random().slice(0, 22) + "." + random(),
+    CREDENTIAL_KEY: random(),
+    CAPABILITY_KEY: random(),
+    GOOGLE_CLIENT_ID: "sample-id",
+    GOOGLE_CLIENT_SECRET: random(),
+    TURNSTILE_SITE_KEY: "sample-key",
+    TURNSTILE_SECRET: random(),
+  };
+  const secrets = JSON.stringify(credentials);
+  let privatePath = "",
+    installedToken = "";
   const comments: { user: { id: number; type: string }; body: string }[] = [];
-  t.mock.method(globalThis, "fetch", async (raw: string) => {
-    const u = new URL(raw);
-    if (
-      u.hostname === "api.cloudflare.com" &&
-      u.pathname.endsWith("/deployments")
-    )
-      return Response.json({
-        success: true,
-        result: {
-          deployments: active
-            ? [{ versions: [{ version_id: active, percentage: 100 }] }]
-            : [],
-        },
-      });
-    if (u.hostname === "api.cloudflare.com" && u.pathname.endsWith("/versions"))
-      return Response.json({ success: true, result: { items: [] } });
-    if (
-      u.hostname === "api.cloudflare.com" &&
-      u.pathname.includes("/versions/")
-    )
-      return Response.json({
-        success: true,
-        result: {
-          id: active,
-          number: active === upload ? 1 : 2,
-          annotations: { "workers/tag": uploadMarker },
-        },
-      });
-    assert.equal(u.origin, origin);
-    if (u.pathname === "/api/v1/version")
-      return Response.json({ commit: sha, version, deployment: active });
-    if (u.pathname === "/api/v1/readiness")
-      return Response.json({ ready, schema: 3 });
-    if (u.pathname === "/api/v1/admin/state")
-      return new Response(null, { status: 401 });
-    assert.equal(u.pathname, "/");
-    return new Response("Overlap");
-  });
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (raw: string, init?: RequestInit) => {
+      const u = new URL(raw);
+      if (
+        u.hostname === "api.cloudflare.com" &&
+        u.pathname.endsWith("/deployments")
+      )
+        return Response.json({
+          success: true,
+          result: {
+            deployments: active
+              ? [{ versions: [{ version_id: active, percentage: 100 }] }]
+              : [],
+          },
+        });
+      if (
+        u.hostname === "api.cloudflare.com" &&
+        u.pathname.endsWith("/versions")
+      )
+        return Response.json({ success: true, result: { items: [] } });
+      if (
+        u.hostname === "api.cloudflare.com" &&
+        u.pathname.includes("/versions/")
+      )
+        return Response.json({
+          success: true,
+          result: {
+            id: active,
+            number: active === upload ? 1 : 2,
+            annotations: { "workers/tag": uploadMarker },
+          },
+        });
+      assert.equal(u.origin, origin);
+      if (u.pathname === "/api/v1/version")
+        return Response.json({ commit: sha, version, deployment: active });
+      if (u.pathname === "/api/v1/readiness") {
+        const expected = new Headers(init?.headers).get("Authorization");
+        if (!installedToken || expected !== "Bearer " + installedToken)
+          return new Response(null, { status: 401 });
+        return Response.json({ ready, schema: 3 });
+      }
+      if (u.pathname === "/api/v1/admin/state")
+        return new Response(null, { status: 401 });
+      assert.equal(u.pathname, "/");
+      return new Response("Overlap");
+    },
+  );
   const run = (
     bin: string,
     args: string[],
@@ -199,6 +230,16 @@ test("publication resumes only the exact tested upload and refuses inherited rel
   ) => {
     if (bin === "git") return sha;
     if (bin.endsWith("/wrangler")) {
+      assert.ok(args.includes("--secrets-file"));
+      privatePath = args[args.indexOf("--secrets-file") + 1];
+      assert.equal(statSync(privatePath).mode & 0o777, 0o600);
+      const installed = JSON.parse(readFileSync(privatePath, "utf8"));
+      assert.deepEqual(installed, {
+        ...credentials,
+        READINESS_TOKEN: "sample",
+      });
+      assert.ok(validSetup(installed));
+      installedToken = installed.READINESS_TOKEN;
       uploadMarker = args[args.indexOf("--tag") + 1];
       active = upload;
       uploads++;
@@ -259,7 +300,7 @@ test("publication resumes only the exact tested upload and refuses inherited rel
       return JSON.stringify({ isDraft: false, tagName: "v" + version });
     throw Error("Unexpected command");
   };
-  const attempt = (workflowSha = sha) =>
+  const attempt = (workflowSha = sha, firstBindings = secrets) =>
     publish({
       env: {
         ...env,
@@ -269,6 +310,7 @@ test("publication resumes only the exact tested upload and refuses inherited rel
         PUBLIC_ORIGIN: origin,
         WORKER_NAME: worker,
         PREVIOUS_VERSION: "first",
+        FIRST_INSTALL_BINDINGS: firstBindings,
         CLOUDFLARE_ACCOUNT_ID: "f".repeat(32),
         READINESS_TOKEN: "sample",
       },
@@ -276,7 +318,19 @@ test("publication resumes only the exact tested upload and refuses inherited rel
       root,
       run,
     });
+  for (const invalid of [
+    "",
+    "{}",
+    JSON.stringify({
+      ...credentials,
+      CAPABILITY_KEY: credentials.CREDENTIAL_KEY,
+    }),
+  ])
+    await assert.rejects(attempt(sha, invalid), /first-install bindings/);
+  assert.equal(uploads, 0);
+  assert.equal(comments.length, 0);
   await assert.rejects(attempt(), /receipt unavailable/);
+  assert.equal(existsSync(privatePath), false);
   assert.equal(comments.length, 1);
   assert.equal(uploads, 1);
   main = "b".repeat(40);

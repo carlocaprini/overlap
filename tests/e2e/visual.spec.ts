@@ -833,6 +833,9 @@ test("an interrupted exchange never falls back to another managed appointment", 
   await page.reload();
   await expect(page.getByText(/Open the management link/)).toBeVisible();
   await expect(
+    page.getByRole("button", { name: "Retry", exact: true }),
+  ).toHaveCount(0);
+  await expect(
     page.getByRole("button", { name: "Cancel booking" }),
   ).toHaveCount(0);
   expect(reads).toEqual(["appointment-a"]);
@@ -909,4 +912,53 @@ test("earliest search follows local midnight and both invitation texts remain av
   await expect(
     page.locator("details").getByText("Welcome to the studio"),
   ).toBeVisible();
+});
+
+test("host review with a ready conference allows a guest to refresh the same appointment", async ({
+  page,
+}) => {
+  const receipt = {
+    id: "original",
+    link: "example",
+    version: 1,
+    duration: 30,
+    start: Date.now() + 86400000,
+    revision: 1,
+    csrf: "proof",
+    conference: "ready",
+    state: "needs_review",
+    operation: { id: "move", phase: "review", kind: "move" },
+  };
+  let resolved = false,
+    writes = 0;
+  await page.route("**/api/v1/manage/**", async (route) => {
+    const req = route.request();
+    if (req.method() !== "GET") writes++;
+    expect(new URL(req.url()).search).toBe("?booking=original");
+    return route.fulfill({
+      json: resolved
+        ? {
+            ...receipt,
+            version: 2,
+            state: "confirmed",
+            operation: { ...receipt.operation, phase: "failed" },
+          }
+        : receipt,
+    });
+  });
+  await page.goto("/manage?booking=original&lang=it");
+  await expect(
+    page.getByRole("heading", { name: /in verifica con l'organizzatore/ }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /gestisci|annulla/i }),
+  ).toHaveCount(0);
+  resolved = true;
+  await page
+    .getByRole("button", { name: "Aggiorna lo stato della prenotazione" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Prenotazione confermata" }),
+  ).toBeVisible();
+  expect(writes).toBe(0);
 });

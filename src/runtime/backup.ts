@@ -1,4 +1,4 @@
-import { emptyInstallation } from "./archive";
+import { emptyInstallation, quarantineRow } from "./archive";
 import { z } from "zod";
 import { fileSchema } from "../domain/config";
 import type { Store } from "./db";
@@ -84,17 +84,7 @@ export async function backupOperation(
         .rows<{ name: string }>("PRAGMA table_info(" + t + ")")
         .map((c) => c.name);
       for (const row of backup.snapshot[t] ?? []) {
-        if (t === "audit") row.error ??= "";
-        if (t === "bookings")
-          Object.assign(row, {
-            manage: "",
-            status: "",
-            salt: "",
-            guest: "{}",
-            meet: "",
-          });
-        if (t === "ops" && !["done", "failed"].includes(String(row.phase)))
-          row.phase = "review";
+        quarantineRow(t, row);
         db.run(
           "INSERT INTO " +
             t +

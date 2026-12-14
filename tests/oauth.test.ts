@@ -195,6 +195,16 @@ test("an explicitly reduced refresh scope fences public availability until renew
   const service = new Connections(db, env, (d) =>
     ledger.requiredSourceFailed(d),
   );
+
+  const { Ledger } = await import("../src/runtime/bookings");
+  const ledger = new Ledger(
+    db,
+    env.CAPABILITY_KEY,
+    env.PUBLIC_ORIGIN,
+    (d) => service.provider(d),
+    async () => {},
+  );
+
   const sources = [{ id: "calendar", label: "Team", owner: true }];
   await service.connect(
     "google",
@@ -211,14 +221,6 @@ test("an explicitly reduced refresh scope fences public availability until renew
     icloud: [],
   };
   db.save(file, revision, "owner", "select");
-  const { Ledger } = await import("../src/runtime/bookings");
-  const ledger = new Ledger(
-    db,
-    env.CAPABILITY_KEY,
-    env.PUBLIC_ORIGIN,
-    (d) => service.provider(d),
-    async () => {},
-  );
   let reads = 0,
     refreshes = 0;
   t.mock.method(globalThis, "fetch", async (raw: string, init: RequestInit) => {

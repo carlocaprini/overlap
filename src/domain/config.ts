@@ -193,12 +193,24 @@ export function emptyConfig(): Config {
 export function translate(link: Link, lang: Locale) {
   const local = link.text[lang],
     other = link.text[lang === "en" ? "it" : "en"];
-  return Object.fromEntries(
+  const copy = Object.fromEntries(
     Object.entries(local).map(([k, v]) => [
       k,
       v || other[k as keyof typeof other] || "",
     ]),
   ) as Record<keyof typeof local, string>;
+  // Prefer presentation in the requested language before borrowing another locale.
+  return {
+    ...copy,
+    socialTitle:
+      local.socialTitle || local.title || copy.socialTitle || copy.title,
+    socialDescription:
+      local.socialDescription ||
+      local.description ||
+      copy.socialDescription ||
+      copy.description,
+    imageAlt: local.imageAlt || local.title || copy.imageAlt || copy.title,
+  };
 }
 export function mergePatch(original: unknown, patch: unknown): unknown {
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) return patch;

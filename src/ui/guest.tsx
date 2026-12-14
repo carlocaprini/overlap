@@ -942,16 +942,18 @@ export function Guest({
           {error && (
             <Notice>
               {showError()}{" "}
-              <button
-                disabled={busy}
-                onClick={() =>
-                  pendingChange.current
-                    ? void act(recoverChange)
-                    : setAttempt((a) => a + 1)
-                }
-              >
-                {t("Retry", "Riprova")}
-              </button>
+              {!(manage && error === "unauthorized" && !fragment.current) && (
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    pendingChange.current
+                      ? void act(recoverChange)
+                      : setAttempt((a) => a + 1)
+                  }
+                >
+                  {t("Retry", "Riprova")}
+                </button>
+              )}
             </Notice>
           )}
           {checkingChange ? null : (statusPage || manage || recovering) &&
@@ -994,13 +996,17 @@ export function Guest({
                   ? t("Booking confirmed", "Prenotazione confermata")
                   : receipt.state === "cancelled"
                     ? t("Booking cancelled", "Prenotazione annullata")
-                    : receipt.state === "pending" ||
-                        receipt.state === "needs_review"
-                      ? t("Checking your booking", "Verifica in corso")
-                      : t(
-                          "Booking unavailable",
-                          "Prenotazione non disponibile",
-                        )}
+                    : receipt.state === "needs_review"
+                      ? t(
+                          "The host is reviewing your booking",
+                          "La prenotazione è in verifica con l'organizzatore",
+                        )
+                      : receipt.state === "pending"
+                        ? t("Checking your booking", "Verifica in corso")
+                        : t(
+                            "Booking unavailable",
+                            "Prenotazione non disponibile",
+                          )}
               </h2>
               {receipt.start && (
                 <p>
@@ -1014,11 +1020,40 @@ export function Guest({
                         "The requested change did not complete.",
                         "La modifica richiesta non è stata completata.",
                       )
-                    : t(
-                        "Your request is being checked.",
-                        "La richiesta è in verifica.",
-                      )}
+                    : receipt.operation.phase === "review"
+                      ? t(
+                          "Check the status here for the host’s decision.",
+                          "Controlla qui lo stato per conoscere l’esito della verifica.",
+                        )
+                      : t(
+                          "Your request is being checked.",
+                          "La richiesta è in verifica.",
+                        )}
                 </Notice>
+              )}
+              {(receipt.state === "needs_review" ||
+                receipt.operation?.phase === "review") && (
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    void act(async () => {
+                      const epoch = ++receiptEpoch.current;
+                      const latest = await api<Receipt>(
+                        manage ? managePath("status") : receiptPath(),
+                      );
+                      if (
+                        epoch === receiptEpoch.current &&
+                        !pendingChange.current
+                      )
+                        finishChange(latest);
+                    })
+                  }
+                >
+                  {t(
+                    "Refresh booking status",
+                    "Aggiorna lo stato della prenotazione",
+                  )}
+                </button>
               )}
               {receipt.state === "confirmed" && (
                 <>

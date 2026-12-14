@@ -160,10 +160,23 @@ test("owner idle and absolute deadlines, verifier rotation and MCP expiry reject
   const expiredLogs = await knownDenials();
   assert.equal(expiredLogs.length, 1);
   assert.equal(expiredLogs[0].action, "token_authentication");
-  await db.exec(
-    "UPDATE tokens SET expires=?,revoked=1 WHERE id=?",
-    now + 1000,
-    grant.id,
+  await db.exec("UPDATE tokens SET expires=? WHERE id=?", now + 1000, grant.id);
+  for (const id of [grant.id, grant.id, crypto.randomUUID()])
+    assert.equal(
+      (await send("/api/v1/admin/revoke", { id }, owner)).status,
+      200,
+    );
+  assert.equal(
+    (await db.exec("SELECT revoked FROM tokens WHERE id=?", grant.id))[0]
+      .revoked,
+    1,
+  );
+  const revocations = await (
+    await send("/api/v1/admin/activity?action=revoke_token", undefined, owner)
+  ).json();
+  assert.deepEqual(
+    revocations.map((row) => [row.resource, row.outcome]),
+    [[grant.id, "success"]],
   );
   await db.exec(
     "UPDATE audit SET at=? WHERE actor=? AND outcome='denied'",

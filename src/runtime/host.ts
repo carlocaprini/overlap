@@ -609,8 +609,12 @@ export class HostObject extends DurableObject<Env> {
       if (p === "/admin/revoke") {
         const id = z.uuid().parse(v.id);
         this.db.tx(() => {
-          this.db.run("UPDATE tokens SET revoked=1 WHERE id=?", id);
-          this.db.audit("owner", "revoke_token", id);
+          const changed = this.db.one(
+            "UPDATE tokens SET revoked=1 WHERE id=? AND revoked=0 AND expires>? RETURNING id",
+            id,
+            Date.now(),
+          );
+          if (changed) this.db.audit("owner", "revoke_token", id);
         });
         return json({ ok: true });
       }
@@ -949,10 +953,18 @@ export class HostObject extends DurableObject<Env> {
       Math.abs(midnight(from, tz) - Date.now()) <= 92 * day,
       "invalid_range",
     );
-    return this.ledger.available(
-      id,
-      [midnight(from, tz), midnight(from.add({ days: 7 }), tz)],
-      moving,
-    );
+    const range: [number, number] = [
+      midnight(from, tz),
+      midnight(from.add({ days: 7 }), tz),
+    ];
+    return this.ledger.available(id, range, moving).catch((error: unknown) => {
+      if (
+        error instanceof Fault &&
+        ["paused", "stale_revision", "availability_busy"].includes(error.code)
+      )
+        throw error;
+      // Provider status and payload limits describe upstream coverage.
+      throw new Fault("unavailable", 503);
+    });
   }
 }

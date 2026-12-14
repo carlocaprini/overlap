@@ -601,7 +601,14 @@ export class Ledger {
             "UPDATE bookings SET state='needs_review' WHERE id=?",
             b.id,
           );
-          this.db.audit(o.actor, o.kind, b.id, "review", id);
+          this.db.audit(
+            o.actor,
+            o.kind,
+            b.id,
+            "review",
+            id,
+            "prior_event_changed",
+          );
           return;
         }
         if (
