@@ -1,3 +1,4 @@
+import { discardExport, exportBackup } from "./archive";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { type Host, type Config } from "../domain/config";
 import { scopes, type Scope } from "../domain/scopes";
@@ -664,7 +665,11 @@ function Activity() {
 }
 function download(name: string, data: unknown) {
   const u = URL.createObjectURL(
-      new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),
+      data instanceof Blob
+        ? data
+        : new Blob([JSON.stringify(data, null, 2)], {
+            type: "application/json",
+          }),
     ),
     a = document.createElement("a");
   a.href = u;
@@ -673,6 +678,7 @@ function download(name: string, data: unknown) {
   setTimeout(() => URL.revokeObjectURL(u), 500);
 }
 function ConfigFiles({ state, post }: { state: State; post: Post }) {
+  const [exporting, setExporting] = useState(false);
   const [file, setFile] = useState(""),
     [checked, setChecked] = useState(""),
     [validatedRevision, setValidatedRevision] = useState(0),
@@ -714,15 +720,24 @@ function ConfigFiles({ state, post }: { state: State; post: Post }) {
     }
   };
   async function exportArchive() {
-    const { manifest, pages } = await part("export-start", {});
-    const chunks: string[] = [];
-    for (let page = 0; page < pages; page++) {
-      setMsg("Exporting part " + (page + 1) + " of " + pages);
-      chunks.push((await part("export-page", { manifest, page })).envelope);
+    if (exporting) return;
+    setExporting(true);
+    try {
+      await exportBackup(part, setMsg, (blob) =>
+        download("overlap-backup.json", blob),
+      );
+      setMsg("Backup downloaded.");
+    } catch (error) {
+      setMsg(
+        error instanceof ApiError && error.code === "archive_expired"
+          ? "The server snapshot expired. Discard the unfinished download to start again."
+          : error instanceof Error && error.message === "archive_in_use"
+            ? "Another tab is exporting this backup."
+            : "Export interrupted. Resume the download in this browser after service recovers.",
+      );
+    } finally {
+      setExporting(false);
     }
-    download("overlap-backup.json", { version: 2, manifest, chunks });
-    await part("export-end", { manifest });
-    setMsg("Backup downloaded.");
   }
   async function importArchive(f: File) {
     const data = JSON.parse(await f.text());
@@ -785,14 +800,19 @@ function ConfigFiles({ state, post }: { state: State; post: Post }) {
           Inspect original event and calendar identities
         </a>
       )}
-      <button
-        onClick={() =>
-          void exportArchive().catch(() =>
-            setMsg("Backup interrupted. Start a new export."),
-          )
-        }
-      >
+      <button disabled={exporting} onClick={() => void exportArchive()}>
         Download encrypted backup
+      </button>
+      <button
+        disabled={exporting}
+        onClick={() => {
+          if (confirm("Discard encrypted download progress in this browser?"))
+            void discardExport()
+              .then(() => setMsg("Download progress cleared."))
+              .catch(() => setMsg("Close other export tabs and retry."));
+        }}
+      >
+        Discard unfinished download
       </button>
       <Field label="Restore to an empty, isolated installation">
         <input

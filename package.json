@@ -11,10 +11,11 @@
     "lint": "eslint src scripts tests",
     "test": "node --import tsx --test tests/*.test.ts",
     "test:browser": "playwright test",
-    "check": "npm run check:public && npm run typecheck && npm run lint && npm test && npm run build && npm run test:browser",
+    "check": "npm run check:public && npm run typecheck && npm run lint && npm test && npm run build && npm run test:worker && npm run test:browser",
     "version:prepare": "changeset version && npm install --package-lock-only --ignore-scripts",
     "benchmark": "node --import tsx scripts/benchmark.ts",
-    "check:public": "node scripts/public-content.mjs"
+    "check:public": "node scripts/public-content.mjs",
+    "test:worker": "node --import tsx --test tests/integration/*.test.mjs"
   },
   "dependencies": {
     "@fontsource-variable/dm-sans": "5.3.1",
@@ -39,6 +40,7 @@
     "@types/react-dom": "19.3.0",
     "eslint": "10.17.0",
     "fast-check": "4.11.0",
+    "miniflare": "5.20261208.1",
     "prettier": "3.10.2",
     "tsx": "4.23.16",
     "typescript": "6.0.3",

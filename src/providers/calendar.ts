@@ -350,24 +350,31 @@ function transparent(c: ICAL.Component) {
     c.getFirstPropertyValue("transp") === "TRANSPARENT"
   );
 }
+function durationEnd(
+  at: ICAL.Time,
+  duration: ICAL.Duration,
+  startZone: string,
+) {
+  const finish = at.clone();
+  check(!duration.isNegative, "incomplete_busy", 503);
+  finish.adjust(duration.weeks * 7 + duration.days, 0, 0, 0);
+  return (
+    epoch(finish, startZone) +
+    (duration.hours * 3600 + duration.minutes * 60 + duration.seconds) * 1000
+  );
+}
 function occurrenceEnd(
   c: ICAL.Component,
   e: ICAL.Event,
   at: ICAL.Time,
   startZone: string,
 ) {
-  const endZone = clockZone(c, "dtend", startZone);
+  const masterZone = clockZone(c, "dtstart", startZone);
+  const endZone = clockZone(c, "dtend", masterZone);
   const duration = c.getFirstPropertyValue("duration") as ICAL.Duration | null;
 
+  if (duration) return durationEnd(at, duration, startZone);
   const finish = at.clone();
-  if (duration) {
-    check(!duration.isNegative, "incomplete_busy", 503);
-    finish.adjust(duration.weeks * 7 + duration.days, 0, 0, 0);
-    return (
-      epoch(finish, startZone) +
-      (duration.hours * 3600 + duration.minutes * 60 + duration.seconds) * 1000
-    );
-  }
   if (at.isDate) {
     finish.addDuration(e.duration);
     return epoch(finish, endZone);
@@ -375,7 +382,7 @@ function occurrenceEnd(
   return (
     epoch(at, startZone) +
     epoch(e.endDate, endZone) -
-    epoch(e.startDate, startZone)
+    epoch(e.startDate, masterZone)
   );
 }
 export function expandedBusy(
@@ -446,6 +453,31 @@ export function expandedBusy(
         skip.add(epoch(value, prop.getFirstParameter("tzid") || startZone));
       }
     }
+    // Evaluate explicit periods before the zero-duration master shortcut. The
+    // recurrence iterator handles rule starts, while RDATE may carry its own end.
+    const explicitStarts = new Set<number>();
+    for (const prop of c.getAllProperties("rdate")) {
+      const tz = prop.getFirstParameter("tzid") || startZone;
+
+      for (const value of prop.getValues()) {
+        check(--remaining >= 0, "recurrence_limit", 503);
+        const period = value instanceof ICAL.Period ? value : null;
+        const at = period ? period.start : value;
+        check(at instanceof ICAL.Time, "unsupported_recurrence", 503);
+        const a = epoch(at, tz);
+        if (skip.has(a)) continue;
+        const b = period
+          ? period.end
+            ? epoch(period.end, tz)
+            : durationEnd(at, period.duration, tz)
+          : occurrenceEnd(c, e, at, tz);
+        if (period || b !== a) append(a, b);
+        explicitStarts.add(a);
+      }
+
+      c.removeProperty(prop);
+    }
+    for (const a of explicitStarts) skip.add(a);
     if (
       !e.startDate.isDate &&
       !c.hasProperty("dtend") &&
@@ -488,7 +520,7 @@ export function expandedBusy(
       skip.add(a);
     }
   }
-  return out;
+  return out.sort(([a], [b]) => a - b);
 }
 export class Apple {
   constructor(

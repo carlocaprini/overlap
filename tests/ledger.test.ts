@@ -358,7 +358,7 @@ test("conditional failures and authoritative tombstones reconcile once against t
       assert.ok(wakeups.some((at) => at <= Date.now() + 1500));
     }
 });
-test("provider retry-after persists the observation deadline without spending attempts", async () => {
+test("provider retry-after persists a bounded observation deadline and later recovers", async (t) => {
   const { payload } = await import("../src/providers/calendar");
   const { ledger, provider, input } = fixture();
   const r = await ledger.submit(input(), "g", "s", ok),
@@ -379,12 +379,22 @@ test("provider retry-after persists the observation deadline without spending at
     );
   const op = ledger.operation(result.operation)!;
   assert.equal(op.phase, "intent");
-  assert.equal(op.attempt, 0);
+  assert.equal(op.attempt, 1);
   assert.ok(op.due >= started + 7200000);
   await ledger.reconcile(op.id);
   assert.equal(ledger.operation(op.id)?.fence, op.fence);
+  let now = op.due;
+  t.mock.method(Date, "now", () => now);
+  while (ledger.operation(op.id)!.phase === "intent") {
+    await ledger.execute(op.id);
+    const current = ledger.operation(op.id)!;
+    assert.ok(current.due >= now + 7200000);
+    now = current.due;
+  }
+  assert.equal(ledger.operation(op.id)?.phase, "review");
+  assert.equal(ledger.operation(op.id)?.attempt, 8);
   provider.observe = observe;
-  await ledger.execute(op.id);
+  await ledger.reconcile(op.id);
   assert.equal(ledger.operation(op.id)?.phase, "done");
 });
 test("an older provider read cannot refill the cache across verified cancellation", async () => {
@@ -420,4 +430,115 @@ test("an older provider read cannot refill the cache across verified cancellatio
   await assert.rejects(old, /stale_revision/);
   assert.deepEqual((await ledger.available(id, range)).slots, [b.start]);
   assert.equal(calls, 2);
+});
+test("definitive dispatch rejections survive an overlapping observation", async () => {
+  const { RejectedWrite } = await import("../src/providers/calendar");
+  for (const kind of ["create", "move", "cancel", "repair"] as const) {
+    const { db, ledger, input, provider } = fixture();
+    const previous =
+      kind === "create" ? null : await ledger.submit(input(), "g", "s", ok);
+    const m = previous
+      ? {
+          ...input(90),
+          kind,
+          booking: previous.id,
+          version: ledger.booking(previous.id)!.version,
+        }
+      : input();
+    let entered!: () => void, release!: () => void;
+    const active = new Promise<void>((r) => {
+        entered = r;
+      }),
+      wait = new Promise<void>((r) => {
+        release = r;
+      });
+    provider.beforeWrite = async () => {
+      entered();
+      await wait;
+      throw new RejectedWrite("write_rejected", 409);
+    };
+    const result = ledger.submit(m, "g", "s", ok);
+    await active;
+    await ledger.reconcile(m.request);
+    release();
+    const failed = await result;
+    assert.equal(failed.phase, "failed");
+    await ledger.reconcile(m.request);
+    assert.equal(
+      ledger.booking(failed.id)?.state,
+      previous ? "confirmed" : "failed",
+    );
+    assert.equal(db.rows("SELECT * FROM holds").length, previous ? 1 : 0);
+    assert.equal(provider.writes, previous ? 2 : 1);
+  }
+});
+test("late Meet observations cannot undo redaction", async () => {
+  const { db, ledger, input, provider } = fixture();
+  const r = await ledger.submit(input(), "g", "s", ok),
+    b = ledger.booking(r.id)!;
+  let entered!: () => void, release!: () => void;
+  const active = new Promise<void>((r) => {
+      entered = r;
+    }),
+    wait = new Promise<void>((r) => {
+      release = r;
+    });
+  const observe = provider.observe.bind(provider);
+  provider.observe = async (i) => {
+    const e = await observe(i);
+    entered();
+    await wait;
+    return { ...e!, meet: "https://meet.google.com/aaa-bbbb-ccc" };
+  };
+  db.run("UPDATE bookings SET ended=1,start=1 WHERE id=?", b.id);
+  // Return the matching historical interval from the synthetic observation.
+  const e = provider.events.get(b.event)!;
+  e.start = 1;
+  e.end = 1 + b.duration * 60000;
+  const poll = ledger.pollConference(b.id);
+  await active;
+  ledger.redact(b.id, "owner");
+  release();
+  await poll;
+  assert.equal(ledger.booking(b.id)?.meet, "");
+  assert.equal(ledger.booking(b.id)?.guest, "{}");
+  assert.equal(db.rows("SELECT 1 FROM conference").length, 0);
+});
+test("two distinct invitation policies serialize overlap, buffers, adjacency and host capacity", async () => {
+  for (const [offset, buffer, limit, expected] of [
+    [15, 0, 0, 1],
+    [30, 15, 0, 1],
+    [30, 0, 0, 2],
+    [120, 0, 1, 1],
+  ]) {
+    const { db, ledger, input, provider, id } = fixture(),
+      { file, revision } = db.config();
+    const second = crypto.randomUUID();
+    const another = structuredClone(file.links[0].config);
+    another.duration = 15;
+    file.links[0].config.after = buffer;
+    if (limit) file.host.schedule.limits.weekCount = limit;
+    file.links.push({ id: second, config: another });
+    db.save(file, revision, "owner", "second_link");
+    const a = input(),
+      b = { ...input(offset), link: second };
+    const outcomes = await Promise.allSettled([
+      ledger.submit(a, "first", "a", ok),
+      ledger.submit(b, "second", "b", ok),
+    ]);
+    assert.equal(
+      outcomes.filter(
+        (r) => r.status === "fulfilled" && r.value.phase === "done",
+      ).length,
+      expected,
+    );
+    assert.equal(provider.writes, expected);
+    const holds = db.rows<{ link: string }>("SELECT link FROM holds");
+    assert.equal(holds.length, expected);
+    if (expected === 2)
+      assert.deepEqual(
+        new Set(holds.map((row) => row.link)),
+        new Set([id, second]),
+      );
+  }
 });

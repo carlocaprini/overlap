@@ -70,7 +70,16 @@ export async function backupOperation(
     file.host.calendars = { destination: null, google: [], icloud: [] };
     for (const row of file.links) row.config.enabled = false;
     db.save(file, 1, "owner", "restore");
-    for (const t of ["destinations", "bookings", "holds", "ops"] as const) {
+    for (const t of [
+      "destinations",
+      "bookings",
+      "holds",
+      "ops",
+      "conference",
+      "requests",
+      "audit",
+    ] as const) {
+      if (t === "audit" && backup.snapshot.audit) db.run("DELETE FROM audit");
       const cols = db
         .rows<{ name: string }>("PRAGMA table_info(" + t + ")")
         .map((c) => c.name);

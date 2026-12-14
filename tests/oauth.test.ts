@@ -148,3 +148,37 @@ test("read-only reconnect preserves the existing write grant while an expired op
   );
   assert.equal(service.row("google")!.secret, previous.secret);
 });
+test("transient refresh outages preserve grant health and retry deadlines; invalid_grant requires consent", async (t) => {
+  const db = store(),
+    env = {
+      PUBLIC_ORIGIN: "https://example.invalid",
+      CAPABILITY_KEY: random(),
+      CREDENTIAL_KEY: random(),
+    };
+  const service = new Connections(db, env);
+  await service.connect(
+    "google",
+    "account",
+    { refresh: "original", write: true },
+    [],
+    0,
+    () => {},
+  );
+  let calls = 0,
+    now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "fetch", async () =>
+    ++calls === 1
+      ? new Response(null, { status: 503, headers: { "Retry-After": "120" } })
+      : Response.json({ error: "invalid_grant" }, { status: 400 }),
+  );
+  await assert.rejects(service.google(), /provider_unavailable/);
+  assert.equal(service.row("google")?.health, "unavailable");
+  const fresh = new Connections(db, env);
+  await assert.rejects(fresh.google(), /provider_unavailable/);
+  assert.equal(calls, 1);
+  now += 120001;
+  await assert.rejects(fresh.google(), /invalid_grant/);
+  assert.equal(fresh.row("google")?.health, "reauth_required");
+  assert.equal(calls, 2);
+});

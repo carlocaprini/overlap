@@ -43,6 +43,9 @@ export class Store {
         "unsupported_schema",
         503,
       );
+      this.run(
+        "CREATE TABLE IF NOT EXISTS provider_backoff(provider TEXT PRIMARY KEY,generation INTEGER NOT NULL,until INTEGER NOT NULL)",
+      );
       if (version === 3) return;
       this.run(
         "CREATE TABLE IF NOT EXISTS destinations(id TEXT PRIMARY KEY,account TEXT NOT NULL,calendar TEXT NOT NULL)",

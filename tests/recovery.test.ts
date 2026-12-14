@@ -15,6 +15,10 @@ test("restore preserves uncertain holds in isolation without restoring access, P
   provider.uncertain = true;
   const m = input(),
     pending = await ledger.submit(m, "draft", "status", ok);
+  db.run("INSERT INTO conference VALUES(?, 'pending', 2, 300)", pending.id);
+  db.run(
+    "INSERT INTO requests VALUES('example-request','owner','fingerprint','{}')",
+  );
   const { envelope } = await backupOperation(db, env, "/admin/backup", {}, ok);
   assert.ok(envelope && !envelope.includes("example.invalid"));
   const dest = store();
@@ -44,6 +48,18 @@ test("restore preserves uncertain holds in isolation without restoring access, P
     ok,
   );
   assert.ok(result.quarantined);
+  assert.deepEqual(
+    dest.rows("SELECT * FROM audit ORDER BY id"),
+    db.rows("SELECT * FROM audit ORDER BY id"),
+  );
+  assert.deepEqual(
+    dest.rows("SELECT * FROM conference"),
+    db.rows("SELECT * FROM conference"),
+  );
+  assert.deepEqual(
+    dest.rows("SELECT * FROM requests"),
+    db.rows("SELECT * FROM requests"),
+  );
   assert.equal(dest.config().file.host.paused, true);
   assert.equal(dest.rows("SELECT * FROM holds").length, 1);
   assert.equal(dest.rows("SELECT * FROM tokens").length, 0);

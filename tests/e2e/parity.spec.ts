@@ -3,6 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Link } from "../../src/domain/config";
 
+test.use({ locale: "it-IT" });
 test("every link field survives editor, configuration file and scoped MCP round trips", async ({
   page,
   baseURL,
@@ -110,7 +111,9 @@ test("every link field survives editor, configuration file and scoped MCP round 
     .locator("fieldset")
     .getByRole("button", { name: "Add window" })
     .click();
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
   await button("Preview guest experience").click();
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
   await page.getByLabel("Start interval (min)").fill("-1");
   await expect(
     page.getByText("Check the invitation fields to preview this draft."),
@@ -126,6 +129,7 @@ test("every link field survives editor, configuration file and scoped MCP round 
     work = await page.locator(".preview .guest-work").boundingBox();
   expect(work!.y).toBeGreaterThanOrEqual(summary!.y + summary!.height);
   await button("Close guest preview").click();
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
   await button("Save invitation").click();
   await expect(
     page.getByRole("heading", { name: config.text.en.title }),
@@ -216,4 +220,68 @@ test("every link field survives editor, configuration file and scoped MCP round 
   expect(
     (await read()).links.find((l: { id: string }) => l.id === link.id).config,
   ).toEqual(changed);
+});
+
+test("an interrupted encrypted backup resumes in the same browser across sign-in and quota recovery", async ({
+  page,
+}) => {
+  await page.goto("/admin");
+  await page
+    .getByLabel("Owner password")
+    .fill(process.env.OVERLAP_TEST_PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page
+    .getByRole("button", { name: "Configuration", exact: true })
+    .click();
+  let starts = 0,
+    quotaAvailable = false,
+    ends = 0;
+  const pages: number[] = [];
+  await page.route("**/api/v1/admin/archive/*", (r) => {
+    const action = new URL(r.request().url()).pathname.split("/").pop(),
+      body = r.request().postDataJSON();
+    if (action === "export-start") {
+      starts++;
+      return r.fulfill({ json: { manifest: "encrypted-manifest", pages: 3 } });
+    }
+    expect(body.manifest).toBe("encrypted-manifest");
+    if (action === "export-end") {
+      ends++;
+      return r.fulfill({ json: { complete: true } });
+    }
+    expect(action).toBe("export-page");
+    pages.push(body.page);
+    if (body.page === 1 && !quotaAvailable)
+      return r.fulfill({ status: 503, json: { error: "unavailable" } });
+    return r.fulfill({ json: { envelope: "encrypted-page-" + body.page } });
+  });
+  const button = page.getByRole("button", {
+    name: "Download encrypted backup",
+  });
+  await button.click();
+  await expect(page.getByText(/Resume the download/)).toBeVisible();
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.reload();
+  await page
+    .getByLabel("Owner password")
+    .fill(process.env.OVERLAP_TEST_PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page
+    .getByRole("button", { name: "Configuration", exact: true })
+    .click();
+  quotaAvailable = true;
+  const file = page.waitForEvent("download");
+  await button.click();
+  const stream = await (await file).createReadStream();
+  const chunks = [];
+  for await (const chunk of stream!) chunks.push(chunk);
+  expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual({
+    version: 2,
+    manifest: "encrypted-manifest",
+    chunks: ["encrypted-page-0", "encrypted-page-1", "encrypted-page-2"],
+  });
+  await expect(page.getByText("Backup downloaded.")).toBeVisible();
+  expect(starts).toBe(1);
+  expect(ends).toBe(1);
+  expect(pages).toEqual([0, 1, 1, 2]);
 });

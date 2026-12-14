@@ -70,7 +70,9 @@ export class HostObject extends DurableObject<Env> {
       ctx.storage.transactionSync(fn),
     );
     this.db.migrate();
-    this.connections = new Connections(this.db, env);
+    this.connections = new Connections(this.db, env, () =>
+      this.ledger.invalidate(),
+    );
     this.ledger = new Ledger(
       this.db,
       env.CAPABILITY_KEY,
@@ -750,7 +752,11 @@ export class HostObject extends DurableObject<Env> {
         headers: { ...baseHeaders, Location: url.origin + "/project.png" },
       });
     if (!match && get && p.startsWith("/card/")) return fallbackCard();
-    check(match, "not_found", 404);
+    check(
+      match && (match[1] === "invites" || (get && !match[3])),
+      "not_found",
+      404,
+    );
     const l = this.db.one<{ id: string }>(
       "SELECT id FROM shares WHERE key=?",
       match[2],
@@ -760,7 +766,13 @@ export class HostObject extends DurableObject<Env> {
     const { file, revision } = this.db.config(),
       link = file.links.find((x) => x.id === l.id)?.config;
     if (!link?.enabled && get && match[1] === "card") return fallbackCard();
-    check(link?.enabled, "unavailable", 404);
+    check(
+      link &&
+        (link.enabled ||
+          (!get && match[1] === "invites" && match[3] === "book")),
+      "unavailable",
+      404,
+    );
     const lang = locale
         .catch(link.shareLocale)
         .parse(url.searchParams.get("lang")),
@@ -822,7 +834,9 @@ export class HostObject extends DurableObject<Env> {
         { challenge, ...input } = v,
         m = mutation.parse(input);
       check(m.kind === "create" && m.link === l.id, "invalid_request");
-      if (!this.ledger.operation(m.request) && !this.connections.synthetic) {
+      const replay = this.ledger.operation(m.request);
+      check(link.enabled || replay, "unavailable", 404);
+      if (!replay && !this.connections.synthetic) {
         check(
           this.env.TURNSTILE_SECRET &&
             typeof challenge === "string" &&

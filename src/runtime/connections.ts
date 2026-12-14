@@ -1,5 +1,6 @@
 import {
   Apple,
+  ProviderThrottle,
   Google,
   payload,
   remote,
@@ -10,7 +11,15 @@ import {
   type Source,
 } from "../providers/calendar";
 import type { Interval } from "../domain/availability";
-import { check, digest, random, seal, unseal } from "./security";
+import {
+  bounded,
+  check,
+  digest,
+  Fault,
+  random,
+  seal,
+  unseal,
+} from "./security";
 import type { Store } from "./db";
 export interface Settings {
   PUBLIC_ORIGIN: string;
@@ -55,6 +64,7 @@ export class Connections {
   constructor(
     public db: Store,
     public env: Settings,
+    private onUnavailable: () => void = () => {},
   ) {}
   get synthetic() {
     return (
@@ -335,7 +345,18 @@ export class Connections {
         client_id: this.env.GOOGLE_CLIENT_ID ?? "",
         client_secret: this.env.GOOGLE_CLIENT_SECRET ?? "",
       }),
-    }).then((r) => payload<Grant>(r));
+    }).then(async (r) => {
+      if (r.status === 400) {
+        const error = JSON.parse(await bounded(r, 8192)) as { error?: string };
+        throw new Fault(
+          error.error === "invalid_grant"
+            ? "invalid_grant"
+            : "provider_unavailable",
+          503,
+        );
+      }
+      return payload<Grant>(r);
+    });
   }
   async google() {
     if (!this.refresh)
@@ -351,6 +372,12 @@ export class Connections {
     const c = await this.credentials(row);
     if (c.access && (c.expires ?? 0) > Date.now() + 60000)
       return new Google(c.access);
+    const backoff = this.db.one<{ until: number }>(
+      "SELECT until FROM provider_backoff WHERE provider='google' AND generation=?",
+      row.generation,
+    );
+    if (backoff && backoff.until > Date.now())
+      throw new ProviderThrottle(backoff.until);
     let g: Grant;
     try {
       g = await this.token({
@@ -358,8 +385,20 @@ export class Connections {
         refresh_token: c.refresh ?? "",
       });
     } catch (e) {
-      if (this.row("google")?.generation === row.generation)
-        this.health("google", "reauth_required");
+      if (this.row("google")?.generation === row.generation) {
+        this.health(
+          "google",
+          e instanceof Fault && e.code === "invalid_grant"
+            ? "reauth_required"
+            : "unavailable",
+        );
+        if (e instanceof ProviderThrottle)
+          this.db.run(
+            "INSERT INTO provider_backoff VALUES('google',?,?) ON CONFLICT(provider) DO UPDATE SET generation=excluded.generation,until=excluded.until",
+            row.generation,
+            e.retryAt,
+          );
+      }
       throw e;
     }
     const secret = await seal(
@@ -555,6 +594,12 @@ export class Connections {
     );
   }
   health(provider: "google" | "icloud", health: string) {
+    if (
+      health !== "verified" &&
+      (provider === "google" ||
+        this.db.config().file.host.calendars.icloud.length)
+    )
+      this.onUnavailable();
     this.db.run(
       "UPDATE connections SET health=?,checked=? WHERE provider=?",
       health,

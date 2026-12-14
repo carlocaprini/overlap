@@ -5,6 +5,7 @@ import {
   emptyConfig,
   localDate,
   translate,
+  zone,
   type Link,
   type Locale,
 } from "../domain/config";
@@ -163,7 +164,7 @@ export function Guest({
     manage = location.pathname === "/manage",
     statusPage = location.pathname === "/status",
     key = location.pathname.split("/")[2] || "";
-  const [language, setLang] = useLanguage(),
+  const [language, setLang] = useLanguage(!preview),
     lang = previewLang ?? language,
     t = (a: string, b: string) => tr(lang, a, b),
     base = "/invites/" + key;
@@ -179,7 +180,11 @@ export function Guest({
   const [times, setTimes] = useState<number[]>([]),
     [start, setStart] = useState<number | null>(null),
     [revision, setRev] = useState(1),
-    [loading, setLoading] = useState(false),
+    [loading, setLoading] = useState(true),
+    [invitationReady, setInvitationReady] = useState(demo),
+    [recovering, setRecovering] = useState(false),
+    [pageDate, setPageDate] = useState(date),
+    [findFirst, setFindFirst] = useState(true),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [attempt, setAttempt] = useState(0);
@@ -254,7 +259,18 @@ export function Guest({
           sessionStorage.removeItem("overlap.attempt.link");
           sessionStorage.removeItem("overlap.attempt.id");
         }
-        setError(e instanceof ApiError ? e.code : "unavailable");
+        if (
+          !moving &&
+          !manage &&
+          !statusPage &&
+          !demo &&
+          sessionStorage.getItem("overlap.attempt.link") &&
+          !(e instanceof ApiError && e.status < 500)
+        ) {
+          setRecovering(true);
+          setInvitationReady(false);
+          setAttempt((a) => a + 1);
+        } else setError(e instanceof ApiError ? e.code : "unavailable");
       }
     } finally {
       inflight.current = false;
@@ -338,28 +354,50 @@ export function Guest({
         }
         return;
       }
-      const inv = await api<Invite>(base + "?lang=" + lang);
-      if (live) setInvite(inv);
-      if (sessionStorage.getItem("overlap.attempt.link") === inv.id) {
+      const pending = sessionStorage.getItem("overlap.attempt.id");
+      const originalPath =
+        pending && sessionStorage.getItem("overlap.attempt.path." + pending);
+      if (
+        pending &&
+        originalPath === location.pathname &&
+        sessionStorage.getItem("overlap.attempt.link")
+      ) {
+        setRecovering(true);
+        setInvitationReady(false);
         try {
           const status = await api<Receipt>(receiptPath());
-          if (live && status.link === inv.id && status.state !== "draft") {
-            if (failedAttempt(status)) return;
+          if (!live) return;
+          if (failedAttempt(status)) {
+            setRecovering(false);
+            return;
+          }
+          if (status.state !== "draft") {
             csrf.current = status.csrf;
             setReceipt(status);
+            setError("");
+            setRecovering(false);
             sessionStorage.removeItem("overlap.attempt.link");
-            history.replaceState(
-              null,
-              "",
-              receiptPath() +
-                (receiptPath().includes("?") ? "&" : "?") +
-                "lang=" +
-                lang,
-            );
+            history.replaceState(null, "", receiptPath() + "&lang=" + lang);
+            return;
           }
-        } catch {
-          /* A draft may have expired. */
+        } catch (e) {
+          if (!live) return;
+          if (!(
+            e instanceof ApiError &&
+            e.code === "status_unavailable" &&
+            e.status === 404
+          ))
+            throw e;
+          // The POST may still be in flight. A retry must reuse its original UUID.
+          request.current = pending;
         }
+      }
+      const inv = await api<Invite>(base + "?lang=" + lang);
+      if (live) {
+        setInvite(inv);
+        setInvitationReady(true);
+        setRecovering(false);
+        setError("");
       }
     }
     void load().catch((e) => {
@@ -370,12 +408,16 @@ export function Guest({
     };
   }, [demo, preview, lang, base, manage, statusPage, attempt]);
   useEffect(() => {
-    if ((receipt && !moving) || (!invite && !moving)) return;
+    if (
+      (receipt && !moving) ||
+      ((!invite || !invitationReady || recovering) && !moving)
+    )
+      return;
     let live = true;
     const controller = new AbortController();
     setLoading(true);
     setError("");
-    const run = async () => {
+    const readWeek = async (date: string) => {
       if (demo)
         return {
           slots: mockTimes(
@@ -385,9 +427,10 @@ export function Guest({
             moving ? receipt?.start : undefined,
           ),
           revision: 1,
+          until: undefined,
         };
       const route = moving ? managePath("slots") : base + "/slots";
-      return api<{ slots: number[]; revision: number }>(
+      return api<{ slots: number[]; revision: number; until?: number }>(
         route +
           (route.includes("?") ? "&" : "?") +
           new URLSearchParams({ date, zone: tz }),
@@ -396,9 +439,36 @@ export function Guest({
         controller.signal,
       );
     };
+    const run = async () => {
+      let cursor = Temporal.PlainDate.from(date);
+      let result = await readWeek(date);
+      const stop =
+        result.until ??
+        midnight(
+          localDate(Date.now(), tz).add({ days: invite?.horizon ?? 90 }),
+          tz,
+        );
+      const initialRevision = result.revision;
+      while (
+        findFirst &&
+        !result.slots.length &&
+        midnight(cursor.add({ days: 7 }), tz) < stop
+      ) {
+        if (!live) return;
+        cursor = cursor.add({ days: 7 });
+        result = await readWeek(cursor.toString());
+        if (result.revision !== initialRevision)
+          throw new ApiError("stale_revision", 409);
+      }
+      return {
+        ...result,
+        date: result.slots.length ? cursor.toString() : date,
+      };
+    };
     void run()
       .then((r) => {
-        if (live) {
+        if (live && r) {
+          setPageDate(r.date);
           setTimes(r.slots);
           setRev(r.revision);
         }
@@ -416,7 +486,20 @@ export function Guest({
       live = false;
       controller.abort();
     };
-  }, [invite, receipt, moving, date, tz, base, demo, preview, attempt]);
+  }, [
+    invite,
+    receipt,
+    moving,
+    date,
+    tz,
+    base,
+    demo,
+    preview,
+    attempt,
+    invitationReady,
+    recovering,
+    findFirst,
+  ]);
   useEffect(() => {
     if (
       demo ||
@@ -439,7 +522,7 @@ export function Guest({
     return () => clearTimeout(id);
   }, [receipt, demo, manage]);
   const showError = () =>
-    (manage || statusPage) &&
+    (manage || statusPage || recovering) &&
     !moving &&
     ["unavailable", "booking_unavailable"].includes(error)
       ? t(
@@ -476,7 +559,10 @@ export function Guest({
     setStale(false);
     setStart(value);
     setDetails(true);
-    request.current = "";
+    request.current =
+      sessionStorage.getItem("overlap.attempt.link") === invite?.id
+        ? sessionStorage.getItem("overlap.attempt.id") || ""
+        : "";
     setFresh(false);
   };
   const reset = () => {
@@ -490,6 +576,7 @@ export function Guest({
   };
   async function submit() {
     if (!start) return;
+    setZoneEdit(tz);
     if (preview) return;
     const i = invite;
     if (demo) {
@@ -610,14 +697,11 @@ export function Guest({
       <input
         list="zones"
         value={zoneEdit}
+        aria-invalid={zoneEdit !== tz}
+        onBlur={() => setZoneEdit(tz)}
         onChange={(e) => {
           setZoneEdit(e.target.value);
-          try {
-            new Intl.DateTimeFormat("en", { timeZone: e.target.value });
-            setZone(e.target.value);
-          } catch {
-            /* Allow partial searches. */
-          }
+          if (zone.safeParse(e.target.value).success) setZone(e.target.value);
         }}
       />
       <datalist id="zones">
@@ -699,10 +783,16 @@ export function Guest({
               </button>
             </Notice>
           )}
-          {(statusPage || manage) && !receipt ? (
+          {(statusPage || manage || recovering) && !receipt ? (
             error ? null : (
               <p role="status">
                 {t("Checking your booking…", "Verifica della prenotazione…")}
+              </p>
+            )
+          ) : !invitationReady && !receipt ? (
+            error ? null : (
+              <p role="status">
+                {t("Loading your invitation…", "Caricamento dell’invito…")}
               </p>
             )
           ) : receipt && !moving ? (
@@ -817,6 +907,8 @@ export function Guest({
                         <button
                           onClick={() => {
                             setMoving(true);
+                            setFindFirst(true);
+                            setDate(localDate(Date.now(), tz).toString());
                             setDetails(false);
                             setStart(null);
                             request.current = "";
@@ -987,10 +1079,13 @@ export function Guest({
                 <Field label={t("Starting date", "Data iniziale")}>
                   <input
                     type="date"
-                    value={date}
+                    value={loading ? date : pageDate}
                     min={localDate(Date.now(), tz).toString()}
                     onChange={(e) => {
-                      if (e.target.value) setDate(e.target.value);
+                      if (e.target.value) {
+                        setFindFirst(false);
+                        setDate(e.target.value);
+                      }
                     }}
                   />
                 </Field>
@@ -1085,29 +1180,36 @@ export function Guest({
               )}
               <div className="actions">
                 <button
-                  disabled={date <= localDate(Date.now(), tz).toString()}
-                  onClick={() =>
+                  disabled={pageDate <= localDate(Date.now(), tz).toString()}
+                  onClick={() => {
+                    setFindFirst(false);
                     setDate(
-                      Temporal.PlainDate.from(date)
-                        .subtract({ days: 7 })
-                        .toString(),
-                    )
-                  }
+                      [
+                        Temporal.PlainDate.from(pageDate)
+                          .subtract({ days: 7 })
+                          .toString(),
+                        localDate(Date.now(), tz).toString(),
+                      ].sort()[1],
+                    );
+                  }}
                 >
                   ← {t("Earlier", "Prima")}
                 </button>
                 <button
                   disabled={
-                    date >=
+                    pageDate >=
                     localDate(Date.now(), tz)
                       .add({ days: (invite?.horizon ?? 90) - 7 })
                       .toString()
                   }
-                  onClick={() =>
+                  onClick={() => {
+                    setFindFirst(false);
                     setDate(
-                      Temporal.PlainDate.from(date).add({ days: 7 }).toString(),
-                    )
-                  }
+                      Temporal.PlainDate.from(pageDate)
+                        .add({ days: 7 })
+                        .toString(),
+                    );
+                  }}
                 >
                   {t("Later", "Dopo")} →
                 </button>

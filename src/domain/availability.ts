@@ -118,6 +118,9 @@ export type Exclusion =
   | "horizon"
   | "busy"
   | "reserved";
+export function horizonEnd(now: number, zone: string, days: number) {
+  return midnight(localDate(now, zone).add({ days }), zone);
+}
 export function slots(
   host: Host,
   link: Link,
@@ -133,10 +136,10 @@ export function slots(
     excluded?.(host.paused ? "paused" : "disabled");
     return [];
   }
-  if (!Number.isInteger(link.step) || link.step < 1 || range[0] >= range[1]) return [];
-  const zone = host.profile.zone,
-    today = localDate(now, zone);
-  const horizon = midnight(today.add({ days: link.horizon }), zone),
+  if (!Number.isInteger(link.step) || link.step < 1 || range[0] >= range[1])
+    return [];
+  const zone = host.profile.zone;
+  const horizon = horizonEnd(now, zone, link.horizon),
     stop = Math.min(range[1], horizon);
   if (range[0] >= horizon) {
     excluded?.("horizon");

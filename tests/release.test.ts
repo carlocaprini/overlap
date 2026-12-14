@@ -124,3 +124,135 @@ test("publication probes the configured origin and rejects incomplete readiness"
   ready = false;
   await assert.rejects(checkInstallation(origin, "sample"), /readiness/);
 });
+
+test("publication resumes only the exact tested upload and refuses inherited release labels", async (t) => {
+  // @ts-expect-error Release verification runs directly as an ES module.
+  const { publish } = await import("../scripts/publish.mjs");
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } =
+    await import("node:fs");
+  const { tmpdir } = await import("node:os"),
+    { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "overlap-publisher-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, ".build"));
+  mkdirSync(join(root, "dist"));
+  writeFileSync(join(root, ".build/worker.js"), "tested worker");
+  writeFileSync(join(root, "dist/index.html"), "Overlap");
+  writeFileSync(join(root, "package.json"), JSON.stringify({ version }));
+  writeFileSync(join(root, "wrangler.json"), "{}");
+  const origin = "https://publish.example.invalid",
+    worker = "scheduler",
+    upload = crypto.randomUUID();
+  let active: string | null = null,
+    ready = false,
+    uploads = 0,
+    tags = 0,
+    releases = 0;
+  const comments: { user: { id: number; type: string }; body: string }[] = [];
+  t.mock.method(globalThis, "fetch", async (raw: string) => {
+    const u = new URL(raw);
+    if (
+      u.hostname === "api.cloudflare.com" &&
+      u.pathname.endsWith("/deployments")
+    )
+      return Response.json({
+        success: true,
+        result: {
+          deployments: active
+            ? [{ versions: [{ version_id: active, percentage: 100 }] }]
+            : [],
+        },
+      });
+    assert.equal(u.origin, origin);
+    if (u.pathname === "/api/v1/version")
+      return Response.json({ commit: sha, version, deployment: active });
+    if (u.pathname === "/api/v1/readiness")
+      return Response.json({ ready, schema: 3 });
+    if (u.pathname === "/api/v1/admin/state")
+      return new Response(null, { status: 401 });
+    assert.equal(u.pathname, "/");
+    return new Response("Overlap");
+  });
+  const run = (
+    bin: string,
+    args: string[],
+    extra: Record<string, string> = {},
+  ) => {
+    if (bin === "git") return sha;
+    if (bin.endsWith("/wrangler")) {
+      active = upload;
+      uploads++;
+      writeFileSync(
+        extra.WRANGLER_OUTPUT_FILE_PATH,
+        JSON.stringify({
+          type: "deploy",
+          version: 1,
+          worker_name: worker,
+          version_id: upload,
+        }) + "\n",
+      );
+      return "";
+    }
+    assert.equal(bin, "gh");
+    const path = args.find((v) => v.startsWith("repos/")) ?? "";
+    if (path.endsWith("pulls/7")) return JSON.stringify(pr);
+    if (path.endsWith("issues/8")) return JSON.stringify(issue);
+    if (path.endsWith("branches/main"))
+      return JSON.stringify({ commit: { sha } });
+    if (path.includes("/matching-refs/")) return "[]";
+    if (path.includes("/comments?")) return JSON.stringify([comments]);
+    if (path.endsWith("/comments")) {
+      comments.push({
+        user: { id: 41898282, type: "Bot" },
+        body: args.at(-1)!.slice(5),
+      });
+      return "{}";
+    }
+    if (path.endsWith("/git/refs")) {
+      tags++;
+      return "{}";
+    }
+    if (path.includes("/git/ref/tags/"))
+      return JSON.stringify({ object: { sha } });
+    if (args[0] === "release" && args[1] === "list") return "[]";
+    if (args[0] === "release" && args[1] === "create") {
+      releases++;
+      return "";
+    }
+    if (args[0] === "release" && args[1] === "view") return '{"isDraft":false}';
+    throw Error("Unexpected command");
+  };
+  const attempt = () =>
+    publish({
+      env: {
+        ...env,
+        VERSION_PR: "7",
+        EVIDENCE: "8",
+        PUBLIC_ORIGIN: origin,
+        WORKER_NAME: worker,
+        PREVIOUS_VERSION: "first",
+        CLOUDFLARE_ACCOUNT_ID: "f".repeat(32),
+        READINESS_TOKEN: "sample",
+      },
+      mode: "publish",
+      root,
+      run,
+    });
+  await assert.rejects(attempt(), /readiness/);
+  assert.equal(comments.length, 1);
+  assert.equal(tags, 0);
+  ready = true;
+  active = crypto.randomUUID();
+  await assert.rejects(attempt(), /Previous deployment changed/);
+  active = upload;
+  writeFileSync(join(root, "dist/index.html"), "different build");
+  await assert.rejects(attempt(), /Previous deployment changed/);
+  assert.equal(uploads, 1);
+  assert.equal(releases, 0);
+  assert.equal(tags, 0);
+  writeFileSync(join(root, "dist/index.html"), "Overlap");
+  await attempt();
+  assert.equal(uploads, 1);
+  assert.equal(releases, 1);
+  assert.equal(tags, 1);
+});

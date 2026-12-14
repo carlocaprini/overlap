@@ -10,11 +10,11 @@ export const language = (): Locale => {
     ? "it"
     : "en";
 };
-export function useLanguage() {
+export function useLanguage(syncDocument = true) {
   const [lang, set] = useState<Locale>(language);
   useEffect(() => {
-    document.documentElement.lang = lang;
-  }, [lang]);
+    if (syncDocument) document.documentElement.lang = lang;
+  }, [lang, syncDocument]);
   return [
     lang,
     (next: Locale) => {

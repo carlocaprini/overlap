@@ -231,3 +231,129 @@ for (const scope of ["manage", "status"]) {
     },
   );
 }
+
+test("an interrupted confirmation recovers its original receipt before offering more slots", async ({
+  page,
+}) => {
+  const time = Date.now() + 86400000;
+  let request = "",
+    books = 0,
+    statusAvailable = false;
+  await page.route("**/api/v1/invites/example?*", (r) =>
+    r.fulfill({
+      json: {
+        id: "example",
+        title: "Consultation",
+        host: "Studio Loop",
+        lang: "en",
+        duration: 30,
+        horizon: 21,
+        revision: 1,
+      },
+    }),
+  );
+  await page.route("**/api/v1/invites/example/slots?*", (r) =>
+    r.fulfill({ json: { slots: [time], revision: 1 } }),
+  );
+  await page.route("**/api/v1/draft", (r) =>
+    r.fulfill({ json: { csrf: "test" } }),
+  );
+  await page.route("**/api/v1/invites/example/book", (r) => {
+    request = r.request().postDataJSON().request;
+    books++;
+    return r.abort("connectionreset");
+  });
+  await page.route("**/api/v1/status?*", (r) => {
+    expect(new URL(r.request().url()).searchParams.get("attempt")).toBe(
+      request,
+    );
+    if (!statusAvailable)
+      return r.fulfill({ status: 503, json: { error: "unavailable" } });
+    return r.fulfill({
+      json: {
+        state: "confirmed",
+        link: "example",
+        id: "original",
+        start: time,
+        version: 1,
+        duration: 30,
+        csrf: "test",
+        revision: 1,
+        operation: { kind: "create", phase: "done" },
+      },
+    });
+  });
+  await page.goto("/b/example?lang=en");
+  await page.getByRole("button", { name: /Pick earliest/ }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Synthetic Guest");
+  await page.getByLabel("Email", { exact: true }).fill("guest@example.invalid");
+  await page.getByRole("button", { name: "Confirm booking" }).click();
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  await expect(retry).toBeVisible();
+  await page.reload();
+  await expect(retry).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /Pick earliest|Confirm booking/ }),
+  ).toHaveCount(0);
+  statusAvailable = true;
+  await retry.click();
+  await expect(
+    page.getByRole("heading", { name: "Booking confirmed" }),
+  ).toBeVisible();
+  expect(new URL(page.url()).searchParams.get("attempt")).toBe(request);
+  expect(books).toBe(1);
+});
+
+test("invitation metadata and earliest search remain distinct from empty weeks and manual browsing", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date("2027-02-02T08:00:00Z"));
+  let release!: () => void;
+  const waiting = new Promise<void>((r) => {
+      release = r;
+    }),
+    days: string[] = [];
+  await page.route("**/api/v1/invites/example?*", async (r) => {
+    await waiting;
+    await r.fulfill({
+      json: {
+        id: "example",
+        title: "Consultation",
+        host: "Studio Loop",
+        duration: 30,
+        horizon: 30,
+        revision: 1,
+      },
+    });
+  });
+  await page.route("**/api/v1/invites/example/slots?*", (r) => {
+    const d = new URL(r.request().url()).searchParams.get("date")!;
+    days.push(d);
+    return r.fulfill({
+      json: {
+        slots: d === "2027-02-16" ? [Date.parse("2027-02-17T10:00:00Z")] : [],
+        revision: 1,
+      },
+    });
+  });
+  await page.goto("/b/example?lang=en");
+  await expect(page.getByText("Loading your invitation…")).toBeVisible();
+  await expect(page.getByText(/No times available/)).toHaveCount(0);
+  release();
+  const earliest = page.getByRole("button", { name: /Pick earliest/ });
+  await expect(earliest).toBeVisible();
+  expect(days).toEqual(["2027-02-02", "2027-02-09", "2027-02-16"]);
+  await expect(page.getByLabel("Starting date")).toHaveValue("2027-02-16");
+  const zone = page.getByLabel("Time zone");
+  await zone.fill("Invalid/Zone");
+  await zone.press("Tab");
+  await expect(zone).toHaveValue("UTC");
+  await earliest.click();
+  await zone.fill("Invalid/Zone");
+  await zone.press("Tab");
+  await expect(zone).toHaveValue("UTC");
+  await page.getByRole("button", { name: /Change time/ }).click();
+  await page.getByRole("button", { name: /Earlier/ }).click();
+  await expect(page.getByText(/No times available/)).toBeVisible();
+  expect(days.at(-1)).toBe("2027-02-09");
+});

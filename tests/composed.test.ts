@@ -13,7 +13,7 @@ test("selected Google and Apple sources protect display and commit; historical d
     CAPABILITY_KEY: random(),
     CREDENTIAL_KEY: random(),
   };
-  const service = new Connections(db, env),
+  const service = new Connections(db, env, () => ledger.invalidate()),
     google = ["original", "new", "shared"].map((id) => ({
       id,
       label: id,
@@ -152,7 +152,10 @@ test("selected Google and Apple sources protect display and commit; historical d
   );
   assert.deepEqual((await ledger.available(id, range)).slots, []);
   appleMode = "failure";
-  ledger.cache.clear();
+  // An owner health probe bypasses the display cache.
+  await assert.rejects(
+    (await service.provider(file.host.calendars.destination!)).busy(range),
+  );
   await assert.rejects(ledger.available(id, range));
   const status = (p: string, label: string) =>
     service

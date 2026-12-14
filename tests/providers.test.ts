@@ -256,3 +256,26 @@ test("detached nominal days and elapsed hours cross DST, instantaneous overrides
     ),
   );
 });
+
+test("explicit RDATE periods retain individual ends, elapsed durations and exceptions on an instantaneous master", () => {
+  const text = ics([
+    "DTSTART:20260328T090000Z",
+    "RDATE;VALUE=PERIOD:20260328T100000Z/20260328T110000Z,20260328T130000Z/PT30M",
+    "RDATE;VALUE=PERIOD:20260329T080000Z/PT2H",
+    "EXDATE:20260329T080000Z",
+  ]);
+  const a = Date.UTC(2026, 2, 28, 10);
+  assert.deepEqual(expandedBusy(text, "UTC", [a, a + 86400000]), [
+    [a, a + 3600000],
+    [a + 3 * 3600000, a + 3.5 * 3600000],
+  ]);
+  assert.throws(() =>
+    expandedBusy(
+      ics([
+        "DTSTART:20260328T090000Z",
+        "RDATE;VALUE=PERIOD:20260328T110000Z/20260328T100000Z",
+      ]),
+      "UTC",
+    ),
+  );
+});

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync, readdirSync, mkdtempSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { installationConfig } from "./install-config.mjs";
@@ -68,19 +69,71 @@ export async function checkInstallation(origin, token) {
   )
     throw Error("Smoke check failed");
 }
-async function publish() {
-  const env = process.env,
-    run = (bin, args) =>
-      execFileSync(bin, args, {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "inherit"],
-      }).trim();
+// Include the exact tested bundle and every served asset in upload recovery evidence.
+export function artifactDigest(root = resolve(".")) {
+  const hash = createHash("sha256");
+  function include(path) {
+    const bytes = readFileSync(resolve(root, path));
+    hash.update(JSON.stringify([path, bytes.length]) + "\n");
+    hash.update(bytes);
+  }
+  function visit(path) {
+    for (const entry of readdirSync(resolve(root, path), {
+      withFileTypes: true,
+    }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      const child = path + "/" + entry.name;
+      if (entry.isDirectory()) visit(child);
+      else if (entry.isFile()) include(child);
+      else throw Error("Unexpected asset");
+    }
+  }
+  include(".build/worker.js");
+  visit("dist");
+  return hash.digest("hex");
+}
+export function uploadProof(target, commit, artifact, versionId) {
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(versionId))
+    throw Error("Invalid Worker version identity");
+  return (
+    "Verified Worker upload " +
+    createHash("sha256")
+      .update(JSON.stringify([target, commit, artifact, versionId]))
+      .digest("hex")
+  );
+}
+export function uploadedVersion(lines, worker) {
+  const uploads = lines
+    .trim()
+    .split(/\n/)
+    .map((line) => JSON.parse(line))
+    .filter(
+      (row) =>
+        row.type === "deploy" &&
+        row.version === 1 &&
+        row.worker_name === worker,
+    );
+  if (uploads.length !== 1 || !uploads[0].version_id)
+    throw Error("Missing unique Worker upload receipt");
+  return uploads[0].version_id;
+}
+export async function publish({
+  env = process.env,
+  mode = process.argv[2],
+  root = process.cwd(),
+  run = (bin, args, childEnv = {}) =>
+    execFileSync(bin, args, {
+      cwd: root,
+      env: { ...env, ...childEnv },
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "inherit"],
+    }).trim(),
+} = {}) {
   const gh = (...args) => run("gh", args),
     rest = (p) =>
       JSON.parse(gh("api", "repos/" + env.GITHUB_REPOSITORY + "/" + p));
   if (!/^\d+$/.test(env.VERSION_PR) || !/^\d+$/.test(env.EVIDENCE))
     throw Error("Expected numeric evidence IDs");
-  const pkg = JSON.parse(readFileSync("package.json", "utf8")),
+  const pkg = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")),
     tag = "v" + pkg.version,
     sha = env.CANDIDATE;
   const verify = () =>
@@ -93,8 +146,8 @@ async function publish() {
       pkg.version,
     );
   verify();
-  if (process.argv[2] === "verify") return;
-  if (process.argv[2] !== "publish") throw Error("Expected publish mode");
+  if (mode === "verify") return;
+  if (mode !== "publish") throw Error("Expected publish mode");
   const configured = new URL(env.PUBLIC_ORIGIN),
     origin = configured.origin;
   if (
@@ -147,41 +200,97 @@ async function publish() {
       throw Error("Cannot verify active Cloudflare deployment");
     return activeVersion(data.result.deployments);
   };
+  const artifact = artifactDigest(root),
+    target = [origin, env.CLOUDFLARE_ACCOUNT_ID, env.WORKER_NAME];
+  const proofFor = (id) => uploadProof(target, sha, artifact, id);
+  const receipts = () =>
+    JSON.parse(
+      gh(
+        "api",
+        "--paginate",
+        "--slurp",
+        "repos/" +
+          env.GITHUB_REPOSITORY +
+          "/issues/" +
+          env.EVIDENCE +
+          "/comments?per_page=100",
+      ),
+    )
+      .flat()
+      .filter((row) => row.user?.id === 41898282 && row.user?.type === "Bot")
+      .map((row) => row.body);
   const before = await deployed();
   let active = before ? await readActive() : null;
   if (before && active?.deployment !== before)
     throw Error("Origin and Worker deployment disagree");
-  if (active?.commit !== sha && (before || "first") !== env.PREVIOUS_VERSION)
+  const recovered =
+    before && active?.commit === sha && receipts().includes(proofFor(before));
+  if (!recovered && (before || "first") !== env.PREVIOUS_VERSION)
     throw Error("Previous deployment changed");
   if (!env.READINESS_TOKEN)
     throw Error("Missing deployment readiness credential");
-  if (active?.commit !== sha) {
+  let provedVersion = recovered ? before : null;
+  if (!recovered) {
     const config = installationConfig(
-      JSON.parse(readFileSync("wrangler.json", "utf8")),
+      JSON.parse(readFileSync(resolve(root, "wrangler.json"), "utf8")),
       origin,
       env.WORKER_NAME,
       { RELEASE_COMMIT: sha, RELEASE_VERSION: pkg.version },
     );
-    writeFileSync(".build/publish.json", JSON.stringify(config));
+    writeFileSync(resolve(root, ".build/publish.json"), JSON.stringify(config));
     verify();
-    run("node_modules/.bin/wrangler", [
-      "deploy",
-      "--no-bundle",
-      "--config",
-      ".build/publish.json",
-      "--keep-vars",
-    ]);
+    const output = resolve(
+      mkdtempSync(resolve(root, ".build/upload-")),
+      "result.jsonl",
+    );
+    if ((await deployed()) !== before)
+      throw Error("Previous deployment changed");
+    run(
+      "node_modules/.bin/wrangler",
+      [
+        "deploy",
+        "--no-bundle",
+        "--config",
+        ".build/publish.json",
+        "--keep-vars",
+      ],
+      { WRANGLER_OUTPUT_FILE_PATH: output },
+    );
+    provedVersion = uploadedVersion(
+      readFileSync(output, "utf8"),
+      env.WORKER_NAME,
+    );
+    if ((await deployed()) !== provedVersion)
+      throw Error("Uploaded version is not active");
+    const proof = proofFor(provedVersion);
+    gh(
+      "api",
+      "--method",
+      "POST",
+      "repos/" +
+        env.GITHUB_REPOSITORY +
+        "/issues/" +
+        env.EVIDENCE +
+        "/comments",
+      "-f",
+      "body=" + proof,
+    );
+    if (!receipts().includes(proof))
+      throw Error("Upload proof readback failed");
     active = await readActive();
   }
   if (
     active?.commit !== desired.commit ||
     active?.version !== desired.version ||
-    !active?.deployment ||
+    !provedVersion ||
+    active?.deployment !== provedVersion ||
     active.deployment !== (await deployed())
   )
     throw Error("Deployment readback failed");
   await checkInstallation(origin, env.READINESS_TOKEN);
   verify();
+  if ((await deployed()) !== provedVersion)
+    throw Error("Active version changed after verification");
   if (!refs.length)
     gh(
       "api",
@@ -200,6 +309,8 @@ async function publish() {
   ).find((r) => r.tagName === tag);
   if (published?.isDraft)
     throw Error("Existing draft release needs owner review");
+  if ((await deployed()) !== provedVersion)
+    throw Error("Active version changed before release");
   if (!published)
     gh(
       "release",
