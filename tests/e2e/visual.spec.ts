@@ -418,13 +418,18 @@ test("invitation metadata and earliest search remain distinct from empty weeks a
   await zone.fill("Invalid/Zone");
   await zone.press("Tab");
   await expect(zone).toHaveValue("UTC");
+  await page.getByRole("button", { name: "Afternoon", exact: true }).click();
+  await expect(page.getByText(/Select All to see other times/)).toBeVisible();
+  await expect(earliest).toHaveCount(0);
+  await page.getByRole("button", { name: "All", exact: true }).click();
   await earliest.click();
   await zone.fill("Invalid/Zone");
   await zone.press("Tab");
   await expect(zone).toHaveValue("UTC");
   await page.getByRole("button", { name: /Change time/ }).click();
   await page.getByRole("button", { name: /Earlier/ }).click();
-  await expect(page.getByText(/No times available/)).toBeVisible();
+  await expect(page.getByText(/Try later dates/)).toBeVisible();
+  await expect(page.getByRole("button", { name: /Later/ })).toBeEnabled();
   expect(days.at(-1)).toBe("2027-02-09");
 });
 
@@ -593,7 +598,7 @@ for (const mode of ["loading", "empty", "error", "paused"] as const) {
       await page.goto("/b/example?lang=" + lang);
       const message = {
         loading: "Checking calendars…",
-        empty: "Nessun orario disponibile in questi sette giorni.",
+        empty: /Chiedi a chi ti ha inviato l’invito/,
         error: /Al momento non possiamo verificare la disponibilità/,
         paused: /Booking is paused/,
       }[mode];
@@ -1111,3 +1116,47 @@ test.describe("guest-local DST fold", () => {
     });
   });
 });
+
+for (const lang of ["en", "it"]) {
+  test(
+    "a one-day empty invitation gives guests a next step in " + lang,
+    async ({ page }) => {
+      await page.clock.setFixedTime(new Date("2027-01-05T12:00Z"));
+      await page.route("**/api/v1/invites/short?*", (r) =>
+        r.fulfill({
+          json: {
+            id: "example",
+            title: "Studio",
+            host: "Studio Loop",
+            duration: 30,
+            revision: 1,
+            horizon: 1,
+          },
+        }),
+      );
+      await page.route("**/api/v1/invites/short/slots?*", (r) =>
+        r.fulfill({
+          json: {
+            slots: [],
+            revision: 1,
+            until: Date.UTC(2027, 0, 6),
+          },
+        }),
+      );
+      await page.goto("/b/short?lang=" + lang);
+      await expect(
+        page.getByText(
+          lang === "en"
+            ? /Ask the person who shared the invitation/
+            : /Chiedi a chi ti ha inviato l’invito/,
+        ),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: /Earlier|Prima/ }),
+      ).toBeDisabled();
+      await expect(
+        page.getByRole("button", { name: /Later|Dopo/ }),
+      ).toBeDisabled();
+    },
+  );
+}

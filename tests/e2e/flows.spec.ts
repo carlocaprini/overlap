@@ -324,7 +324,9 @@ test("owner cancellation reports confirmed, rejected and pending outcomes", asyn
     .getByLabel("Owner password")
     .fill(process.env.OVERLAP_TEST_PASSWORD!);
   await page.getByRole("button", { name: "Sign in" }).click();
-  let phase = "failed";
+  let phase = "failed",
+    cancelled = false,
+    removed = false;
   page.on("dialog", (d) => d.accept());
   await page.route("**/api/v1/admin/tools/list_bookings", (r) =>
     r.fulfill({
@@ -332,18 +334,25 @@ test("owner cancellation reports confirmed, rejected and pending outcomes", asyn
         {
           id: "sample",
           start: Date.now() + 86400000,
-          state: "confirmed",
+          state: cancelled ? "cancelled" : "confirmed",
           duration: 30,
           presentation: { title: "Scheduled meeting" },
-          guest: {},
+          guest: removed
+            ? {}
+            : { name: "Sample", email: "sample@example.invalid", zone: "UTC" },
           destination: "fixture",
         },
       ],
     }),
   );
-  await page.route("**/api/v1/admin/tools/cancel_booking", (r) =>
-    r.fulfill({ json: { phase } }),
-  );
+  await page.route("**/api/v1/admin/tools/cancel_booking", (r) => {
+    cancelled = phase === "done";
+    return r.fulfill({ json: { phase } });
+  });
+  await page.route("**/api/v1/admin/redact", (r) => {
+    removed = true;
+    return r.fulfill({ json: { ok: true } });
+  });
   await page.getByRole("button", { name: "Bookings", exact: true }).click();
   await page.getByRole("button", { name: /Scheduled meeting/ }).click();
   const cancel = page.getByRole("button", { name: "Cancel appointment" });
@@ -361,4 +370,8 @@ test("owner cancellation reports confirmed, rejected and pending outcomes", asyn
   phase = "done";
   await cancel.click();
   await expect(page.getByText("Appointment cancelled.")).toBeVisible();
+  const remove = page.getByRole("button", { name: "Remove guest data" });
+  await remove.click();
+  await expect(page.getByText("Guest data removed.")).toBeVisible();
+  await expect(remove).toHaveCount(0);
 });

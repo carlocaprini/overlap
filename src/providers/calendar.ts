@@ -97,8 +97,8 @@ export async function remote(url: string, init: RequestInit = {}) {
     signal: AbortSignal.timeout(8000),
   });
 }
-function retryAfter(response: Response) {
-  if ([429, 503].includes(response.status)) {
+function retryAfter(response: Response, quotaDenied = false) {
+  if (quotaDenied || [429, 503].includes(response.status)) {
     const header = response.headers.get("Retry-After");
     if (header) {
       const now = Date.now(),
@@ -121,6 +121,39 @@ export async function payload<T>(response: Response): Promise<T> {
   check(response.ok, "provider_unavailable", 503);
   return JSON.parse(await bounded(response, 512000));
 }
+async function googleDenial(response: Response) {
+  let reasons: string[] = [];
+  try {
+    const data = JSON.parse(await bounded(response, 8192));
+    if (Array.isArray(data?.error?.errors))
+      reasons = data.error.errors.map((e: { reason?: string }) => e?.reason);
+  } catch {
+    // The HTTP status still proves the request was rejected.
+  }
+  const quota = reasons.some((reason) =>
+    [
+      "rateLimitExceeded",
+      "userRateLimitExceeded",
+      "quotaExceeded",
+      "dailyLimitExceeded",
+    ].includes(reason),
+  );
+  const retryAt = quota ? retryAfter(response, true) || Date.now() + 30000 : 0;
+  const permission = reasons.some((reason) =>
+    ["forbidden", "requiredAccessLevel", "insufficientPermissions"].includes(
+      reason,
+    ),
+  );
+  return { retryAt, permission };
+}
+async function googleRead<T>(response: Response) {
+  if (response.status === 403) {
+    const { retryAt } = await googleDenial(response);
+    if (retryAt) throw new ProviderThrottle(retryAt);
+    throw new Fault("provider_unavailable", 503);
+  }
+  return payload<T>(response);
+}
 export class Google {
   constructor(public token: string) {}
   request(path: string, method = "GET", body?: unknown, etag?: string) {
@@ -138,7 +171,7 @@ export class Google {
     const sources: Source[] = [];
     let page = "";
     for (let i = 0; i < 5; i++) {
-      const data = await payload<{
+      const data = await googleRead<{
         items: { id: string; summary: string; accessRole: string }[];
         nextPageToken?: string;
       }>(
@@ -164,7 +197,9 @@ export class Google {
       "users/me/calendarList/" + encodeURIComponent(calendar),
     );
     if (response.status === 404 || response.status === 410) return false;
-    const entry = await payload<{ id: string; accessRole: string }>(response);
+    const entry = await googleRead<{ id: string; accessRole: string }>(
+      response,
+    );
     check(
       entry.id === calendar &&
         ["owner", "writer", "reader", "freeBusyReader"].includes(
@@ -180,7 +215,7 @@ export class Google {
     [from, to]: Interval,
     checked?: (id: string, complete: boolean) => void,
   ): Promise<Interval[]> {
-    const data = await payload<{
+    const data = await googleRead<{
       timeMin: string;
       timeMax: string;
       calendars: Record<
@@ -231,7 +266,7 @@ export class Google {
   async observe(i: EventIntent): Promise<Observation | null> {
     const r = await this.request(this.path(i) + "/" + i.id);
     if (r.status === 404 || r.status === 410) return null;
-    const e = await payload<{
+    const e = await googleRead<{
       id: string;
       etag: string;
       status: string;
@@ -318,28 +353,9 @@ export class Google {
       kind === "create" ? undefined : i.etag,
     );
     if (response.status === 403) {
-      // Only a documented calendar-level write denial establishes lost access.
-      // Rate limits and organizer/event-specific restrictions have different scope.
-      let reasons: string[] = [];
-      try {
-        const data = JSON.parse(await bounded(response, 8192));
-        if (Array.isArray(data?.error?.errors))
-          reasons = data.error.errors.map(
-            (e: { reason?: string }) => e?.reason,
-          );
-      } catch {
-        /* The HTTP status still proves the mutation was rejected. */
-      }
-      if (
-        reasons.some((r) =>
-          [
-            "forbidden",
-            "requiredAccessLevel",
-            "insufficientPermissions",
-          ].includes(r),
-        )
-      )
-        throw new DestinationDenied();
+      const { retryAt, permission } = await googleDenial(response);
+      if (retryAt) throw new RejectedWrite("write_rejected", 409, retryAt);
+      if (permission) throw new DestinationDenied();
       throw new RejectedWrite("write_rejected", 409);
     }
     await response.body?.cancel();

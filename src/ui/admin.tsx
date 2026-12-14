@@ -403,9 +403,13 @@ function Bookings({ state, post }: { state: State; post: Post }) {
           </p>
           {selected === b.id && (
             <>
-              <p>
-                {b.guest.name} {b.guest.email} · {b.guest.zone}
-              </p>
+              {b.guest.email ? (
+                <p>
+                  {b.guest.name} {b.guest.email} · {b.guest.zone}
+                </p>
+              ) : (
+                <p>Guest data removed.</p>
+              )}
               {b.guest.note && <p>{b.guest.note}</p>}
               <p>
                 Original destination ·{" "}
@@ -461,17 +465,21 @@ function Bookings({ state, post }: { state: State; post: Post }) {
                   )}
                 </div>
               )}
-              {(b.state === "cancelled" ||
-                b.start + b.duration * 60000 < Date.now()) && (
-                <button
-                  onClick={() => {
-                    if (confirm("Remove guest data and revoke access?"))
-                      void post("/redact", { id: b.id });
-                  }}
-                >
-                  Remove guest data
-                </button>
-              )}
+              {b.guest.email &&
+                (!b.operation ||
+                  ["done", "failed"].includes(b.operation.phase)) &&
+                (b.state === "cancelled" ||
+                  b.state === "failed" ||
+                  b.start + b.duration * 60000 < Date.now()) && (
+                  <button
+                    onClick={() => {
+                      if (confirm("Remove guest data and revoke access?"))
+                        void post("/redact", { id: b.id });
+                    }}
+                  >
+                    Remove guest data
+                  </button>
+                )}
             </>
           )}
         </article>

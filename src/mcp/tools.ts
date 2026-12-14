@@ -99,7 +99,7 @@ export function catalog(
   async function edit(
     action: string,
     scope: Scope,
-    input: { revision: number; request: string },
+    input: { revision: number; request: string; id?: string },
     apply: (f: Config) => unknown,
   ) {
     const fp = await digest(canonical([action, input]));
@@ -125,7 +125,7 @@ export function catalog(
           resource:
             scope === "links:write"
               ? z.object({ id: uuid }).parse(data).id
-              : "configuration",
+              : (input.id ?? "configuration"),
           correlation: input.request,
         }),
         data,

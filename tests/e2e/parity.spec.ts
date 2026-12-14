@@ -119,6 +119,10 @@ test("every link field survives editor, configuration file and scoped MCP round 
     page.getByText("Check the invitation fields to preview this draft."),
   ).toBeVisible();
   await page.getByLabel("Start interval (min)").fill("12");
+  await expect(page.getByRole("main")).toHaveCount(1);
+  await expect(
+    page.getByRole("region", { name: /Invitation preview|Anteprima invito/ }),
+  ).toBeVisible();
   await button("Mobile preview").click();
   expect(
     await page
@@ -157,7 +161,7 @@ test("every link field survives editor, configuration file and scoped MCP round 
       headers,
       data: {
         name: "Parity fixture",
-        scopes: ["links:read", "links:write"],
+        scopes: ["links:read", "links:write", "availability:write"],
         days: 1,
       },
     })
@@ -212,7 +216,7 @@ test("every link field survives editor, configuration file and scoped MCP round 
     request: crypto.randomUUID(),
     patch: { duration: 42, text: { en: { title: "Second invitation" } } },
   };
-  await call("update_booking_link", secondUpdate);
+  const second = await call("update_booking_link", secondUpdate);
   const audit = (await (
     await req.get("/api/v1/admin/activity?action=edit_link&actor=" + token.id)
   ).json()) as { resource: string; correlation: string }[];
@@ -220,6 +224,62 @@ test("every link field survives editor, configuration file and scoped MCP round 
     [otherId, secondUpdate.request],
     [link.id, update.request],
   ]);
+  let revision = second.revision;
+  const override = { from: "2027-10-12", through: "2027-10-12", windows: [] };
+  const expected: [string, string, string][] = [];
+  for (const [tool, action, id, fields] of [
+    [
+      "set_availability_override",
+      "set_availability_override",
+      link.id,
+      { override },
+    ],
+    [
+      "set_availability_override",
+      "set_availability_override",
+      otherId,
+      { override },
+    ],
+    [
+      "set_availability_override",
+      "set_availability_override",
+      undefined,
+      { override },
+    ],
+    [
+      "remove_availability_override",
+      "remove_availability_override",
+      link.id,
+      { override },
+    ],
+    [
+      "update_availability_policy",
+      "policy",
+      otherId,
+      { schedule: config.schedule },
+    ],
+    [
+      "remove_availability_override",
+      "remove_availability_override",
+      undefined,
+      { override },
+    ],
+  ] as const) {
+    const request = crypto.randomUUID();
+    const args = { revision, request, ...(id ? { id } : {}), ...fields };
+    const result = await call(tool, args);
+    expect(await call(tool, args)).toEqual(result);
+    revision = result.revision;
+    expected.unshift([action, id ?? "configuration", request]);
+  }
+  const policyAudit = (await (
+    await req.get("/api/v1/admin/activity?actor=" + token.id)
+  ).json()) as { action: string; resource: string; correlation: string }[];
+  expect(
+    policyAudit
+      .filter((row) => expected.some(([action]) => action === row.action))
+      .map((row) => [row.action, row.resource, row.correlation]),
+  ).toEqual(expected);
   await client.close();
   await page.reload();
   await button("Links").click();

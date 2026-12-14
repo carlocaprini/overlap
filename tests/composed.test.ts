@@ -588,3 +588,107 @@ test("selected Google and Apple sources protect display and commit; historical d
   assert.equal(cancel.phase, "done");
   assert.deepEqual(writes, ["insert", "new insert", "delete"]);
 });
+
+test("Google quota denials preserve ownership, reject unwritten events and defer reads across restart", async (t) => {
+  const { db, id, input } = fixture();
+  db.run("DELETE FROM connections");
+  const env = {
+    PUBLIC_ORIGIN: "https://example.invalid",
+    CREDENTIAL_KEY: random(),
+    CAPABILITY_KEY: random(),
+  };
+  const connections = new Connections(db, env);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  await connections.connect(
+    "google",
+    "sample-account",
+    {
+      write: true,
+      access: "synthetic",
+      expires: now + 3600000,
+    },
+    [{ id: "studio", label: "Studio", owner: true }],
+    0,
+    ok,
+  );
+  const destination = connections.list()[0].sources[0].id;
+  const { file, revision } = db.config();
+  file.host.calendars.destination = destination;
+  db.save(file, revision, "owner", "select");
+  const ledger = new Ledger(
+    db,
+    env.CAPABILITY_KEY,
+    env.PUBLIC_ORIGIN,
+    (d) => connections.provider(d),
+    async () => {},
+  );
+  let calls = 0,
+    denyRead = false;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    calls++;
+    const freeBusy = new URL(url).pathname.endsWith("/freeBusy");
+    if (freeBusy && !denyRead) {
+      const { timeMin, timeMax } = JSON.parse(String(init.body));
+      return Response.json({
+        timeMin,
+        timeMax,
+        calendars: { studio: { busy: [] } },
+      });
+    }
+    assert.ok(
+      freeBusy ||
+        (init.method === "POST" && new URL(url).pathname.endsWith("/events")),
+    );
+    return Response.json(
+      {
+        error: {
+          errors: [
+            {
+              reason: freeBusy ? "rateLimitExceeded" : "userRateLimitExceeded",
+            },
+          ],
+        },
+      },
+      {
+        status: 403,
+        headers: {
+          "Retry-After": freeBusy ? new Date(now + 60000).toUTCString() : "120",
+        },
+      },
+    );
+  });
+  const create = input();
+  const result = await ledger.submit(create, "guest", "status", ok);
+  assert.equal(result.phase, "failed");
+  assert.equal(db.rows("SELECT * FROM holds").length, 0);
+  assert.equal(calls, 2);
+  const recovered = new Connections(db, env);
+  const assertCooldown = (until: number) => {
+    const row = recovered.list()[0];
+    assert.equal(row.nextRetry, until);
+    assert.equal(row.health, "unavailable");
+    assert.equal(row.sources[0].owner, true);
+  };
+  assertCooldown(now + 120000);
+  const provider = await recovered.provider(destination);
+  const range: [number, number] = [create.start!, create.start! + 1];
+  await assert.rejects(provider.busy(range));
+  assert.equal(
+    (await ledger.submit(input(), "guest", "status", ok)).error,
+    "booking_unavailable",
+  );
+  assert.equal(calls, 2);
+  now += 121000;
+  denyRead = true;
+  await assert.rejects(provider.busy(range));
+  const readDeadline = Math.floor((now + 60000) / 1000) * 1000;
+  assertCooldown(readDeadline);
+  await assert.rejects(provider.busy(range));
+  assert.equal(calls, 3);
+  now = readDeadline + 1;
+  denyRead = false;
+  assert.deepEqual((await ledger.available(id, range)).slots, [create.start]);
+  assert.equal(calls, 4);
+  assert.equal(recovered.list()[0].nextRetry, null);
+});

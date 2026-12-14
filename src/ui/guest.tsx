@@ -592,7 +592,7 @@ export function Guest({
         ...result,
         stop,
         updated,
-        date: result.slots.length ? cursor.toString() : firstDate,
+        date: cursor.toString(),
       };
     };
     void run()
@@ -913,6 +913,9 @@ export function Guest({
   );
   const [dayKey, setDayKey] = useState("");
   const active = groups.has(dayKey) ? dayKey : groups.keys().next().value;
+  const hasLaterPage =
+    midnight(Temporal.PlainDate.from(pageDate).add({ days: 7 }), tz) < pageEnd;
+  const GuestRegion = preview ? "section" : "main";
   return (
     <div className="guest-page">
       {!preview && (
@@ -924,7 +927,14 @@ export function Guest({
           </nav>
         </header>
       )}
-      <main lang={lang} className="guest-shell" data-preset={invite?.theme}>
+      <GuestRegion
+        lang={lang}
+        className="guest-shell"
+        data-preset={invite?.theme}
+        aria-label={
+          preview ? t("Invitation preview", "Anteprima invito") : undefined
+        }
+      >
         <aside className="invite-panel">
           <img src="/mark.svg" alt="" />
           {demo && (
@@ -1424,13 +1434,18 @@ export function Guest({
                       <Notice>
                         {times.length
                           ? t(
-                              "No times match this filter.",
-                              "Nessun orario corrisponde al filtro.",
+                              "No times match this filter. Select All to see other times.",
+                              "Nessun orario corrisponde al filtro. Seleziona Tutti per vedere gli altri orari.",
                             )
-                          : t(
-                              "No times available in these seven days.",
-                              "Nessun orario disponibile in questi sette giorni.",
-                            )}
+                          : hasLaterPage
+                            ? t(
+                                "No times available in these seven days. Try later dates.",
+                                "Nessun orario disponibile in questi sette giorni. Prova con le date successive.",
+                              )
+                            : t(
+                                "No more times are available from this date. Ask the person who shared the invitation about another time.",
+                                "Non ci sono altri orari disponibili da questa data. Chiedi a chi ti ha inviato l’invito di concordare un altro orario.",
+                              )}
                       </Notice>
                     )}
                   </>
@@ -1454,13 +1469,7 @@ export function Guest({
                   ← {t("Earlier", "Prima")}
                 </button>
                 <button
-                  disabled={
-                    loading ||
-                    midnight(
-                      Temporal.PlainDate.from(pageDate).add({ days: 7 }),
-                      tz,
-                    ) >= pageEnd
-                  }
+                  disabled={loading || !hasLaterPage}
                   onClick={() => {
                     setFindFirst(false);
                     setDate(
@@ -1481,7 +1490,7 @@ export function Guest({
             </>
           )}
         </section>
-      </main>
+      </GuestRegion>
       {!preview && (
         <footer>
           <a href="/" rel="noreferrer">
