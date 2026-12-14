@@ -1,5 +1,5 @@
 import { emptyConfig, fileSchema, type Config } from "../domain/config";
-import { check, random } from "./security";
+import { check, Fault, random } from "./security";
 const ledgerTables = `CREATE TABLE bookings(id TEXT PRIMARY KEY,link TEXT NOT NULL,version INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','confirmed','cancelled','failed','needs_review')),start INTEGER NOT NULL CHECK(start>=0),duration INTEGER NOT NULL CHECK(duration BETWEEN 1 AND 60),before INTEGER NOT NULL CHECK(before BETWEEN 0 AND 240),after INTEGER NOT NULL CHECK(after BETWEEN 0 AND 240),destination TEXT NOT NULL,event TEXT NOT NULL UNIQUE,guest TEXT NOT NULL,snapshot TEXT NOT NULL,salt TEXT NOT NULL,manage TEXT NOT NULL,status TEXT NOT NULL,etag TEXT NOT NULL,meet TEXT NOT NULL,ended INTEGER) STRICT;
         CREATE INDEX bookings_start ON bookings(start);
         CREATE INDEX bookings_manage ON bookings(manage);
@@ -46,6 +46,13 @@ export class Store {
       this.run(
         "CREATE TABLE IF NOT EXISTS provider_backoff(provider TEXT PRIMARY KEY,generation INTEGER NOT NULL,until INTEGER NOT NULL)",
       );
+      this.run(
+        "CREATE TABLE IF NOT EXISTS connection_success(provider TEXT PRIMARY KEY,generation INTEGER NOT NULL,checked INTEGER NOT NULL)",
+      );
+      if (version)
+        this.run(
+          "INSERT INTO connection_success SELECT provider,generation,checked FROM connections WHERE health='verified' AND checked IS NOT NULL ON CONFLICT(provider) DO UPDATE SET generation=excluded.generation,checked=excluded.checked WHERE excluded.generation<>connection_success.generation OR excluded.checked>connection_success.checked",
+        );
       if (version === 3) return;
       this.run(
         "CREATE TABLE IF NOT EXISTS destinations(id TEXT PRIMARY KEY,account TEXT NOT NULL,calendar TEXT NOT NULL)",
@@ -269,11 +276,15 @@ export class Store {
       now,
       now,
     );
-    check(
-      this.one<{ count: number }>("SELECT count FROM budgets WHERE key=?", key)!
-        .count <= max,
-      "rate_limited",
-      429,
-    );
+    const window = this.one<{ count: number; until: number }>(
+      "SELECT count,until FROM budgets WHERE key=?",
+      key,
+    )!;
+    if (window.count > max)
+      throw new Fault(
+        "rate_limited",
+        429,
+        Math.max(1, Math.ceil((window.until - now) / 1000)),
+      );
   }
 }

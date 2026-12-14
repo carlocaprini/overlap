@@ -9,6 +9,7 @@ type Health = {
   provider: "google" | "icloud";
   health: string;
   checked: number;
+  lastSuccess: number | null;
   nextRetry: number | null;
   sources: {
     id: string;
@@ -111,6 +112,8 @@ function Connections({
                   " · " +
                   new Date(h.checked).toLocaleString()
                 : "Disconnected"}
+              {h?.lastSuccess != null &&
+                " · Last success " + new Date(h.lastSuccess).toLocaleString()}
               {provider === "icloud" ? " · Optional, read only" : ""}
             </p>
             {h?.health === "reauth_required" && (
@@ -855,7 +858,9 @@ function ConfigFiles({ state, post }: { state: State; post: Post }) {
         }>("/admin/archive/" + action, payload, state.csrf);
       } catch (e) {
         if (!(e instanceof ApiError) || e.status !== 429 || n >= 3) throw e;
-        await new Promise((resolve) => setTimeout(resolve, 61000));
+        await new Promise((resolve) =>
+          setTimeout(resolve, (e.retryAfterSeconds ?? 61) * 1000),
+        );
       }
     }
   };

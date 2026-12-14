@@ -216,7 +216,13 @@ export class HostObject extends DurableObject<Env> {
           )
             ? "unavailable"
             : e.code;
-        return json({ error: code }, e.status);
+        return json(
+          { error: code },
+          e.status,
+          e.status === 429
+            ? { "Retry-After": String(e.retryAfterSeconds ?? 1) }
+            : {},
+        );
       }
       if (e instanceof z.ZodError)
         return json(
@@ -272,7 +278,11 @@ export class HostObject extends DurableObject<Env> {
           "SELECT id,scopes,expires,revoked FROM tokens WHERE hash=?",
           hash,
         );
-        check(t && !t.revoked && t.expires > Date.now(), "unauthorized", 401);
+        check(t, "unauthorized", 401);
+        if (t.revoked || t.expires <= Date.now()) {
+          this.db.denied(t.id, "token_authentication");
+          throw new Fault("unauthorized", 401);
+        }
         return t;
       };
       const current = token();
@@ -711,7 +721,11 @@ export class HostObject extends DurableObject<Env> {
       const b = draft ? candidates[0] : this.ledger.booking(s.subject);
       if (draft && !b && get) return json({ state: "draft", csrf: s.csrf });
       if (b?.state === "cancelled" && !draft && get && p === "/manage/status")
-        return json({ state: "cancelled", csrf: s.csrf });
+        return json({
+          state: "cancelled",
+          csrf: s.csrf,
+          revision: this.db.config().revision,
+        });
       check(
         b &&
           (draft ||
@@ -755,7 +769,12 @@ export class HostObject extends DurableObject<Env> {
             result,
             result.error === "booking_unavailable" ? 503 : 409,
           );
-        return json({ ...result, state: this.ledger.booking(b.id)!.state });
+        const pending = result.phase !== "done";
+        return json(
+          { ...result, state: this.ledger.booking(b.id)!.state },
+          pending ? 202 : 200,
+          pending ? { "Retry-After": "5" } : {},
+        );
       }
       throw new Fault("not_found", 404);
     }
@@ -885,7 +904,11 @@ export class HostObject extends DurableObject<Env> {
       const result = await this.ledger.submit(m, s.hash, s.hash, validate);
       if (result.phase === "failed")
         return json(result, result.error === "booking_unavailable" ? 503 : 409);
-      return json(result, result.phase === "done" ? 201 : 202);
+      return json(
+        result,
+        result.phase === "done" ? 201 : 202,
+        result.phase === "done" ? {} : { "Retry-After": "5" },
+      );
     }
     throw new Fault("not_found", 404);
   }

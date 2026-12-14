@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { randomBytes, scryptSync } from "node:crypto";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { defaultLink } from "../../src/domain/config.ts";
@@ -9,8 +10,10 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
   const origin = "https://booking.example.invalid",
     salt = randomBytes(16),
     password = randomBytes(24).toString("base64url");
+  const now = Date.now();
   const proofs = new Set(),
     events = new Map();
+  let outbound = 0;
   let writes = 0,
     unavailable = true;
   const mf = new Miniflare(
@@ -19,7 +22,13 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
       port: 0,
       cf: {},
       modules: true,
-      scriptPath: ".build/worker.js",
+      name: "booking",
+      unsafeInspectDurableObjects: true,
+      script:
+        "Date.now = () => " +
+        now +
+        ";\n" +
+        (await readFile(".build/worker.js", "utf8")),
       compatibilityDate: "2026-12-01",
       compatibilityFlags: ["nodejs_compat"],
       durableObjects: { HOST: { className: "HostObject", useSQLite: true } },
@@ -43,6 +52,7 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
         TURNSTILE_SITE_KEY: "sample-key",
       },
       outboundService: async (req) => {
+        outbound++;
         const u = new URL(req.url);
         if (
           u.href === "https://challenges.cloudflare.com/turnstile/v0/siteverify"
@@ -90,6 +100,11 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
           events.set(input.id, event);
           return Response.json(event);
         }
+        if (req.method === "DELETE")
+          return new Response(null, {
+            status: 503,
+            headers: { "Retry-After": "120" },
+          });
         const observed = events.get(u.pathname.split("/").pop());
         if (observed) return Response.json(observed);
         throw Error("Unexpected synthetic transport");
@@ -97,6 +112,9 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
     }),
   );
   t.after(() => mf.dispose());
+  const db = await mf.unsafeGetDurableObjectStorage("booking", "HostObject", {
+    name: "installation",
+  });
   function send(path, body, session = {}) {
     return mf.dispatchFetch(origin + "/api/v1" + path, {
       method: body === undefined ? "GET" : "POST",
@@ -223,6 +241,7 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
   secondConfig.duration = 15;
   file.links.push({ id: secondId, config: secondConfig });
   const guest2 = await session("/draft", {});
+  let secondReceipt;
   for (const [index, [gap, buffer, capped, expected]] of [
     [15, 0, false, 1],
     [30, 15, false, 1],
@@ -257,6 +276,168 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
       expected === 2 ? [201, 201] : [201, 409],
     );
     assert.equal(writes - before, expected);
-    for (const result of results) await result.body?.cancel();
+    for (const [guestIndex, result] of results.entries()) {
+      const row = await result.json();
+      if (guestIndex === 1 && result.ok)
+        secondReceipt = await json(
+          "/status?attempt=" + row.operation,
+          undefined,
+          guest2,
+        );
+    }
   }
+
+  assert.ok(secondReceipt?.management);
+  const ownManagement = await session("/manage/exchange", {
+    secret: receipt.management,
+  });
+  const otherManagement = await session("/manage/exchange", {
+    secret: secondReceipt.management,
+  });
+  const scoped = async (booking, session) =>
+    send("/manage/status?booking=" + booking, undefined, session);
+  assert.equal(
+    (await (await scoped(receipt.id, ownManagement)).json()).id,
+    receipt.id,
+  );
+  assert.equal(
+    (await (await scoped(secondReceipt.id, otherManagement)).json()).id,
+    secondReceipt.id,
+  );
+  for (const [target, session] of [
+    [receipt.id, otherManagement],
+    [secondReceipt.id, ownManagement],
+  ]) {
+    const mismatch = await scoped(target, session);
+    assert.equal(mismatch.status, 409);
+    assert.deepEqual(await mismatch.json(), {
+      error: "management_session_changed",
+    });
+  }
+  const opBody = {
+    kind: "cancel",
+    confirmed: true,
+    booking: receipt.id,
+    request: crypto.randomUUID(),
+    link: id,
+    version: receipt.version,
+    revision: (await state()).revision,
+  };
+  const action = await send("/manage/mutate", opBody, otherManagement);
+  assert.equal(action.status, 403);
+  assert.deepEqual(await action.json(), { error: "forbidden" });
+  const unrelated = await send(
+    "/status?attempt=" + retry.request,
+    undefined,
+    guest2,
+  );
+  assert.equal(unrelated.status, 404);
+  assert.deepEqual(await unrelated.json(), { error: "status_unavailable" });
+  assert.equal((await send("/status?attempt=" + retry.request)).status, 401);
+  assert.equal(
+    (
+      await send("/manage/exchange", {
+        secret: randomBytes(32).toString("base64url"),
+      })
+    ).status,
+    401,
+  );
+  const storedState = async (booking) =>
+    (
+      await db.exec("SELECT state,version FROM bookings WHERE id=?", booking)
+    )[0];
+  assert.deepEqual(await storedState(receipt.id), {
+    state: "confirmed",
+    version: receipt.version,
+  });
+  assert.equal(
+    (await db.exec("SELECT id FROM ops WHERE id=?", opBody.request)).length,
+    0,
+  );
+  const edge = now - 7 * 86400000 - secondReceipt.duration * 60000;
+  await db.exec(
+    "UPDATE bookings SET start=? WHERE id=?",
+    edge + 1,
+    secondReceipt.id,
+  );
+  assert.equal(
+    (await send("/manage/exchange", { secret: secondReceipt.management }))
+      .status,
+    200,
+  );
+  await db.exec(
+    "UPDATE bookings SET start=? WHERE id=?",
+    edge,
+    secondReceipt.id,
+  );
+  assert.equal(
+    (await send("/manage/exchange", { secret: secondReceipt.management }))
+      .status,
+    401,
+  );
+  assert.equal((await scoped(secondReceipt.id, otherManagement)).status, 401);
+
+  // The last admitted booking and first rejected booking traverse the normal HTTP ingress.
+  file.host.schedule.limits.weekCount = null;
+  await json(
+    "/admin/config",
+    { file, revision: (await state()).revision, dry: false },
+    owner,
+  );
+  const revisionAfter = (await state()).revision;
+  const visitor = (
+    await db.exec("SELECT key FROM budgets WHERE key LIKE 'visitor:%'")
+  )[0].key;
+  for (const [i, [key, limit]] of [
+    [visitor, 150],
+    ["host", 600],
+  ].entries()) {
+    const request = (offset) => ({
+      ...m,
+      revision: revisionAfter,
+      request: crypto.randomUUID(),
+      start: m.start + (2 + i) * 86400000 + offset * 3600000,
+      challenge: crypto.randomUUID(),
+    });
+    await db.exec(
+      "UPDATE budgets SET count=1,until=? WHERE key IN (?,?)",
+      now + 60000,
+      visitor,
+      "host",
+    );
+    await db.exec(
+      "UPDATE budgets SET count=?,until=? WHERE key=?",
+      limit - 1,
+      now + 23000,
+      key,
+    );
+    const allowed = request(0),
+      blocked = request(1);
+    assert.equal((await send(path, allowed, draft)).status, 201);
+    const beforeOutbound = outbound;
+    const rejected = await send(path, blocked, draft);
+    assert.equal(rejected.status, 429);
+    assert.equal(rejected.headers.get("Retry-After"), "23");
+    assert.equal(outbound, beforeOutbound);
+    assert.equal(
+      (await db.exec("SELECT id FROM ops WHERE id=?", blocked.request)).length,
+      0,
+    );
+    await db.exec("UPDATE budgets SET until=? WHERE key=?", now, key);
+    assert.equal((await send(path, blocked, draft)).status, 201);
+    assert.ok(outbound > beforeOutbound);
+    assert.equal(
+      (await db.exec("SELECT count FROM budgets WHERE key=?", key))[0].count,
+      1,
+    );
+  }
+  const pending = await send(
+    "/manage/mutate",
+    { ...opBody, revision: revisionAfter },
+    ownManagement,
+  );
+  assert.equal(pending.status, 202);
+  assert.equal(pending.headers.get("Retry-After"), "5");
+  assert.notEqual((await pending.json()).phase, "done");
+  assert.equal((await storedState(receipt.id)).state, "confirmed");
 });

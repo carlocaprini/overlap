@@ -367,18 +367,21 @@ export function catalog(
       }
       return connections
         .list()
-        .map(({ provider, health, checked, sources, nextRetry }) => ({
-          sources: sources.map(({ id, health, checked, lastSuccess }) => ({
-            id,
+        .map(
+          ({ provider, health, checked, lastSuccess, sources, nextRetry }) => ({
+            sources: sources.map(({ id, health, checked, lastSuccess }) => ({
+              id,
+              health,
+              checked,
+              lastSuccess,
+            })),
+            provider,
+            lastSuccess,
+            nextRetry,
             health,
             checked,
-            lastSuccess,
-          })),
-          provider,
-          nextRetry,
-          health,
-          checked,
-        }));
+          }),
+        );
     },
   );
   const dto = (b: Booking) => ({

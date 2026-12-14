@@ -15,6 +15,8 @@ export async function mcp(
   if (request.method !== "POST")
     return new Response(null, { status: 405, headers: { Allow: "POST" } });
   const body = await bounded(request, 65536);
+  const structured =
+    (request.headers.get("MCP-Protocol-Version") ?? "") >= "2025-06-18";
   const server = new Server(
     { name: "overlap", version: "1.0.0" },
     { capabilities: { tools: {} } },
@@ -25,6 +27,14 @@ export async function mcp(
       .map(([name, t]) => ({
         name,
         description: t.description,
+        ...(structured
+          ? {
+              outputSchema: {
+                type: "object" as const,
+                additionalProperties: true,
+              },
+            }
+          : {}),
         inputSchema: z.toJSONSchema(t.schema, {
           io: "input",
           unrepresentable: "any",
@@ -36,7 +46,13 @@ export async function mcp(
       const t = tools[params.name];
       if (!t) throw new Fault("forbidden", 403);
       const data = await t.call(params.arguments ?? {});
-      return { content: [{ type: "text", text: JSON.stringify(data) }] };
+      const result = Array.isArray(data) ? { items: data } : data;
+      return {
+        content: [{ type: "text", text: JSON.stringify(data) }],
+        ...(structured
+          ? { structuredContent: result as Record<string, unknown> }
+          : {}),
+      };
     } catch (e) {
       return {
         isError: true,

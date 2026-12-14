@@ -845,6 +845,7 @@ export class Ledger {
           b.id,
         )?.state ?? "not_applicable",
       operation: {
+        id: op.id,
         kind: op.kind,
         phase: op.phase,
         ...(op.phase === "failed" &&

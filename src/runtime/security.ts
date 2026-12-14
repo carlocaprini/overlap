@@ -2,6 +2,7 @@ export class Fault extends Error {
   constructor(
     public code: string,
     public status = 400,
+    public retryAfterSeconds?: number,
   ) {
     super(code);
   }

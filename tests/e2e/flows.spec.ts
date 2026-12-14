@@ -211,10 +211,54 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
     guest.getByText("That time changed. Choose an available time again."),
   ).toBeVisible();
   await guest.getByRole("button", { name: /Pick earliest time/ }).click();
+  let moveWrites = 0;
+  guest.on("request", (r) => {
+    if (
+      r.url().includes("/manage/mutate") &&
+      r.method() === "POST" &&
+      r.postDataJSON().kind === "move"
+    )
+      moveWrites++;
+  });
+  await guest.route(
+    "**/manage/mutate*",
+    async (r) => {
+      const committed = await r.fetch();
+      expect((await committed.json()).phase).toBe("done");
+      return r.abort("failed");
+    },
+    { times: 1 },
+  );
   await guest.getByRole("button", { name: "Confirm reschedule" }).click();
+  const retryMove = guest.getByRole("button", { name: "Retry", exact: true });
+  await expect(retryMove).toBeVisible();
+  await guest.route("**/manage/status*", (r) => r.abort("failed"), {
+    times: 1,
+  });
+  await retryMove.click();
+  await expect(retryMove).toBeEnabled();
+  await retryMove.click();
+  expect(moveWrites).toBe(1);
+  await expect(
+    guest.getByRole("button", { name: "Confirm reschedule" }),
+  ).toHaveCount(0);
   await expect(
     guest.getByRole("button", { name: "Cancel booking" }),
   ).toBeVisible();
+  // The write response can also arrive before a separate receipt read fails.
+  await guest.getByRole("button", { name: "Reschedule" }).click();
+  await guest.getByRole("button", { name: /Pick earliest time/ }).click();
+  await guest.route("**/manage/status*", (r) => r.abort("failed"), {
+    times: 1,
+  });
+  await guest.getByRole("button", { name: "Confirm reschedule" }).click();
+  await expect(retryMove).toBeVisible();
+  expect(moveWrites).toBe(2);
+  await retryMove.click();
+  await expect(
+    guest.getByRole("button", { name: "Cancel booking" }),
+  ).toBeVisible();
+  expect(moveWrites).toBe(2);
   await guest.getByRole("button", { name: "Cancel booking" }).click();
   const cancellation = guest.waitForRequest(
     (r) => r.url().includes("/manage/mutate") && r.method() === "POST",

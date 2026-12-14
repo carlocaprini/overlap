@@ -171,7 +171,9 @@ test("every link field survives editor, configuration file and scoped MCP round 
   const call = async (name: string, args: Record<string, unknown>) => {
     const r = await client.callTool({ name, arguments: args });
     expect(r.isError).toBeFalsy();
-    return JSON.parse((r.content as { text: string }[])[0].text);
+    const data = JSON.parse((r.content as { text: string }[])[0].text);
+    expect(r.structuredContent).toEqual(data);
+    return data;
   };
   const remote = await call("get_booking_link", { id: link.id });
   expect(remote.config).toEqual(config);
@@ -406,11 +408,9 @@ test("older grants can be revoked and issuance preserves the one-time token afte
   await page.getByRole("button", { name: "Retry", exact: true }).click();
   for (let i = 0; i < 5; i++)
     await page.getByRole("button", { name: "Next", exact: true }).click();
-  const older = page
-    .locator("article")
-    .filter({
-      has: page.getByRole("heading", { name: "Earlier active grant" }),
-    });
+  const older = page.locator("article").filter({
+    has: page.getByRole("heading", { name: "Earlier active grant" }),
+  });
   await older.getByRole("button", { name: "Revoke", exact: true }).click();
   await expect.poll(() => revoked).toBe(true);
   await page.route("**/api/v1/admin/token", (r) => {

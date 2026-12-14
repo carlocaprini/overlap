@@ -150,6 +150,8 @@ test("phone invitation keeps a long welcome accessible and renews a consumed cha
   await page.setViewportSize({ width: 320, height: 760 });
   const time = Date.now() + 86400000,
     tokens: string[] = [];
+  let drafts = 0,
+    staleSession = false;
   let scriptLoads = 0,
     finishFirst!: () => void;
   const first = new Promise<void>((r) => (finishFirst = r));
@@ -162,7 +164,10 @@ test("phone invitation keeps a long welcome accessible and renews a consumed cha
     if (n === 2) return r.abort("failed");
     return r.fulfill({
       contentType: "application/javascript",
-      body: 'let count=0;window.turnstile={render(el,opt){opt.callback("proof"+(++count));return String(count)},remove(){}}',
+      body:
+        'let count=0;window.turnstile={render(el,opt){opt.callback("proof"+' +
+        n +
+        '+"-"+(++count));return String(count)},remove(){}}',
     });
   });
   await page.route("**/api/v1/invites/example?*", (r) =>
@@ -187,31 +192,37 @@ test("phone invitation keeps a long welcome accessible and renews a consumed cha
   await page.route("**/api/v1/invites/example/slots?*", (r) =>
     r.fulfill({ json: { slots: [time], revision: 1 } }),
   );
-  await page.route("**/api/v1/draft", (r) =>
-    r.fulfill({ json: { csrf: "test" } }),
-  );
+  await page.route("**/api/v1/draft", (r) => {
+    drafts++;
+    staleSession = false;
+    return r.fulfill({ json: { csrf: "test" } });
+  });
   await page.route("**/api/v1/invites/example/book", (r) => {
     const token = r.request().postDataJSON().challenge;
     expect(tokens).not.toContain(token);
     tokens.push(token);
     return tokens.length === 1
       ? r.fulfill({ status: 503, json: { error: "booking_unavailable" } })
-      : r.fulfill({ json: { phase: "done" } });
+      : tokens.length === 2
+        ? r.fulfill({ status: 403, json: { error: "challenge_failed" } })
+        : r.fulfill({ json: { phase: "done" } });
   });
   await page.route("**/api/v1/status?*", (r) =>
-    r.fulfill({
-      json: {
-        state: "confirmed",
-        link: "example",
-        id: "booking",
-        start: time,
-        version: 1,
-        duration: 30,
-        csrf: "test",
-        revision: 1,
-        operation: { kind: "create", phase: "done" },
-      },
-    }),
+    staleSession
+      ? r.fulfill({ status: 401, json: { error: "unauthorized" } })
+      : r.fulfill({
+          json: {
+            state: "confirmed",
+            link: "example",
+            id: "booking",
+            start: time,
+            version: 1,
+            duration: 30,
+            csrf: "test",
+            revision: 1,
+            operation: { kind: "create", phase: "done" },
+          },
+        }),
   );
   await page.goto("/b/example?lang=en");
   const earliest = page.getByRole("button", { name: /Pick earliest/ });
@@ -236,10 +247,18 @@ test("phone invitation keeps a long welcome accessible and renews a consumed cha
   await confirm.click();
   await expect(page.getByText(/cannot verify availability/)).toBeVisible();
   await confirm.click();
+  await expect(page.getByText(/Complete the verification/)).toBeVisible();
+  staleSession = true;
+  await page.reload();
+  await earliest.click();
+  await page.getByLabel("Name", { exact: true }).fill("Synthetic Guest");
+  await page.getByLabel("Email", { exact: true }).fill("guest@example.invalid");
+  await confirm.click();
   await expect(
     page.getByRole("heading", { name: "Booking confirmed" }),
   ).toBeVisible();
-  expect(tokens).toEqual(["proof1", "proof2"]);
+  expect(new Set(tokens).size).toBe(3);
+  expect(drafts).toBeGreaterThanOrEqual(2);
 });
 for (const scope of ["manage", "status"]) {
   test(
@@ -592,6 +611,7 @@ for (const mode of ["loading", "empty", "error", "paused"] as const) {
   });
 }
 test("owner health and booking status baselines", async ({ page }) => {
+  let lastSuccess: number | null = null;
   const host = emptyConfig().host;
   host.profile.name = "Studio Loop";
   await page.setViewportSize({ width: 950, height: 900 });
@@ -606,6 +626,7 @@ test("owner health and booking status baselines", async ({ page }) => {
             provider: "google",
             health: "reauth_required",
             checked: Date.UTC(2027, 0, 5),
+            lastSuccess,
             sources: [],
           },
         ],
@@ -633,6 +654,12 @@ test("owner health and booking status baselines", async ({ page }) => {
       ? "owner-health-dark-macos.png"
       : "owner-health-dark.png",
   );
+  lastSuccess = Date.UTC(2027, 0, 4);
+  await page.reload();
+  await page.getByRole("button", { name: "Calendars", exact: true }).click();
+  await expect(
+    page.getByText(/1\/5\/2027.*Last success 1\/4\/2027/),
+  ).toBeVisible();
 });
 
 test("disabling a previously completed note submits only fields in the current invitation", async ({
@@ -702,4 +729,64 @@ test("disabling a previously completed note submits only fields in the current i
     page.getByRole("heading", { name: "Booking confirmed" }),
   ).toBeVisible();
   expect(writes).toBe(1);
+});
+
+test("a superseded conference read cannot reopen a cancelled booking", async ({
+  page,
+}) => {
+  const original = {
+    id: "synthetic",
+    link: "example",
+    version: 1,
+    duration: 30,
+    start: Date.now() + 86400000,
+    revision: 1,
+    csrf: "proof",
+    state: "confirmed",
+    conference: "pending",
+    operation: { id: "initial", phase: "done", kind: "create" },
+  };
+  let announceStart!: () => void, releaseResponse!: () => void;
+  const started = new Promise<void>((resolve) => (announceStart = resolve)),
+    finish = new Promise<void>((resolve) => (releaseResponse = resolve));
+  let reads = 0,
+    cancelled = false;
+  await page.route("**/api/v1/manage/status*", async (r) => {
+    if (++reads === 2) {
+      announceStart();
+      await finish;
+      return r.fulfill({ json: original });
+    }
+    return r.fulfill({
+      json: cancelled
+        ? { ...original, state: "cancelled", conference: "not_applicable" }
+        : original,
+    });
+  });
+  await page.route("**/api/v1/manage/mutate*", (r) => {
+    cancelled = true;
+    return r.fulfill({ json: { phase: "done", state: "cancelled" } });
+  });
+  await page.goto("/manage?booking=synthetic");
+  await started;
+  await page.getByRole("button", { name: "Cancel booking" }).click();
+  await page.getByRole("button", { name: "Confirm cancellation" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Booking cancelled" }),
+  ).toBeVisible();
+  const arrival = page.waitForResponse((r) =>
+    r.url().includes("/manage/status"),
+  );
+  releaseResponse();
+  await (await arrival).finished();
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  await expect(
+    page.getByRole("heading", { name: "Booking cancelled" }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Reschedule" })).toHaveCount(0);
 });

@@ -34,9 +34,9 @@ Budget a peak day at twice average traffic, including 670 invitation views, 670 
 | Route or task | Daily calls | Estimated reads per call | Estimated writes per call |
 | --- | ---: | ---: | ---: |
 | Invitation metadata, projection and card | 2,010 | 12 | 4 |
-| Availability page | 670 | 350 | 18 |
-| Create, move or cancellation with status reads | 41 | 700 | 90 |
+| Availability page | 670 | 350 | 20 |
+| Create, move or cancellation with status reads | 41 | 700 | 96 |
 | Admin and MCP | 200 | 400 | 30 |
 | Alarm processing and retention | 67 | 2,000 | 120 |
 
-The model totals about 552,000 reads and 42,000 writes including retries. A 10,000-row export uses 313 pages of 32 records. Each page persists a cursor. Mutations during export retain the first pre-change image of each affected row. Import writes each page into indexed staging tables and switches tables on completion. A 2 KiB retained booking plus index and operation overhead budgeted at 6 KiB per booking amounts to about 35 MiB for 6,000 bookings, excluding temporary backup copies and audit. Reserve at least twice the live ledger size during backup. Full scans, longer retention, large configuration documents and other installations can materially change these figures. Validate route-level rows, total database size, alarm time and peak-day account usage in the operator dashboard before release.
+The model totals about 552,000 reads and 44,000 writes including retries. A 10,000-row export uses 313 pages of 32 records. Each page persists a cursor. Mutations during export retain the first pre-change image of each affected row. Import writes each page into indexed staging tables and switches tables on completion. A 2 KiB retained booking plus index and operation overhead budgeted at 6 KiB per booking amounts to about 35 MiB for 6,000 bookings, excluding temporary backup copies and audit. Reserve at least twice the live ledger size during backup. Full scans, longer retention, large configuration documents and other installations can materially change these figures. Validate route-level rows, total database size, alarm time and peak-day account usage in the operator dashboard before release.

@@ -182,3 +182,123 @@ test("transient refresh outages preserve grant health and retry deadlines; inval
   assert.equal(fresh.row("google")?.health, "reauth_required");
   assert.equal(calls, 2);
 });
+
+test("an explicitly reduced refresh scope fences public availability until renewed consent", async (t) => {
+  const { fixture } = await import("./support");
+  const { db, id, input } = fixture();
+  db.run("DELETE FROM connections");
+  const env = {
+    PUBLIC_ORIGIN: "https://scope.example.invalid",
+    CAPABILITY_KEY: random(),
+    CREDENTIAL_KEY: random(),
+  };
+  const service = new Connections(db, env, (d) =>
+    ledger.requiredSourceFailed(d),
+  );
+  const sources = [{ id: "calendar", label: "Team", owner: true }];
+  await service.connect(
+    "google",
+    "account",
+    { refresh: "first", write: true },
+    sources,
+    0,
+    () => {},
+  );
+  const { file, revision } = db.config();
+  file.host.calendars = {
+    destination: service.list()[0].sources[0].id,
+    google: [],
+    icloud: [],
+  };
+  db.save(file, revision, "owner", "select");
+  const { Ledger } = await import("../src/runtime/bookings");
+  const ledger = new Ledger(
+    db,
+    env.CAPABILITY_KEY,
+    env.PUBLIC_ORIGIN,
+    (d) => service.provider(d),
+    async () => {},
+  );
+  let reads = 0,
+    refreshes = 0;
+  t.mock.method(globalThis, "fetch", async (raw: string, init: RequestInit) => {
+    const u = new URL(raw);
+    if (u.pathname === "/token") {
+      refreshes++;
+      return Response.json({
+        access_token: "limited",
+        expires_in: 3600,
+        scope: scopes(false).join(" "),
+      });
+    }
+    assert.ok(u.pathname.endsWith("/freeBusy"));
+    reads++;
+    return Response.json({
+      ...JSON.parse(String(init.body)),
+      calendars: { calendar: { busy: [] } },
+    });
+  });
+  const start = input().start!,
+    range: [number, number] = [start, start + 1];
+  await assert.rejects(ledger.available(id, range), /reauth_required/);
+  assert.equal(service.list()[0].health, "reauth_required");
+  await assert.rejects(
+    new Connections(db, env).provider(file.host.calendars.destination!),
+    /reauth_required/,
+  );
+  assert.deepEqual([refreshes, reads], [1, 0]);
+  await service.connect(
+    "google",
+    "account",
+    { access: "complete", expires: Date.now() + 3600000, write: true },
+    sources,
+    service.epoch("google"),
+    () => {},
+  );
+  assert.deepEqual((await ledger.available(id, range)).slots, [start]);
+  assert.equal(reads, 1);
+});
+
+test("connection health preserves the last successful observation across failure and restart", async (t) => {
+  const db = store(),
+    env = {
+      PUBLIC_ORIGIN: "https://health.example.invalid",
+      CAPABILITY_KEY: random(),
+      CREDENTIAL_KEY: random(),
+    };
+  const service = new Connections(db, env);
+  let now = 1000;
+  t.mock.method(Date, "now", () => now);
+  await service.connect(
+    "icloud",
+    "sample@example.invalid",
+    { password: "sample" },
+    [],
+    0,
+    () => {},
+  );
+  // Simulate the additive upgrade from a verified older connection record.
+  db.run("DROP TABLE connection_success");
+  db.migrate();
+  assert.equal(service.list()[0].lastSuccess, 1000);
+  now = 2000;
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async () => new Response(null, { status: 503 }),
+  );
+  await assert.rejects(service.discover("icloud", () => {}));
+  db.migrate();
+  const recovered = new Connections(db, env);
+  const status = recovered.list()[0];
+  assert.deepEqual(
+    [status.health, status.checked, status.lastSuccess],
+    ["unavailable", 2000, 1000],
+  );
+  now = 3000;
+  recovered.health("icloud", "verified");
+  assert.deepEqual(
+    [recovered.list()[0].checked, recovered.list()[0].lastSuccess],
+    [3000, 3000],
+  );
+});

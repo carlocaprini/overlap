@@ -48,9 +48,19 @@ interface Receipt {
   management?: string;
   csrf: string;
   revision: number;
-  operation?: { kind: string; phase: string; error?: string };
+  operation?: { id?: string; kind: string; phase: string; error?: string };
   presentation?: { name: string; title: string };
 }
+type GuestChange = {
+  kind: "move" | "cancel";
+  booking: string;
+  link: string;
+  version: number;
+  revision: number;
+  request: string;
+  confirmed: true;
+  start?: number;
+};
 type Widget = {
   render: (el: HTMLElement, opt: Record<string, unknown>) => string;
   remove: (id: string) => void;
@@ -231,10 +241,16 @@ export function Guest({
     [challenge, setChallenge] = useState(""),
     [challengeVersion, setChallengeVersion] = useState(0),
     [fresh, setFresh] = useState(false),
-    [cancel, setCancel] = useState(false);
+    [cancel, setCancel] = useState(false),
+    [checkingChange, setCheckingChange] = useState(false);
   const request = useRef(""),
     csrf = useRef(""),
     inflight = useRef(false),
+    receiptEpoch = useRef(0),
+    pendingChange = useRef<{
+      input: GuestChange;
+      acknowledged: boolean;
+    } | null>(null),
     fragment = useRef(location.hash.slice(1));
   const managePath = (path: string) => {
     const booking = new URLSearchParams(location.search).get("booking");
@@ -276,6 +292,7 @@ export function Guest({
     try {
       await fn();
     } catch (e) {
+      if (pendingChange.current) setCheckingChange(true);
       if (invite?.siteKey) {
         setChallenge("");
         setChallengeVersion((v) => v + 1);
@@ -293,7 +310,18 @@ export function Guest({
         sessionStorage.removeItem("overlap.attempt.id");
         setAttempt((a) => a + 1);
       } else {
-        if (e instanceof ApiError && e.code === "booking_unavailable") {
+        if (
+          !manage &&
+          e instanceof ApiError &&
+          [
+            "challenge_failed",
+            "challenge_required",
+            "booking_unavailable",
+            "unauthorized",
+          ].includes(e.code)
+        ) {
+          csrf.current = "";
+          sessionStorage.removeItem("overlap.attempt.path." + request.current);
           request.current = "";
           sessionStorage.removeItem("overlap.attempt.link");
           sessionStorage.removeItem("overlap.attempt.id");
@@ -370,6 +398,7 @@ export function Guest({
         return;
       }
       if (manage || statusPage) {
+        const epoch = receiptEpoch.current;
         if (manage && fragment.current) {
           const secret = fragment.current;
           history.replaceState(null, "", location.pathname + location.search);
@@ -385,7 +414,7 @@ export function Guest({
         const r = await api<Receipt>(
           manage ? managePath("status") : receiptPath(),
         );
-        if (live) {
+        if (live && epoch === receiptEpoch.current && !pendingChange.current) {
           if (failedAttempt(r)) return;
           setError("");
           csrf.current = r.csrf;
@@ -568,17 +597,28 @@ export function Guest({
         receipt.conference !== "pending")
     )
       return;
+    const epoch = receiptEpoch.current;
+    let active = true;
+    const current = () =>
+      active && receiptEpoch.current === epoch && !pendingChange.current;
     const id = setTimeout(() => {
+      if (!current()) return;
       void api<Receipt>(manage ? managePath("status") : receiptPath())
         .then((r) => {
+          if (!current()) return;
           setError("");
           setFresh(receipt.state === "pending" && r.state === "confirmed");
           setReceipt(r);
           if (r.state === "failed") setAttempt((v) => v + 1);
         })
-        .catch(() => setError("unavailable"));
+        .catch(() => {
+          if (current()) setError("unavailable");
+        });
     }, 4500);
-    return () => clearTimeout(id);
+    return () => {
+      active = false;
+      clearTimeout(id);
+    };
   }, [receipt, demo, manage]);
   const showError = () =>
     (manage || statusPage || recovering) &&
@@ -633,6 +673,56 @@ export function Guest({
     setGuest({ name: "", email: "", note: "" });
     request.current = "";
   };
+  function finishChange(r: Receipt) {
+    pendingChange.current = null;
+    setCheckingChange(false);
+    setReceipt(r);
+    csrf.current = r.csrf;
+    setRev(r.revision);
+    setFresh(r.state === "confirmed" && r.operation?.phase === "done");
+    setMoving(false);
+    setCancel(false);
+    setDetails(false);
+    setStart(null);
+    request.current = "";
+  }
+  async function sendChange(input: GuestChange) {
+    const change = pendingChange.current ?? { input, acknowledged: false };
+    pendingChange.current = change;
+    receiptEpoch.current++;
+    if (!change.acknowledged) {
+      try {
+        await api(managePath("mutate"), change.input, csrf.current);
+        change.acknowledged = true;
+      } catch (error) {
+        if (
+          error instanceof ApiError &&
+          error.status < 500 &&
+          error.code !== "request_conflict"
+        ) {
+          pendingChange.current = null;
+          setCheckingChange(false);
+        }
+        throw error;
+      }
+    }
+    finishChange(await api<Receipt>(managePath("status")));
+  }
+  async function recoverChange() {
+    const change = pendingChange.current;
+    if (!change) return;
+    const latest = await api<Receipt>(managePath("status"));
+    if (
+      change.acknowledged ||
+      latest.state === "cancelled" ||
+      latest.operation?.id === change.input.request
+    ) {
+      finishChange(latest);
+      return;
+    }
+    csrf.current = latest.csrf;
+    await sendChange(change.input);
+  }
   async function submit() {
     if (!start) return;
     setZoneEdit(tz);
@@ -659,21 +749,17 @@ export function Guest({
     request.current ||= crypto.randomUUID();
     let r: Receipt;
     if (moving && receipt) {
-      await api(
-        managePath("mutate"),
-        {
-          kind: "move",
-          booking: receipt.id,
-          link: receipt.link,
-          version: receipt.version,
-          revision,
-          start,
-          request: request.current,
-          confirmed: true,
-        },
-        csrf.current,
-      );
-      r = await api<Receipt>(managePath("status"));
+      await sendChange({
+        kind: "move",
+        booking: receipt.id,
+        link: receipt.link,
+        version: receipt.version,
+        revision,
+        start,
+        request: request.current,
+        confirmed: true,
+      });
+      return;
     } else {
       if (!csrf.current) {
         const q = await api<{ csrf: string }>("/draft", {});
@@ -724,23 +810,14 @@ export function Guest({
   async function cancelBooking() {
     if (!receipt) return;
     if (!demo) {
-      const q = await api<{ state: string; phase: string }>(
-        managePath("mutate"),
-        {
-          kind: "cancel",
-          booking: receipt.id,
-          link: receipt.link,
-          version: receipt.version,
-          revision: receipt.revision,
-          request: (request.current ||= crypto.randomUUID()),
-          confirmed: true,
-        },
-        csrf.current,
-      );
-      setReceipt({
-        ...receipt,
-        state: q.state,
-        operation: { kind: "cancel", phase: q.phase },
+      await sendChange({
+        kind: "cancel",
+        booking: receipt.id,
+        link: receipt.link,
+        version: receipt.version,
+        revision: receipt.revision,
+        request: (request.current ||= crypto.randomUUID()),
+        confirmed: true,
       });
     } else setReceipt({ ...receipt, state: "cancelled" });
     setCancel(false);
@@ -842,12 +919,20 @@ export function Guest({
           {error && (
             <Notice>
               {showError()}{" "}
-              <button onClick={() => setAttempt((a) => a + 1)}>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  pendingChange.current
+                    ? void act(recoverChange)
+                    : setAttempt((a) => a + 1)
+                }
+              >
                 {t("Retry", "Riprova")}
               </button>
             </Notice>
           )}
-          {(statusPage || manage || recovering) && !receipt ? (
+          {checkingChange ? null : (statusPage || manage || recovering) &&
+            !receipt ? (
             error ? null : (
               <p role="status">
                 {t("Checking your booking…", "Verifica della prenotazione…")}

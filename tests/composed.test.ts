@@ -69,6 +69,7 @@ test("selected Google and Apple sources protect display and commit; historical d
         .replaceAll("-", "")
         .replaceAll(":", "")
         .replace(".000", "");
+  let directoryGate: (() => Promise<void>) | undefined;
   let blockApple: (() => Promise<void>) | undefined;
   let appleCalls = 0,
     appleMode = "free",
@@ -127,8 +128,8 @@ test("selected Google and Apple sources protect display and commit; historical d
         id: "original",
         accessRole: ownsDestination ? "owner" : "reader",
       });
-    if (u.pathname.endsWith("/calendarList"))
-      return Response.json({
+    if (u.pathname.endsWith("/calendarList")) {
+      const page = Response.json({
         items: google.map((v) => ({
           id: v.id,
           summary: v.label,
@@ -138,6 +139,9 @@ test("selected Google and Apple sources protect display and commit; historical d
               : "reader",
         })),
       });
+      await directoryGate?.();
+      return page;
+    }
     if (u.pathname.endsWith("/freeBusy")) {
       const body = JSON.parse(String(init.body));
       const requested = body.items.map((v: { id: string }) => v.id).sort();
@@ -303,6 +307,19 @@ test("selected Google and Apple sources protect display and commit; historical d
   assert.deepEqual(writes, []);
   googlePartial = false;
   blockApple = undefined;
+  let announceStart!: () => void, releaseResponse!: () => void;
+  const directoryStarted = new Promise<void>(
+      (resolve) => (announceStart = resolve),
+    ),
+    finishDirectory = new Promise<void>(
+      (resolve) => (releaseResponse = resolve),
+    );
+  directoryGate = async () => {
+    announceStart();
+    await finishDirectory;
+  };
+  const oldDirectory = service.discover("google", ok);
+  await directoryStarted;
   denyWrite = true;
   ownsDestination = false;
   const denied = await ledger.submit(
@@ -312,6 +329,9 @@ test("selected Google and Apple sources protect display and commit; historical d
     ok,
   );
   assert.equal(denied.phase, "failed");
+  releaseResponse();
+  await assert.rejects(oldDirectory, /stale_grant/);
+  directoryGate = undefined;
   assert.equal(service.row("google")?.health, "permission_lost");
   await assert.rejects(
     ledger.available(id, range),

@@ -55,13 +55,14 @@ interface Credential {
   access?: string;
   expires?: number;
   write?: boolean;
+  consentRequired?: boolean;
   password?: string;
 }
 type Grant = {
   access_token: string;
   refresh_token?: string;
   expires_in: number;
-  scope: string;
+  scope?: string;
 };
 export class Connections {
   refresh?: Promise<Google>;
@@ -156,6 +157,7 @@ export class Connections {
         Date.now(),
       );
       this.db.run("UPDATE config SET revision=revision+1");
+      this.health(provider, "verified");
       this.db.audit("owner", "connect", provider);
     });
   }
@@ -225,12 +227,20 @@ export class Connections {
     this.db.tx(() => {
       authorize();
       this.db.writable();
+      const current = this.row(provider);
       check(
-        this.row(provider)?.generation === row.generation,
+        current?.generation === row.generation &&
+          current.sources === row.sources,
         "stale_grant",
         409,
       );
-      this.advance(provider);
+      const generation = this.advance(provider);
+      this.db.run(
+        "UPDATE connection_success SET generation=? WHERE provider=? AND generation=?",
+        generation,
+        provider,
+        row.generation,
+      );
       if (provider === "google")
         this.rememberDestinations(row.identity, directory);
       this.db.run(
@@ -239,6 +249,15 @@ export class Connections {
         provider,
       );
       this.db.run("UPDATE config SET revision=revision+1");
+      const destination = this.db.config().file.host.calendars.destination;
+      const denied =
+        provider === "google" &&
+        destination &&
+        !directory.some(
+          (s) =>
+            s.id === destination && s.owner && s.available && !s.writeDenied,
+        );
+      this.health(provider, denied ? "permission_lost" : "verified");
       this.db.audit("owner", "discover", provider);
     });
   }
@@ -310,7 +329,8 @@ export class Connections {
       redirect_uri: this.env.PUBLIC_ORIGIN + "/api/v1/google/callback",
     });
     check(
-      scopes(write).every((s) => grant.scope.split(" ").includes(s)),
+      typeof grant.scope === "string" &&
+        scopes(write).every((s) => grant.scope!.split(/\s+/).includes(s)),
       "insufficient_grant",
       403,
     );
@@ -425,6 +445,7 @@ export class Connections {
     const row = this.row("google");
     check(row, "google_required", 503);
     const c = await this.credentials(row);
+    check(!c.consentRequired, "reauth_required", 503);
     if (c.access && (c.expires ?? 0) > Date.now() + 60000)
       return new Google(c.access);
     const g = await this.withProvider(
@@ -436,12 +457,19 @@ export class Connections {
         }),
       "directory",
     );
+    const reduced =
+      g.scope !== undefined &&
+      (typeof g.scope !== "string" ||
+        !scopes(c.write === true).every((s) =>
+          g.scope!.split(/\s+/).includes(s),
+        ));
     const secret = await seal(
       this.env.CREDENTIAL_KEY,
       "google:" + row.identity,
       {
         ...c,
-        access: g.access_token,
+        consentRequired: reduced,
+        access: reduced ? undefined : g.access_token,
         refresh: g.refresh_token || c.refresh,
         expires: Date.now() + g.expires_in * 1000,
       },
@@ -451,11 +479,25 @@ export class Connections {
       "stale_grant",
       409,
     );
-    this.db.run(
-      "UPDATE connections SET secret=? WHERE provider='google' AND generation=?",
-      secret,
-      row.generation,
-    );
+    this.db.tx(() => {
+      const generation = reduced ? this.advance("google") : row.generation;
+      this.db.run(
+        "UPDATE connections SET secret=?,generation=? WHERE provider='google' AND generation=?",
+        secret,
+        generation,
+        row.generation,
+      );
+      if (reduced) {
+        this.db.run(
+          "UPDATE connection_success SET generation=? WHERE provider='google' AND generation=?",
+          generation,
+          row.generation,
+        );
+        this.db.run("UPDATE config SET revision=revision+1");
+        this.health("google", "reauth_required");
+      }
+    });
+    check(!reduced, "reauth_required", 503);
     return new Google(g.access_token);
   }
   async addApple(login: string, password: string, authorize: () => void) {
@@ -495,6 +537,7 @@ export class Connections {
         check(!this.requiresWriteGrant(), "destination_dependencies", 409);
       this.advance(provider);
       this.db.run("DELETE FROM connections WHERE provider=?", provider);
+      this.db.run("DELETE FROM connection_success WHERE provider=?", provider);
       this.db.run("UPDATE config SET revision=revision+1");
       this.db.audit("owner", "disconnect", provider);
     });
@@ -511,8 +554,8 @@ export class Connections {
         .map((r) => [r.source, r]),
     );
     return this.db
-      .rows<Row>(
-        "SELECT provider,generation,sources,health,checked FROM connections",
+      .rows<Row & { lastSuccess: number | null }>(
+        "SELECT c.provider,c.generation,c.sources,c.health,c.checked,s.checked AS lastSuccess FROM connections c LEFT JOIN connection_success s ON c.provider=s.provider AND c.generation=s.generation",
       )
       .map((r) => ({
         ...r,
@@ -735,12 +778,19 @@ export class Connections {
         this.db.config().file.host.calendars.icloud.length)
     )
       this.onUnavailable();
+    const now = Date.now();
     this.db.run(
       "UPDATE connections SET health=?,checked=? WHERE provider=?",
       health,
-      Date.now(),
+      now,
       provider,
     );
+    if (health === "verified")
+      this.db.run(
+        "INSERT INTO connection_success SELECT provider,generation,? FROM connections WHERE provider=? ON CONFLICT(provider) DO UPDATE SET generation=excluded.generation,checked=excluded.checked",
+        now,
+        provider,
+      );
   }
   mock(): Provider {
     this.db.run(

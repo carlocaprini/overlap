@@ -150,6 +150,37 @@ test("owner idle and absolute deadlines, verifier rotation and MCP expiry reject
   const snapshot = await state();
   await db.exec("UPDATE tokens SET expires=? WHERE id=?", now, grant.id);
   assert.equal((await tool(grant.secret, snapshot[0].revision)).status, 401);
+  await tool(grant.secret, snapshot[0].revision);
+  const knownDenials = () =>
+    db.exec(
+      "SELECT actor,action,resource FROM audit WHERE outcome='denied' AND actor=?",
+      grant.id,
+    );
+  const expiredLogs = await knownDenials();
+  assert.equal(expiredLogs.length, 1);
+  assert.equal(expiredLogs[0].action, "token_authentication");
+  await db.exec(
+    "UPDATE tokens SET expires=?,revoked=1 WHERE id=?",
+    now + 1000,
+    grant.id,
+  );
+  await db.exec(
+    "UPDATE audit SET at=? WHERE actor=? AND outcome='denied'",
+    now - 60001,
+    grant.id,
+  );
+  assert.equal((await tool(grant.secret, snapshot[0].revision)).status, 401);
+  assert.equal((await tool(grant.secret, snapshot[0].revision)).status, 401);
+  assert.equal((await knownDenials()).length, 2);
+  const logSize = async () =>
+    (await db.exec("SELECT count(*) n FROM audit"))[0].n;
+  const beforeUnknown = await logSize();
+  assert.equal(
+    (await tool(randomBytes(32).toString("base64url"), snapshot[0].revision))
+      .status,
+    401,
+  );
+  assert.equal(await logSize(), beforeUnknown);
   for (const field of ["idle", "expires"]) {
     await db.exec(
       "UPDATE sessions SET idle=?,expires=? WHERE kind='owner'",

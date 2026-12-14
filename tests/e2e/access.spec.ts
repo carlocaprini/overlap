@@ -59,7 +59,22 @@ test("owner bootstrap, CSRF, all independent token scopes, rotation and revocati
         requestInit: { headers: { Authorization: "Bearer " + token.secret } },
       }),
     );
-    const names = (await client.listTools()).tools.map((t) => t.name);
+    const descriptors = (await client.listTools()).tools;
+    const names = descriptors.map((t) => t.name);
+    expect(descriptors.every((d) => d.outputSchema?.type === "object")).toBe(
+      true,
+    );
+    if (scope === "integrations:read") {
+      const result = await client.callTool({
+        name: "get_integration_health",
+        arguments: {},
+      });
+      const original = JSON.parse(
+        (result.content as { text: string }[])[0].text,
+      );
+      expect(Array.isArray(original)).toBe(true);
+      expect(result.structuredContent).toEqual({ items: original });
+    }
     expect(names).toContain(role[scope]);
     for (const [different, tool] of Object.entries(role))
       if (different !== scope) expect(names).not.toContain(tool);
