@@ -1287,3 +1287,50 @@ test("the keyboard disclosure has a visible contrasting outline on every invitat
     }
   }
 });
+
+test("returning from earliest selection restores its date, exact slot and keyboard focus", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date("2027-01-04T08:00Z"));
+  const monday = Date.UTC(2027, 0, 4, 10),
+    tuesday = Date.UTC(2027, 0, 5, 14);
+  await page.route("**/api/v1/invites/weekday?*", (r) =>
+    r.fulfill({
+      json: {
+        id: "example",
+        title: "Studio",
+        host: "Studio Loop",
+        duration: 30,
+        revision: 1,
+        horizon: 7,
+      },
+    }),
+  );
+  await page.route("**/api/v1/invites/weekday/slots?*", (r) =>
+    r.fulfill({ json: { slots: [monday, tuesday], revision: 1 } }),
+  );
+  await page.goto("/b/weekday?lang=en");
+  await page.getByRole("button", { name: /Tue/ }).click();
+  await page.getByRole("button", { name: /Pick earliest/ }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Synthetic Guest");
+  await page.getByRole("button", { name: /Change time/ }).press("Enter");
+  await expect(
+    page.getByRole("button", { name: /Mon/, pressed: true }),
+  ).toBeVisible();
+  const first = page.locator('[data-slot="' + monday + '"]');
+  await expect(first).toBeFocused();
+  await expect(first).toHaveAttribute("aria-pressed", "true");
+  await expect(first).toContainText("Selected");
+  await page.getByRole("button", { name: /Tue/ }).click();
+  const later = page.locator('[data-slot="' + tuesday + '"]');
+  await expect(later).toHaveAttribute("aria-pressed", "false");
+  await later.click();
+  await expect(page.getByLabel("Name", { exact: true })).toHaveValue(
+    "Synthetic Guest",
+  );
+  await page.getByRole("combobox", { name: "Language" }).selectOption("it");
+  await page.getByRole("button", { name: /Cambia orario/ }).press("Enter");
+  await expect(later).toBeFocused();
+  await expect(later).toContainText("Selezionato");
+  await expect(page.locator('[data-slot][aria-pressed="true"]')).toHaveCount(1);
+});

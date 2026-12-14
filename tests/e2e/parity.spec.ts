@@ -181,6 +181,26 @@ test("every link field survives editor, configuration file and scoped MCP round 
   };
   const remote = await call("get_booking_link", { id: link.id });
   expect(remote.config).toEqual(config);
+  const publishedCards = new Map<string, Buffer>();
+  for (const locale of ["en", "it"]) {
+    const preview = await call("get_link_preview", { id: link.id, locale });
+    const url = new URL(
+      "/card/" + new URL(preview.url).pathname.split("/")[2],
+      origin,
+    );
+    url.searchParams.set("lang", locale);
+    url.searchParams.set("v", String(preview.revision));
+    const publicImage = await req.get(url.href);
+    expect(publicImage.headers()["content-type"]).toBe("image/png");
+    const png = await publicImage.body();
+    expect(png.subarray(1, 4).toString()).toBe("PNG");
+    expect(preview.asset.url).toEqual(
+      "data:image/png;base64," + png.toString("base64"),
+    );
+    expect(preview.asset.alt).toBe(config.text[locale as "en" | "it"].imageAlt);
+    publishedCards.set(locale, png);
+  }
+  expect(publishedCards.get("en")).not.toEqual(publishedCards.get("it"));
   const changed: Link = {
     ...config,
     preview: false,
@@ -209,10 +229,43 @@ test("every link field survives editor, configuration file and scoped MCP round 
     request: crypto.randomUUID(),
   });
   const otherId = duplicateResult.data.id;
+  const generic = await call("get_link_preview", { id: otherId, locale: "it" });
+  expect(generic.asset.url).toBe(origin + "/project.png");
+  expect(generic.metadata.title).toBe("Overlap");
+  const previewRequest = crypto.randomUUID();
+  const personalized = await call("update_booking_link", {
+    id: otherId,
+    revision: duplicateResult.revision,
+    request: previewRequest,
+    patch: {
+      preview: true,
+      duration: config.duration,
+      text: { it: { image: "horizon" } },
+    },
+  });
+  const draft = await call("get_link_preview", { id: otherId, locale: "it" });
+  expect(draft.metadata.title).toBe(config.text.it.socialTitle);
+  expect(draft.asset).toMatchObject({
+    width: 600,
+    height: 315,
+    mimeType: "image/png",
+    alt: config.text.it.imageAlt,
+  });
+  expect(draft.asset.url).toBe(
+    "data:image/png;base64," + publishedCards.get("it")!.toString("base64"),
+  );
+  const hidden = await req.get(
+    "/card/" +
+      new URL(draft.url).pathname.split("/")[2] +
+      "?lang=it&v=" +
+      draft.revision,
+    { maxRedirects: 0 },
+  );
+  expect(hidden.headers().location).toBe(origin + "/project.png");
   const secondUpdate = {
     ...update,
     id: otherId,
-    revision: duplicateResult.revision,
+    revision: personalized.revision,
     request: crypto.randomUUID(),
     patch: { duration: 42, text: { en: { title: "Second invitation" } } },
   };
@@ -222,6 +275,7 @@ test("every link field survives editor, configuration file and scoped MCP round 
   ).json()) as { resource: string; correlation: string }[];
   expect(audit.map((r) => [r.resource, r.correlation])).toEqual([
     [otherId, secondUpdate.request],
+    [otherId, previewRequest],
     [link.id, update.request],
   ]);
   let revision = second.revision;

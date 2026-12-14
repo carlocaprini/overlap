@@ -12,7 +12,8 @@ import {
   translate,
   type Config,
 } from "../domain/config";
-import { canonical, check, digest } from "../runtime/security";
+import { linkCard } from "../brand/card";
+import { base64, canonical, check, digest } from "../runtime/security";
 import type { Store } from "../runtime/db";
 import type { Connections } from "../runtime/connections";
 import type { Booking, Ledger } from "../runtime/bookings";
@@ -227,11 +228,40 @@ export function catalog(
     { ...id, locale },
     (v) => {
       const { file, revision } = db.config(),
-        l = link(file, v.id).config;
+        l = link(file, v.id).config,
+        text = translate(l, v.locale);
+      let asset = {
+        url: origin + "/project.png",
+        mimeType: "image/png",
+        width: 1200,
+        height: 630,
+        alt: "Overlap",
+      };
+      if (l.preview) {
+        try {
+          const image = linkCard(l, v.locale, file.host.profile.name);
+          asset = {
+            url: "data:image/png;base64," + base64(image),
+            mimeType: "image/png",
+            width: 600,
+            height: 315,
+            alt: text.imageAlt || text.title,
+          };
+        } catch {
+          // A rendering failure leaves the generic first-party asset available.
+        }
+      }
       return {
         revision,
         preview: l.preview,
-        text: translate(l, v.locale),
+        text,
+        metadata: {
+          title: l.preview ? text.socialTitle || text.title : "Overlap",
+          description: l.preview
+            ? text.socialDescription || text.description
+            : "",
+        },
+        asset,
         theme: l.theme,
         url: share(v.id)[v.locale],
       };

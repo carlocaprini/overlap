@@ -33,22 +33,10 @@ function CardPreview({
     let live = true,
       blob = "";
     if (link.preview) {
-      void import("../brand/card").then(({ card }) => {
+      void import("../brand/card").then(({ linkCard }) => {
         if (!live) return;
-        const t = translate(link, lang);
         blob = URL.createObjectURL(
-          new Blob(
-            [
-              card(
-                t.socialTitle || t.title,
-                host,
-                link.duration,
-                link.theme.preset,
-                t.image === "horizon",
-              ),
-            ],
-            { type: "image/png" },
-          ),
+          new Blob([linkCard(link, lang, host)], { type: "image/png" }),
         );
         set(blob);
       });

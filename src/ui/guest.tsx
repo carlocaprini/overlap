@@ -277,22 +277,25 @@ export function Guest({
   };
   const detailsHeading = useRef<HTMLHeadingElement>(null),
     choicesHeading = useRef<HTMLHeadingElement>(null);
+  const [dayKey, setDayKey] = useState("");
   const returnFocus = useRef(false);
   const [bookingIssue, setBookingIssue] = useState("");
   const [details, setDetails] = useState(false),
     [copied, setCopied] = useState(false);
   useEffect(() => {
     if (details) detailsHeading.current?.focus();
-    else if (returnFocus.current) {
+  }, [details]);
+  useEffect(() => {
+    if (!details && !loading && returnFocus.current) {
       returnFocus.current = false;
       const selected =
         start &&
-        document.querySelector<HTMLButtonElement>(
-          '[data-slot="' + start + '"]',
-        );
+        choicesHeading.current
+          ?.closest(".guest-work")
+          ?.querySelector<HTMLButtonElement>('[data-slot="' + start + '"]');
       (selected || choicesHeading.current)?.focus();
     }
-  }, [details, start]);
+  }, [details, start, loading, dayKey]);
   function unavailableInvitation() {
     setInvitationReady(false);
     setRecovering(false);
@@ -736,6 +739,7 @@ export function Guest({
                     "Richiesta non disponibile. Riprova tra poco.",
                   );
   const choose = (value: number) => {
+    setDayKey(localDate(value, tz).toString());
     setBookingIssue("");
     setStart(value);
     setDetails(true);
@@ -937,7 +941,6 @@ export function Guest({
       </datalist>
     </Field>
   );
-  const [dayKey, setDayKey] = useState("");
   const active = groups.has(dayKey) ? dayKey : groups.keys().next().value;
   const hasLaterPage =
     midnight(Temporal.PlainDate.from(pageDate).add({ days: 7 }), tz) < pageEnd;
@@ -1252,6 +1255,20 @@ export function Guest({
                 type="button"
                 onClick={() => {
                   returnFocus.current = true;
+                  const selectedDay = localDate(start, tz).toString();
+                  setDayKey(selectedDay);
+                  if (!visible.includes(start)) setFilter("all");
+                  if (
+                    selectedDay < pageDate ||
+                    selectedDay >=
+                      Temporal.PlainDate.from(pageDate)
+                        .add({ days: 7 })
+                        .toString()
+                  ) {
+                    setLoading(true);
+                    setFindFirst(false);
+                    setDate(selectedDay);
+                  }
                   setDetails(false);
                 }}
               >
@@ -1442,10 +1459,16 @@ export function Guest({
                                 <button
                                   data-slot={ms}
                                   aria-label={clock(ms)}
+                                  aria-pressed={start === ms}
                                   key={ms}
                                   onClick={() => choose(ms)}
                                 >
                                   {repeated ? clock(ms) : time}
+                                  {start === ms && (
+                                    <small className="slot-selected">
+                                      {t("Selected", "Selezionato")}
+                                    </small>
+                                  )}
                                 </button>
                               );
                             })}

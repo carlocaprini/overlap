@@ -719,6 +719,10 @@ fieldset {
   font-variant-numeric: tabular-nums;
   font-weight: 550;
 }
+.slot-selected {
+  display: block;
+  font-weight: 650;
+}
 .quick-time {
   margin-top: 1.4rem;
 }

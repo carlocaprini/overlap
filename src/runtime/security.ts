@@ -15,12 +15,15 @@ export function check(
   if (!value) throw new Fault(code, status);
 }
 const utf8 = new TextEncoder();
-export function encode(v: ArrayBuffer | Uint8Array) {
+export function base64(v: ArrayBuffer | Uint8Array) {
   const bytes = v instanceof Uint8Array ? v : new Uint8Array(v);
   let raw = "";
   for (let i = 0; i < bytes.length; i += 8192)
     raw += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  return btoa(raw).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return btoa(raw);
+}
+export function encode(v: ArrayBuffer | Uint8Array) {
+  return base64(v).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 export const decode = (s: string) =>
   Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) =>

@@ -1,7 +1,7 @@
 import { unzlibSync, zlibSync } from "fflate";
 import glyphs from "./generated/glyphs.json";
 import palette from "./palette.json";
-import type { Link } from "../domain/config";
+import { translate, type Link, type Locale } from "../domain/config";
 const W = 600,
   H = 315;
 const glyphCache = new Map<string, [number, Uint8Array]>();
@@ -111,4 +111,15 @@ export function card(
     offset += part.length;
   }
   return result;
+}
+
+export function linkCard(link: Link, locale: Locale, host: string) {
+  const text = translate(link, locale);
+  return card(
+    text.socialTitle || text.title,
+    host,
+    link.duration,
+    link.theme.preset,
+    text.image === "horizon",
+  );
 }

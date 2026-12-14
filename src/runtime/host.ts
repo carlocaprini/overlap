@@ -10,7 +10,7 @@ import {
   locale,
 } from "../domain/config";
 import { midnight } from "../domain/availability";
-import { card } from "../brand/card";
+import { linkCard } from "../brand/card";
 import { catalog, scopes, type Actor } from "../mcp/tools";
 import { mcp } from "../mcp/transport";
 import { Store, type SQL } from "./db";
@@ -873,13 +873,7 @@ export class HostObject extends DurableObject<Env> {
       let bytes = this.cards.get(cacheKey);
       if (!bytes) {
         try {
-          bytes = card(
-            text.socialTitle || text.title,
-            file.host.profile.name,
-            link.duration,
-            link.theme.preset,
-            text.image === "horizon",
-          );
+          bytes = linkCard(link, lang, file.host.profile.name);
         } catch {
           return Response.redirect(url.origin + "/project.png", 302);
         }
