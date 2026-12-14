@@ -582,6 +582,13 @@ fieldset {
     gap: 0.45rem;
     flex-wrap: wrap;
   }
+  .invite-panel dl > div {
+    display: inline-flex;
+    align-items: baseline;
+    gap: inherit;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
   .invite-panel dd {
     margin: 0 0.6rem 0 0;
   }

@@ -1160,3 +1160,83 @@ for (const lang of ["en", "it"]) {
     },
   );
 }
+
+for (const error of ["booking_unavailable", "slot_changed"]) {
+  test(
+    "a lost create response recovers the guest-safe reason " + error,
+    async ({ page }) => {
+      const start = Date.UTC(2027, 0, 6, 12);
+      await page.clock.setFixedTime(new Date("2027-01-05T12:00Z"));
+      await page.route("**/api/v1/invites/restore?*", (r) =>
+        r.fulfill({
+          json: {
+            id: "example",
+            title: "Studio",
+            host: "Studio Loop",
+            duration: 30,
+            revision: 1,
+            horizon: 7,
+          },
+        }),
+      );
+      await page.route("**/api/v1/invites/restore/slots?*", (r) =>
+        r.fulfill({ json: { slots: [start], revision: 1 } }),
+      );
+      await page.route("**/api/v1/draft", (r) =>
+        r.fulfill({ json: { csrf: "test" } }),
+      );
+      const keys: string[] = [];
+      await page.route("**/api/v1/invites/restore/book", (r) => {
+        keys.push(r.request().postDataJSON().request);
+        return r.abort("connectionreset");
+      });
+      let receipts = 0;
+      await page.route("**/api/v1/status?*", (r) => {
+        expect(new URL(r.request().url()).searchParams.get("attempt")).toBe(
+          keys[0],
+        );
+        receipts++;
+        return r.fulfill({
+          json: {
+            id: "booking",
+            link: "example",
+            state: "failed",
+            version: 1,
+            duration: 30,
+            start,
+            csrf: "test",
+            revision: 1,
+            operation: { kind: "create", phase: "failed", error },
+          },
+        });
+      });
+      await page.goto("/b/restore?lang=en");
+      const earliest = page.getByRole("button", { name: /Pick earliest/ });
+      await earliest.click();
+      await page.getByLabel("Name", { exact: true }).fill("Synthetic Guest");
+      await page
+        .getByLabel("Email", { exact: true })
+        .fill("guest@example.invalid");
+      await page.getByRole("button", { name: "Confirm booking" }).click();
+      await expect(earliest).toBeVisible();
+      const unavailable = /cannot verify availability right now/;
+      const stale = /That time changed/;
+      await expect(
+        page.getByText(error === "slot_changed" ? stale : unavailable),
+      ).toBeVisible();
+      await expect(
+        page.getByText(error === "slot_changed" ? unavailable : stale),
+      ).toHaveCount(0);
+      await page.getByRole("combobox", { name: "Language" }).selectOption("it");
+      await expect(
+        page.getByText(
+          error === "slot_changed"
+            ? /La disponibilità è cambiata/
+            : /non possiamo verificare la disponibilità/,
+        ),
+      ).toBeVisible();
+      expect(receipts).toBeGreaterThan(0);
+      expect(keys).toHaveLength(1);
+    },
+  );
+}

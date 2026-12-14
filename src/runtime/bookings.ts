@@ -671,8 +671,8 @@ export class Ledger {
   }
   closeCancelled(b: Booking) {
     this.db.run("DELETE FROM holds WHERE booking=?", b.id);
-    this.db.run(
-      "UPDATE bookings SET state='cancelled',manage='',salt='',meet='',ended=?,version=version+1 WHERE id=?",
+    const updated = this.db.one<{ version: number }>(
+      "UPDATE bookings SET state='cancelled',manage='',salt='',meet='',ended=?,version=version+1 WHERE id=? RETURNING version",
       Date.now(),
       b.id,
     );
@@ -683,6 +683,7 @@ export class Ledger {
       b.id,
     );
     this.invalidate();
+    return updated!.version;
   }
   async pollConference(id: string) {
     const b = this.booking(id),
@@ -739,8 +740,14 @@ export class Ledger {
       )
         return;
       if (observed?.cancelled) {
-        this.closeCancelled(b);
-        this.db.audit("system", "observe_cancellation", b.id);
+        const version = this.closeCancelled(b);
+        this.db.audit(
+          "system",
+          "observe_cancellation",
+          b.id,
+          "success",
+          String(version),
+        );
         return;
       }
       if (drift) {
@@ -948,13 +955,13 @@ export class Ledger {
         )
       )
         return;
-      this.db.run(
-        "UPDATE bookings SET guest='{}',manage='',salt='',status='',meet='',version=version+1 WHERE id=?",
+      const updated = this.db.one<{ version: number }>(
+        "UPDATE bookings SET guest='{}',manage='',salt='',status='',meet='',version=version+1 WHERE id=? RETURNING version",
         id,
       );
       this.db.run("DELETE FROM conference WHERE booking=?", id);
       this.db.run("DELETE FROM sessions WHERE subject=?", id);
-      this.db.audit(actor, "redact", id);
+      this.db.audit(actor, "redact", id, "success", String(updated!.version));
     });
   }
 }

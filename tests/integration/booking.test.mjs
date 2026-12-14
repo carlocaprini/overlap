@@ -635,8 +635,8 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
   assert.deepEqual(
     removals
       .filter((row) => row.resource === receipt.id)
-      .map((row) => row.outcome),
-    ["success"],
+      .map((row) => [row.outcome, row.correlation]),
+    [["success", String(versionAfterRemoval)]],
   );
   conditionalCancellation = true;
   const rejectedChange = {

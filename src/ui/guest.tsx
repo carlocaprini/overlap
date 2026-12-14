@@ -269,7 +269,7 @@ export function Guest({
   const detailsHeading = useRef<HTMLHeadingElement>(null),
     choicesHeading = useRef<HTMLHeadingElement>(null);
   const returnFocus = useRef(false);
-  const [stale, setStale] = useState(false);
+  const [bookingIssue, setBookingIssue] = useState("");
   const [details, setDetails] = useState(false),
     [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -326,7 +326,7 @@ export function Guest({
         e instanceof ApiError &&
         ["slot_changed", "stale_revision"].includes(e.code)
       ) {
-        setStale(true);
+        setBookingIssue(e.code);
         returnFocus.current = true;
         setDetails(false);
         setStart(null);
@@ -407,12 +407,13 @@ export function Guest({
         return false;
       if (statusPage) history.replaceState(null, "", path + "?lang=" + lang);
       request.current = "";
+      csrf.current = "";
       sessionStorage.removeItem("overlap.attempt.id");
       sessionStorage.removeItem("overlap.attempt.link");
       setReceipt(null);
       setStart(null);
       setDetails(false);
-      setStale(true);
+      setBookingIssue(r.operation.error || "booking_unavailable");
       setError("");
       setAttempt((v) => v + 1);
       return true;
@@ -670,6 +671,16 @@ export function Guest({
       clearTimeout(id);
     };
   }, [receipt, demo, manage]);
+  const bookingIssueMessage = (code?: string) =>
+    code === "slot_changed" || code === "stale_revision"
+      ? t(
+          "That time changed. Choose an available time again.",
+          "La disponibilità è cambiata. Scegli un nuovo orario.",
+        )
+      : t(
+          "We cannot verify availability right now. Try again shortly.",
+          "Al momento non possiamo verificare la disponibilità. Riprova tra poco.",
+        );
   const showError = () =>
     (manage || statusPage || recovering) &&
     !moving &&
@@ -683,34 +694,31 @@ export function Guest({
             "This invitation is no longer available. Ask the host for a current link.",
             "Questo invito non è più disponibile. Chiedi un link aggiornato all’organizzatore.",
           )
-        : error === "booking_unavailable" || error === "unavailable"
-          ? t(
-              "We cannot verify availability right now. Try again shortly.",
-              "Al momento non possiamo verificare la disponibilità. Riprova tra poco.",
-            )
+        : [
+              "booking_unavailable",
+              "unavailable",
+              "slot_changed",
+              "stale_revision",
+            ].includes(error)
+          ? bookingIssueMessage(error)
           : error === "paused"
             ? t("Booking is paused.", "Le prenotazioni sono sospese.")
-            : error === "slot_changed" || error === "stale_revision"
+            : error === "unauthorized"
               ? t(
-                  "That time changed. Choose an available time again.",
-                  "La disponibilità è cambiata. Scegli un nuovo orario.",
+                  "Open the management link from your invitation.",
+                  "Apri il link di gestione dal tuo invito.",
                 )
-              : error === "unauthorized"
+              : error.startsWith("challenge")
                 ? t(
-                    "Open the management link from your invitation.",
-                    "Apri il link di gestione dal tuo invito.",
+                    "Complete the verification and retry.",
+                    "Completa la verifica e riprova.",
                   )
-                : error.startsWith("challenge")
-                  ? t(
-                      "Complete the verification and retry.",
-                      "Completa la verifica e riprova.",
-                    )
-                  : t(
-                      "This request is unavailable. Try again shortly.",
-                      "Richiesta non disponibile. Riprova tra poco.",
-                    );
+                : t(
+                    "This request is unavailable. Try again shortly.",
+                    "Richiesta non disponibile. Riprova tra poco.",
+                  );
   const choose = (value: number) => {
-    setStale(false);
+    setBookingIssue("");
     setStart(value);
     setDetails(true);
     request.current =
@@ -971,17 +979,23 @@ export function Guest({
             </>
           )}
           <dl>
-            <dt>{t("Host", "Organizzatore")}</dt>
-            <dd>
-              {previewHost ||
-                invite?.host ||
-                receipt?.presentation?.name ||
-                "—"}
-            </dd>
-            <dt>{t("Duration", "Durata")}</dt>
-            <dd>{invite?.duration ?? receipt?.duration ?? "—"} min</dd>
-            <dt>{t("Where", "Dove")}</dt>
-            <dd>Google Meet</dd>
+            <div>
+              <dt>{t("Host", "Organizzatore")}</dt>
+              <dd>
+                {previewHost ||
+                  invite?.host ||
+                  receipt?.presentation?.name ||
+                  "—"}
+              </dd>
+            </div>
+            <div>
+              <dt>{t("Duration", "Durata")}</dt>
+              <dd>{invite?.duration ?? receipt?.duration ?? "—"} min</dd>
+            </div>
+            <div>
+              <dt>{t("Where", "Dove")}</dt>
+              <dd>Google Meet</dd>
+            </div>
           </dl>
           {demo && (
             <p className="small">
@@ -1070,20 +1084,23 @@ export function Guest({
               )}
               {receipt.operation && receipt.operation.phase !== "done" && (
                 <Notice>
-                  {receipt.operation.phase === "failed"
-                    ? t(
-                        "The requested change did not complete.",
-                        "La modifica richiesta non è stata completata.",
-                      )
-                    : receipt.operation.phase === "review"
+                  {receipt.operation.phase === "failed" &&
+                  receipt.operation.kind === "create"
+                    ? bookingIssueMessage(receipt.operation.error)
+                    : receipt.operation.phase === "failed"
                       ? t(
-                          "Check the status here for the host’s decision.",
-                          "Controlla qui lo stato per conoscere l’esito della verifica.",
+                          "The requested change did not complete.",
+                          "La modifica richiesta non è stata completata.",
                         )
-                      : t(
-                          "Your request is being checked.",
-                          "La richiesta è in verifica.",
-                        )}
+                      : receipt.operation.phase === "review"
+                        ? t(
+                            "Check the status here for the host’s decision.",
+                            "Controlla qui lo stato per conoscere l’esito della verifica.",
+                          )
+                        : t(
+                            "Your request is being checked.",
+                            "La richiesta è in verifica.",
+                          )}
                 </Notice>
               )}
               {(receipt.state === "needs_review" ||
@@ -1321,13 +1338,8 @@ export function Guest({
                   ? t("Choose a new time", "Scegli un nuovo orario")
                   : t("Find a time", "Trova un orario")}
               </h2>
-              {stale && (
-                <Notice>
-                  {t(
-                    "That time changed. Choose an available time again.",
-                    "La disponibilità è cambiata. Scegli un nuovo orario.",
-                  )}
-                </Notice>
+              {bookingIssue && !error && (
+                <Notice>{bookingIssueMessage(bookingIssue)}</Notice>
               )}
               {!loading && visible.length > 0 && (
                 <div className="quick-time">

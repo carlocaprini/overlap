@@ -108,8 +108,53 @@ test("owner bootstrap, CSRF, all independent token scopes, rotation and revocati
         ).isError,
       ).toBe(true);
     if (scope === "links:read") {
+      const http = await request.post("/mcp", {
+        headers: {
+          Authorization: "Bearer " + token.secret,
+          Accept: "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-06-18",
+        },
+        data: {
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: {
+            name: "list_booking_links",
+            arguments: { offset: 0, limit: 1 },
+          },
+        },
+      });
+      expect(http.status()).toBe(200);
+      expect(http.headers()["cache-control"]).toBe("no-store");
+      expect(http.headers()["content-type"]).toContain("application/json");
+      expect((await http.json()).result.isError).toBeFalsy();
       const rotated = await issue(scope, token.id);
       expect(rotated.status()).toBe(200);
+      const replacement = await rotated.json();
+      expect((await issue(scope, token.id)).status()).toBe(404);
+      const second = await (await issue(scope)).json();
+      const other = await (await issue(scope, second.id)).json();
+      const activity = (await (
+        await request.get("/api/v1/admin/activity?actor=owner")
+      ).json()) as { action: string; resource: string; correlation: string }[];
+      expect(
+        activity
+          .filter((row) => row.correlation === replacement.id)
+          .map((row) => [row.action, row.resource]),
+      ).toEqual([
+        ["rotate_token", replacement.id],
+        ["revoke_token", token.id],
+      ]);
+      expect(
+        activity
+          .filter((row) => row.correlation === other.id)
+          .map((row) => [row.action, row.resource]),
+      ).toEqual([
+        ["rotate_token", other.id],
+        ["revoke_token", second.id],
+      ]);
+      expect(JSON.stringify(activity)).not.toContain(replacement.secret);
+      expect(JSON.stringify(activity)).not.toContain(token.secret);
     } else
       expect(
         (

@@ -347,11 +347,14 @@ export class HostObject extends DurableObject<Env> {
         Date.now(),
         current.id,
       );
-      return mcp(
+      const result = await mcp(
         req,
         catalog(this.db, this.connections, this.ledger, actor, url.origin),
         JSON.parse(current.scopes),
       );
+      const response = new Response(result.body, result);
+      response.headers.set("Cache-Control", "no-store");
+      return response;
     }
     check(get || req.method === "POST", "method_not_allowed", 405);
     if (!get)
@@ -602,6 +605,7 @@ export class HostObject extends DurableObject<Env> {
               404,
             );
             this.db.run("UPDATE tokens SET revoked=1 WHERE id=?", q.replace);
+            this.db.audit("owner", "revoke_token", q.replace, "success", id);
           }
           this.db.run(
             "INSERT INTO tokens(id,name,hash,scopes,expires,created) VALUES(?,?,?,?,?,?)",
@@ -616,6 +620,8 @@ export class HostObject extends DurableObject<Env> {
             "owner",
             q.replace ? "rotate_token" : "issue_token",
             id,
+            "success",
+            id,
           );
         });
         return json({ id, secret });
@@ -628,7 +634,8 @@ export class HostObject extends DurableObject<Env> {
             id,
             Date.now(),
           );
-          if (changed) this.db.audit("owner", "revoke_token", id);
+          if (changed)
+            this.db.audit("owner", "revoke_token", id, "success", id);
         });
         return json({ ok: true });
       }

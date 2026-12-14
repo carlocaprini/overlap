@@ -594,6 +594,23 @@ test("observed external cancellation during conference polling closes only the k
   assert.equal(ledger.booking(b.id)?.manage, "");
   assert.equal(db.rows("SELECT * FROM holds").length, 0);
   assert.equal(db.rows("SELECT * FROM conference").length, 0);
+  const cancelledVersion = ledger.booking(b.id)!.version;
+  ledger.redact(b.id, "system");
+  const redactedVersion = ledger.booking(b.id)!.version;
+  ledger.redact(b.id, "owner");
+  assert.equal(ledger.booking(b.id)!.version, redactedVersion);
+  assert.deepEqual(
+    db
+      .rows<{ action: string; actor: string; correlation: string }>(
+        "SELECT action,actor,correlation FROM audit WHERE resource=? AND action IN ('observe_cancellation','redact') ORDER BY id",
+        b.id,
+      )
+      .map((row) => [row.action, row.actor, row.correlation]),
+    [
+      ["observe_cancellation", "system", String(cancelledVersion)],
+      ["redact", "system", String(redactedVersion)],
+    ],
+  );
   assert.equal(provider.writes, 1);
 });
 test("idle retention work promptly continues full batches", async () => {
