@@ -99,6 +99,7 @@ function Challenge({
     let id = "",
       cancelled = false;
     setFailed(false);
+    onToken("");
     const fail = () => {
       if (!cancelled) {
         onToken("");
@@ -109,9 +110,14 @@ function Challenge({
       if (!cancelled && ref.current && window.turnstile)
         id = window.turnstile.render(ref.current, {
           sitekey: siteKey,
+          language: lang,
           action: "book",
-          callback: onToken,
-          "expired-callback": () => onToken(""),
+          callback: (token: string) => {
+            if (!cancelled) onToken(token);
+          },
+          "expired-callback": () => {
+            if (!cancelled) onToken("");
+          },
           "error-callback": fail,
         });
     };
@@ -143,7 +149,7 @@ function Challenge({
       if (!window.turnstile) script.remove();
       if (id) window.turnstile?.remove(id);
     };
-  }, [siteKey, onToken, retry]);
+  }, [siteKey, onToken, retry, lang]);
   return (
     <>
       <div ref={ref} />
@@ -1019,15 +1025,22 @@ export function Guest({
     setCancel(false);
     setFresh(false);
   }
-  const visible = times.filter((ms) => {
-    const h =
-      Temporal.Instant.fromEpochMilliseconds(ms).toZonedDateTimeISO(tz).hour;
-    return filter === "all" || (filter === "am" ? h < 12 : h >= 12);
-  });
+  const visible =
+    filter === "all"
+      ? times
+      : times.filter((ms) => {
+          const h =
+            Temporal.Instant.fromEpochMilliseconds(ms).toZonedDateTimeISO(
+              tz,
+            ).hour;
+          return filter === "am" ? h < 12 : h >= 12;
+        });
   const groups = new Map<string, number[]>();
   for (const ms of visible) {
     const d = localDate(ms, tz).toString();
-    groups.set(d, [...(groups.get(d) ?? []), ms]);
+    const group = groups.get(d);
+    if (group) group.push(ms);
+    else groups.set(d, [ms]);
   }
   const zoneField = (
     <div>
@@ -1081,6 +1094,12 @@ export function Guest({
     </div>
   );
   const active = groups.has(dayKey) ? dayKey : groups.keys().next().value;
+  const timeCounts = new Map<string, number>();
+  const daySlots = (active ? groups.get(active)! : []).map((ms) => {
+    const time = fmt(ms, { hour: "2-digit", minute: "2-digit" });
+    timeCounts.set(time, (timeCounts.get(time) ?? 0) + 1);
+    return { ms, time };
+  });
   const hasLaterPage =
     midnight(Temporal.PlainDate.from(pageDate).add({ days: 7 }), tz) < pageEnd;
   const earlierDisabled =
@@ -1693,37 +1712,25 @@ export function Guest({
                           role="group"
                           aria-labelledby={fieldPrefix + "available-times"}
                         >
-                          {active &&
-                            groups.get(active)?.map((ms) => {
-                              const time = fmt(ms, {
-                                hour: "2-digit",
-                                minute: "2-digit",
-                              });
-                              const repeated = groups.get(active)!.some(
-                                (s) =>
-                                  s !== ms &&
-                                  fmt(s, {
-                                    hour: "2-digit",
-                                    minute: "2-digit",
-                                  }) === time,
-                              );
-                              return (
-                                <button
-                                  data-slot={ms}
-                                  aria-label={clock(ms)}
-                                  aria-pressed={start === ms}
-                                  key={ms}
-                                  onClick={() => choose(ms)}
-                                >
-                                  {repeated ? clock(ms) : time}
-                                  {start === ms && (
-                                    <small className="slot-selected">
-                                      {t("Selected", "Selezionato")}
-                                    </small>
-                                  )}
-                                </button>
-                              );
-                            })}
+                          {daySlots.map(({ ms, time }) => {
+                            const withOffset = clock(ms);
+                            return (
+                              <button
+                                data-slot={ms}
+                                aria-label={withOffset}
+                                aria-pressed={start === ms}
+                                key={ms}
+                                onClick={() => choose(ms)}
+                              >
+                                {timeCounts.get(time)! > 1 ? withOffset : time}
+                                {start === ms && (
+                                  <small className="slot-selected">
+                                    {t("Selected", "Selezionato")}
+                                  </small>
+                                )}
+                              </button>
+                            );
+                          })}
                         </div>
                       </>
                     ) : (
@@ -1759,7 +1766,7 @@ export function Guest({
       {!preview && (
         <footer>
           <a href="/" rel="noreferrer">
-            Powered by Overlap
+            {t("Powered by Overlap", "Con Overlap")}
           </a>
         </footer>
       )}

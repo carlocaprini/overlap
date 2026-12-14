@@ -185,7 +185,7 @@ test("phone invitation keeps a long welcome accessible and renews a consumed cha
     return r.fulfill({
       contentType: "application/javascript",
       body:
-        'let count=0;window.turnstile={render(el,opt){opt.callback("proof"+' +
+        'let count=0;window.turnstile={render(el,opt){el.dataset.widgetLanguage=opt.language;opt.callback("proof"+' +
         n +
         '+"-"+(++count));return String(count)},remove(){}}',
     });
@@ -264,6 +264,21 @@ test("phone invitation keeps a long welcome accessible and renews a consumed cha
   const confirm = page.getByRole("button", { name: "Confirm booking" });
   await expect(confirm).toBeDisabled();
   await page.getByRole("button", { name: "Retry verification" }).click();
+  await expect(page.locator("[data-widget-language]")).toHaveAttribute(
+    "data-widget-language",
+    "en",
+  );
+  await page.getByRole("combobox", { name: "Language" }).selectOption("it");
+  await expect(page.locator("[data-widget-language]")).toHaveAttribute(
+    "data-widget-language",
+    "it",
+  );
+  await expect(page.getByRole("link", { name: "Con Overlap" })).toBeVisible();
+  await page.getByRole("combobox", { name: "Lingua" }).selectOption("en");
+  await expect(page.locator("[data-widget-language]")).toHaveAttribute(
+    "data-widget-language",
+    "en",
+  );
   await confirm.click();
   await expect(page.getByText(/cannot verify availability/)).toBeVisible();
   await confirm.click();
