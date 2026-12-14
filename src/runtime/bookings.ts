@@ -110,6 +110,11 @@ export class Ledger {
     this.generation++;
     this.cache.clear();
   }
+  sourceFailures = 0;
+  requiredSourceFailed() {
+    this.sourceFailures++;
+    this.invalidate();
+  }
   preflights = new Set<string>();
   constructor(
     public db: Store,
@@ -142,14 +147,14 @@ export class Ledger {
       ? { ...l.config, duration: b.duration, before: b.before, after: b.after }
       : l.config;
     check(link.enabled && !file.host.paused, "paused", 409);
-    const dest = file.host.calendars.destination;
+    const dest = b?.destination ?? file.host.calendars.destination;
     check(dest, "unavailable", 503);
     const window: Interval = [
       range[0] - link.before * MIN,
       range[1] + (link.duration + link.after) * MIN,
     ];
     const generation = this.generation;
-    const key = [generation, revision, ...window].join(":");
+    const key = [generation, revision, dest, ...window].join(":");
     const cached = this.cache.get(key);
     let busy: Interval[];
     if (cached && cached.expires > Date.now()) busy = cached.busy;
@@ -412,6 +417,7 @@ export class Ledger {
       this.db.run("UPDATE ops SET fence=fence+1 WHERE id=?", id);
       claim++;
     }
+    const sourceFailures = this.sourceFailures;
     try {
       const i = await this.intent(b, o),
         p = await this.provider(b.destination);
@@ -460,6 +466,11 @@ export class Ledger {
           );
           authorize();
           if (o.kind === "create" || o.kind === "move") {
+            check(
+              this.sourceFailures === sourceFailures,
+              "booking_unavailable",
+              503,
+            );
             const { file, revision } = this.db.config();
             const l = file.links.find((l) => l.id === b.link)!;
             check(
@@ -656,7 +667,11 @@ export class Ledger {
       const intent = await this.intent(b, { ...op, target: b.start }),
         provider = await this.provider(b.destination);
       const event = await provider.observe(intent);
-      if (this.verify(event, intent)) observed = event;
+      if (
+        (event?.cancelled && event.id === b.event) ||
+        this.verify(event, intent)
+      )
+        observed = event;
     } catch (error) {
       if (error instanceof ProviderThrottle) retryAt = error.retryAt;
       /* Retry boundedly without changing the last verified appointment. */
@@ -676,6 +691,11 @@ export class Ledger {
         )
       )
         return;
+      if (observed?.cancelled) {
+        this.closeCancelled(b);
+        this.db.audit("system", "observe_cancellation", b.id);
+        return;
+      }
       const state = observed?.meet
         ? "ready"
         : observed?.conference === "failed" || c.attempt >= 6
@@ -786,6 +806,16 @@ export class Ledger {
         ? { management: await capability(this.key, b.id, b.salt) }
         : {}),
     };
+  }
+  sweepRetention(now: number) {
+    const day = 86400000;
+    const cutoff = now - this.db.config().file.host.profile.retentionDays * day;
+    const expired = this.db.rows<{ id: string }>(
+      "SELECT id FROM bookings WHERE guest<>'{}' AND COALESCE(ended,start+duration*60000)<? AND state IN ('confirmed','cancelled','failed') AND id NOT IN(SELECT booking FROM ops WHERE phase NOT IN ('done','failed')) LIMIT 25",
+      cutoff,
+    );
+    for (const b of expired) this.redact(b.id, "system");
+    return now + (expired.length === 25 ? 60000 : day);
   }
   redact(id: string, actor: string) {
     this.db.tx(() => {

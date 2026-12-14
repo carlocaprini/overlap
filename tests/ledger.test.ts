@@ -542,3 +542,90 @@ test("two distinct invitation policies serialize overlap, buffers, adjacency and
       );
   }
 });
+
+test("a throttled event mutation preserves its allocation and full recovery deadline", async (t) => {
+  const { Google } = await import("../src/providers/calendar");
+  for (const header of [
+    "172800",
+    new Date(Date.now() + 3 * 86400000).toUTCString(),
+  ]) {
+    const { db, provider, input, ledger } = fixture();
+    const google = new Google("fixture"),
+      since = Date.now();
+    const deadline =
+      header === "172800" ? since + 2 * 86400000 : Date.parse(header);
+    const request = t.mock.method(
+      google,
+      "request",
+      async () =>
+        new Response(null, { status: 503, headers: { "Retry-After": header } }),
+    );
+    provider.write = (kind, intent) => google.write(kind, intent);
+    let observations = 0;
+    provider.observe = async () => {
+      observations++;
+      return null;
+    };
+    const result = await ledger.submit(input(), "guest", "status", ok);
+    assert.equal(request.mock.callCount(), 1);
+    const o = ledger.operation(result.operation)!;
+    assert.equal(o.phase, "intent");
+    assert.ok(o.due >= deadline);
+    const resumed = new Ledger(
+      db,
+      ledger.key,
+      ledger.origin,
+      async () => provider,
+      async () => {},
+    );
+    await resumed.execute(o.id);
+    await resumed.reconcile(o.id);
+    assert.equal(observations, 0);
+    assert.equal(db.rows("SELECT * FROM holds").length, 1);
+  }
+});
+test("observed external cancellation during conference polling closes only the known booking", async () => {
+  const { db, provider, ledger, input } = fixture();
+  const r = await ledger.submit(input(), "guest", "status", ok),
+    b = ledger.booking(r.id)!;
+  provider.events.get(b.event)!.cancelled = true;
+  await ledger.pollConference(b.id);
+  assert.equal(ledger.booking(b.id)?.state, "cancelled");
+  assert.equal(ledger.booking(b.id)?.manage, "");
+  assert.equal(db.rows("SELECT * FROM holds").length, 0);
+  assert.equal(db.rows("SELECT * FROM conference").length, 0);
+  assert.equal(provider.writes, 1);
+});
+test("idle retention work promptly continues full batches", async () => {
+  const { db, ledger, input } = fixture();
+  const r = await ledger.submit(input(), "guest", "status", ok);
+  const old = Date.now() - 365 * 86400000;
+  db.run(
+    "UPDATE bookings SET state='cancelled', ended=? WHERE id=?",
+    old,
+    r.id,
+  );
+  const cols = db
+    .rows<{ name: string }>("PRAGMA table_info(bookings)")
+    .map((c) => c.name);
+  for (let n = 0; n < 51; n++) {
+    db.run(
+      "INSERT INTO bookings SELECT " +
+        cols.map((c) => (c === "id" || c === "event" ? "?" : c)).join(",") +
+        " FROM bookings WHERE id=?",
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+      r.id,
+    );
+  }
+  const now = Date.now();
+  for (const remaining of [27, 2, 0]) {
+    const due = ledger.sweepRetention(now);
+    assert.equal(due - now, remaining ? 60000 : 86400000);
+    assert.equal(
+      db.one<{ n: number }>("SELECT count(*) n FROM bookings WHERE guest<>'{}'")
+        ?.n,
+      remaining,
+    );
+  }
+});

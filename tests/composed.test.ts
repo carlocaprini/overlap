@@ -13,7 +13,7 @@ test("selected Google and Apple sources protect display and commit; historical d
     CAPABILITY_KEY: random(),
     CREDENTIAL_KEY: random(),
   };
-  const service = new Connections(db, env, () => ledger.invalidate()),
+  const service = new Connections(db, env, () => ledger.requiredSourceFailed()),
     google = ["original", "new", "shared"].map((id) => ({
       id,
       label: id,
@@ -67,9 +67,12 @@ test("selected Google and Apple sources protect display and commit; historical d
         .replaceAll("-", "")
         .replaceAll(":", "")
         .replace(".000", "");
-  let appleMode = "free",
+  let blockApple: (() => Promise<void>) | undefined;
+  let appleCalls = 0,
+    appleMode = "free",
     ownsDestination = true,
     googlePartial = false,
+    switched = false,
     event: Record<string, unknown> | null = null;
   const writes: string[] = [];
   t.mock.method(globalThis, "fetch", async (raw: string, init: RequestInit) => {
@@ -77,6 +80,18 @@ test("selected Google and Apple sources protect display and commit; historical d
     if (u.hostname === "caldav.icloud.com") {
       assert.equal(u.pathname, "/selected/");
       assert.equal(init.method, "REPORT");
+      appleCalls++;
+      await blockApple?.();
+      if (appleMode === "slow")
+        return new Response(null, {
+          status: 503,
+          headers: { "Retry-After": "120" },
+        });
+      if (appleMode === "bad namespace")
+        return new Response('<x:multistatus xmlns:x="urn:irrelevant"/>', {
+          status: 207,
+        });
+      if (appleMode === "revoked") return new Response(null, { status: 401 });
       if (appleMode === "failure") return new Response(null, { status: 503 });
       const data = [
         "BEGIN:VCALENDAR",
@@ -116,13 +131,17 @@ test("selected Google and Apple sources protect display and commit; historical d
     if (u.pathname.endsWith("/freeBusy")) {
       const body = JSON.parse(String(init.body));
       assert.deepEqual(body.items.map((v: { id: string }) => v.id).sort(), [
+        ...(switched ? ["new"] : []),
         "original",
         "shared",
       ]);
       return Response.json({
         ...body,
         calendars: {
-          original: { busy: [] },
+          original: {
+            busy: switched ? [{ start: body.timeMin, end: body.timeMax }] : [],
+          },
+          new: { busy: [] },
           shared: googlePartial ? { errors: [{}] } : { busy: [] },
         },
       });
@@ -175,6 +194,32 @@ test("selected Google and Apple sources protect display and commit; historical d
     ).error,
     "booking_unavailable",
   );
+  assert.equal(service.row("icloud")?.health, "unavailable");
+  appleMode = "bad namespace";
+  await assert.rejects(ledger.available(id, range));
+  assert.equal(
+    (await ledger.submit(input(), "guest", "status", ok)).error,
+    "booking_unavailable",
+  );
+  assert.deepEqual(writes, []);
+  appleMode = "slow";
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  await assert.rejects(ledger.available(id, range));
+  const until = service
+    .list()
+    .find((row) => row.provider === "icloud")?.nextRetry;
+  assert.equal(until, now + 120000);
+  const seen = appleCalls;
+  const restarted = new Connections(db, env);
+  await assert.rejects(
+    (await restarted.provider(file.host.calendars.destination!)).busy(range),
+  );
+  assert.equal(appleCalls, seen);
+  now += 120001;
+  appleMode = "revoked";
+  await assert.rejects(ledger.available(id, range));
+  assert.equal(service.row("icloud")?.health, "reauth_required");
   googlePartial = true;
   await assert.rejects(ledger.available(id, range));
   assert.equal(status("google", "shared"), "unavailable");
@@ -200,6 +245,31 @@ test("selected Google and Apple sources protect display and commit; historical d
   await service.discover("google", ok);
   m.revision = db.config().revision;
   assert.deepEqual((await ledger.available(id, range)).slots, [start]);
+  // A fresh denied Google read overtakes the earlier successful Google portion
+  // of a create while its Apple portion is still in flight.
+  let entered!: () => void, release!: () => void;
+  const waiting = new Promise<void>((r) => (entered = r));
+  const gate = new Promise<void>((r) => (release = r));
+  blockApple = async () => {
+    entered();
+    await gate;
+  };
+  const racing = ledger.submit(
+    { ...m, request: crypto.randomUUID() },
+    "guest",
+    "status",
+    ok,
+  );
+  await waiting;
+  googlePartial = true;
+  await assert.rejects(
+    (await service.provider(file.host.calendars.destination!)).busy(range),
+  );
+  release();
+  assert.equal((await racing).error, "booking_unavailable");
+  assert.deepEqual(writes, []);
+  googlePartial = false;
+  blockApple = undefined;
   const created = await ledger.submit(
     { ...m, request: crypto.randomUUID() },
     "guest",
@@ -211,6 +281,21 @@ test("selected Google and Apple sources protect display and commit; historical d
   const next = db.config();
   next.file.host.calendars.destination = local("google", "new");
   db.save(next.file, next.revision, "owner", "switch");
+  switched = true;
+  const target = start + 90 * 60000;
+  assert.deepEqual(
+    (await ledger.available(id, [target, target + 1], b.id)).slots,
+    [],
+  );
+  const moved = await ledger.submit(
+    { ...input(90), kind: "move", booking: b.id, version: b.version },
+    "owner",
+    "",
+    ok,
+  );
+  assert.equal(moved.error, "slot_changed");
+  assert.equal(ledger.booking(b.id)?.start, start);
+  assert.deepEqual(writes, ["insert"]);
   appleMode = "failure";
   const cancel = await ledger.submit(
     {

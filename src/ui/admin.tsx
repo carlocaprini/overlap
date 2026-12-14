@@ -9,6 +9,7 @@ type Health = {
   provider: "google" | "icloud";
   health: string;
   checked: number;
+  nextRetry: number | null;
   sources: {
     id: string;
     label: string;
@@ -60,7 +61,7 @@ type B = {
   meet: string;
   destination: string;
   conference: string;
-  operation?: { kind: string; phase: string; error?: string };
+  operation?: { id: string; kind: string; phase: string; error?: string };
 };
 function Connections({
   state,
@@ -99,6 +100,15 @@ function Connections({
                 : "Disconnected"}
               {provider === "icloud" ? " · Optional, read only" : ""}
             </p>
+            {h?.health === "reauth_required" && (
+              <p>Reconnect this account to renew calendar access.</p>
+            )}
+            {h?.nextRetry && (
+              <p>
+                Next provider check after{" "}
+                {new Date(h.nextRetry).toLocaleString()}.
+              </p>
+            )}
             {h?.sources.map((s) => (
               <label className="check" key={s.id}>
                 <input
@@ -385,6 +395,16 @@ function Bookings({ state, post }: { state: State; post: Post }) {
                 Conference · {b.conference}. Operation · {b.operation?.kind}{" "}
                 {b.operation?.phase}.
               </p>
+              {b.operation &&
+                ["review", "intent"].includes(b.operation.phase) && (
+                  <button
+                    onClick={() =>
+                      void post("/reconcile", { id: b.operation!.id })
+                    }
+                  >
+                    Verify provider state
+                  </button>
+                )}
               {b.meet && <a href={b.meet}>Google Meet</a>}
               {b.state === "confirmed" && (
                 <div className="actions">
@@ -592,6 +612,9 @@ function Access({ state, post }: { state: State; post: Post }) {
   );
 }
 function Activity() {
+  const [loading, setLoading] = useState(true),
+    [failed, setFailed] = useState(false),
+    [retry, setRetry] = useState(0);
   const [actor, setActor] = useState(""),
     [action, setAction] = useState(""),
     [outcome, setOutcome] = useState(""),
@@ -611,6 +634,10 @@ function Activity() {
       }[]
     >([]);
   useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setFailed(false);
+    setRows([]);
     const q = new URLSearchParams({ offset: String(offset) });
     for (const [k, v] of Object.entries({
       actor,
@@ -619,29 +646,73 @@ function Activity() {
       from: from ? String(Date.parse(from)) : "",
     }))
       if (v) q.set(k, v);
-    void api<typeof rows>("/admin/activity?" + q).then(setRows);
-  }, [actor, action, outcome, from, offset]);
+    void api<typeof rows>(
+      "/admin/activity?" + q,
+      undefined,
+      undefined,
+      controller.signal,
+    )
+      .then((result) => {
+        if (!controller.signal.aborted) setRows(result);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setFailed(true);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [actor, action, outcome, from, offset, retry]);
   return (
     <section>
       <h2>Activity</h2>
       <div className="controls">
         <Field label="Actor ID">
-          <input value={actor} onChange={(e) => setActor(e.target.value)} />
+          <input
+            value={actor}
+            onChange={(e) => {
+              setOffset(0);
+              setActor(e.target.value);
+            }}
+          />
         </Field>
         <Field label="Action">
-          <input value={action} onChange={(e) => setAction(e.target.value)} />
+          <input
+            value={action}
+            onChange={(e) => {
+              setOffset(0);
+              setAction(e.target.value);
+            }}
+          />
         </Field>
         <Field label="Outcome">
-          <input value={outcome} onChange={(e) => setOutcome(e.target.value)} />
+          <input
+            value={outcome}
+            onChange={(e) => {
+              setOffset(0);
+              setOutcome(e.target.value);
+            }}
+          />
         </Field>
         <Field label="From date">
           <input
             type="date"
             value={from}
-            onChange={(e) => setFrom(e.target.value)}
+            onChange={(e) => {
+              setOffset(0);
+              setFrom(e.target.value);
+            }}
           />
         </Field>
       </div>
+      {loading && <Notice>Loading activity…</Notice>}
+      {failed && (
+        <Notice>
+          Could not load activity.{" "}
+          <button onClick={() => setRetry((r) => r + 1)}>Retry</button>
+        </Notice>
+      )}
+      {!loading && !failed && !rows.length && <p>No matching activity.</p>}
       {rows.map((r) => (
         <p key={r.id}>
           {new Date(r.at).toLocaleString()} · {r.channel} · {r.label} ·{" "}

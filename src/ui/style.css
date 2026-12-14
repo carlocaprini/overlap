@@ -21,6 +21,7 @@
   --text: #241b2f;
   --muted: #655366;
   --line: #d6c6d0;
+  --control-border: #86748b;
   --primary: #4338ca;
   --on-primary: #fff;
   --warm: #ff8a5b;
@@ -35,6 +36,7 @@
   --text: #fff7f3;
   --muted: #d0c0d7;
   --line: #73617f;
+  --control-border: #aa96b5;
   --primary: #b4aaff;
   --on-primary: #201845;
   --tint: #382d48;
@@ -48,6 +50,7 @@
     --text: #fff7f3;
     --muted: #d0c0d7;
     --line: #73617f;
+    --control-border: #aa96b5;
     --primary: #b4aaff;
     --on-primary: #201845;
     --tint: #382d48;
@@ -142,7 +145,7 @@ input,
 select,
 textarea {
   background: var(--surface);
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   border-radius: 0.55rem;
   min-height: 44px;
   max-width: 100%;

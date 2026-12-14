@@ -279,3 +279,22 @@ test("explicit RDATE periods retain individual ends, elapsed durations and excep
     ),
   );
 });
+
+test("the inclusive UTC UNTIL is compared with the zoned recurrence instant", () => {
+  const values = expandedBusy(
+    ics([
+      "DTSTART;TZID=Europe/Rome:20260105T100000",
+      "DURATION:PT30M",
+      "RRULE:FREQ=DAILY;UNTIL=20260107T090000Z",
+    ]),
+    "UTC",
+    [Date.UTC(2026, 0, 4), Date.UTC(2026, 0, 10)],
+  );
+  assert.deepEqual(
+    values,
+    [5, 6, 7].map((d) => [
+      Date.UTC(2026, 0, d, 9),
+      Date.UTC(2026, 0, d, 9, 30),
+    ]),
+  );
+});

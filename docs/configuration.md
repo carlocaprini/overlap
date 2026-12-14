@@ -20,7 +20,7 @@ All JSON endpoints are under `/api/v1`. POSTs use `application/json` and the con
 | --- | --- |
 | Invitation | GET `/invites/{key}`, `/invites/{key}/slots?date=YYYY-MM-DD&zone=UTC` |
 | Create | POST `/draft` obtains a draft cookie and CSRF value. POST `/invites/{key}/book` with action, link ID, request UUID, expected revision, selected UTC start, guest details, challenge and explicit confirmation. |
-| Status | Use GET `/status?attempt=<create-request-uuid>` with the original draft cookie to recover that specific receipt. GET `/status` without a selector supports a draft with at most one booking. |
+| Status | Use GET `/status?attempt=<create-request-uuid>` with the original draft cookie to recover that specific receipt. An authenticated selector with no matching create returns HTTP 404 with `status_unavailable`. Retry a lost create with its original request UUID. GET `/status` without a selector supports a draft with at most one booking. |
 | Guest management | POST `/manage/exchange` with the fragment secret. GET `/manage/status` or `/manage/slots`. POST `/manage/mutate` with kind move or cancel, booking ID, expected booking version, revision and fresh request UUID. |
 | Owner | POST `/login` then GET `/admin/state`. POST `/admin/tools/{tool}` uses the shared tool input. Owner-only private routes manage calendars, tokens, exports, backup and recovery. |
 | MCP | POST `/mcp` on the origin root with bearer authentication. |

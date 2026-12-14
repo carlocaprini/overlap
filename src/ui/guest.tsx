@@ -63,14 +63,25 @@ declare global {
 function Challenge({
   siteKey,
   onToken,
+  lang,
 }: {
   siteKey: string;
+  lang: Locale;
   onToken: (s: string) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const [failed, setFailed] = useState(false),
+    [retry, setRetry] = useState(0);
   useEffect(() => {
     let id = "",
       cancelled = false;
+    setFailed(false);
+    const fail = () => {
+      if (!cancelled) {
+        onToken("");
+        setFailed(true);
+      }
+    };
     const mount = () => {
       if (!cancelled && ref.current && window.turnstile)
         id = window.turnstile.render(ref.current, {
@@ -78,7 +89,7 @@ function Challenge({
           action: "book",
           callback: onToken,
           "expired-callback": () => onToken(""),
-          "error-callback": () => onToken(""),
+          "error-callback": fail,
         });
     };
     let script = document.querySelector<HTMLScriptElement>(
@@ -89,17 +100,43 @@ function Challenge({
       script.src =
         "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
       script.dataset.challenge = "true";
-      document.head.appendChild(script);
     }
-    script.addEventListener("load", mount);
-    mount();
+    const load = () => {
+      if (window.turnstile) mount();
+      else loadError();
+    };
+    const loadError = () => {
+      script.remove();
+      fail();
+    };
+    script.addEventListener("load", load);
+    script.addEventListener("error", loadError);
+    if (!script.isConnected) document.head.appendChild(script);
+    if (window.turnstile) mount();
     return () => {
       cancelled = true;
-      script.removeEventListener("load", mount);
+      script.removeEventListener("load", load);
+      script.removeEventListener("error", loadError);
       if (id) window.turnstile?.remove(id);
     };
-  }, [siteKey, onToken]);
-  return <div ref={ref} />;
+  }, [siteKey, onToken, retry]);
+  return (
+    <>
+      <div ref={ref} />
+      {failed && (
+        <Notice>
+          {tr(
+            lang,
+            "Verification could not be loaded.",
+            "Impossibile caricare la verifica.",
+          )}{" "}
+          <button type="button" onClick={() => setRetry((v) => v + 1)}>
+            {tr(lang, "Retry verification", "Riprova la verifica")}
+          </button>
+        </Notice>
+      )}
+    </>
+  );
 }
 const sample = defaultLink();
 sample.enabled = true;
@@ -184,6 +221,7 @@ export function Guest({
     [invitationReady, setInvitationReady] = useState(demo),
     [recovering, setRecovering] = useState(false),
     [pageDate, setPageDate] = useState(date),
+    [pageEnd, setPageEnd] = useState(0),
     [findFirst, setFindFirst] = useState(true),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
@@ -265,7 +303,8 @@ export function Guest({
           !statusPage &&
           !demo &&
           sessionStorage.getItem("overlap.attempt.link") &&
-          !(e instanceof ApiError && e.status < 500)
+          (!(e instanceof ApiError && e.status < 500) ||
+            e.code === "request_conflict")
         ) {
           setRecovering(true);
           setInvitationReady(false);
@@ -460,14 +499,33 @@ export function Guest({
         if (result.revision !== initialRevision)
           throw new ApiError("stale_revision", 409);
       }
+      let updated: Invite | undefined;
+      if (!demo && !moving && invite && invite.revision !== result.revision) {
+        updated = await api<Invite>(
+          base + "?lang=" + lang,
+          undefined,
+          undefined,
+          controller.signal,
+        );
+        if (updated.revision !== result.revision)
+          throw new ApiError("stale_revision", 409);
+      }
       return {
         ...result,
+        stop,
+        updated,
         date: result.slots.length ? cursor.toString() : date,
       };
     };
     void run()
       .then((r) => {
         if (live && r) {
+          if (r.updated) {
+            setInvite(r.updated);
+            setStart(null);
+            setDetails(false);
+          }
+          setPageEnd(r.stop);
           setPageDate(r.date);
           setTimes(r.slots);
           setRev(r.revision);
@@ -1034,6 +1092,7 @@ export function Guest({
               {invite?.siteKey && !moving && (
                 <Challenge
                   key={challengeVersion}
+                  lang={lang}
                   siteKey={invite.siteKey}
                   onToken={setChallenge}
                 />
@@ -1080,9 +1139,14 @@ export function Guest({
                   <input
                     type="date"
                     value={loading ? date : pageDate}
+                    max={
+                      pageEnd
+                        ? localDate(pageEnd - 1, tz).toString()
+                        : undefined
+                    }
                     min={localDate(Date.now(), tz).toString()}
                     onChange={(e) => {
-                      if (e.target.value) {
+                      if (e.target.value && e.target.validity.valid) {
                         setFindFirst(false);
                         setDate(e.target.value);
                       }
@@ -1197,10 +1261,11 @@ export function Guest({
                 </button>
                 <button
                   disabled={
-                    pageDate >=
-                    localDate(Date.now(), tz)
-                      .add({ days: (invite?.horizon ?? 90) - 7 })
-                      .toString()
+                    loading ||
+                    midnight(
+                      Temporal.PlainDate.from(pageDate).add({ days: 7 }),
+                      tz,
+                    ) >= pageEnd
                   }
                   onClick={() => {
                     setFindFirst(false);

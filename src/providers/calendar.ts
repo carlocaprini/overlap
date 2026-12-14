@@ -4,7 +4,15 @@ import { XMLParser, XMLValidator } from "fast-xml-parser";
 import type { Interval } from "../domain/availability";
 import { bounded, check, Fault } from "../runtime/security";
 
-export class RejectedWrite extends Fault {}
+export class RejectedWrite extends Fault {
+  constructor(
+    code: string,
+    status: number,
+    public retryAt = 0,
+  ) {
+    super(code, status);
+  }
+}
 export class ConditionalRejection extends Fault {}
 export class ProviderThrottle extends Fault {
   constructor(public retryAt: number) {
@@ -70,7 +78,7 @@ export async function remote(url: string, init: RequestInit = {}) {
     signal: AbortSignal.timeout(8000),
   });
 }
-export async function payload<T>(response: Response): Promise<T> {
+function retryAfter(response: Response) {
   if ([429, 503].includes(response.status)) {
     const header = response.headers.get("Retry-After");
     if (header) {
@@ -79,9 +87,18 @@ export async function payload<T>(response: Response): Promise<T> {
           ? now + Number(header) * 1000
           : Date.parse(header);
       if (Number.isFinite(at) && at > now)
-        throw new ProviderThrottle(Math.min(now + 86400000, at));
+        return Math.min(at, 8640000000000000);
     }
   }
+  return 0;
+}
+function respectRetryAfter(response: Response) {
+  const minimum = retryAfter(response);
+  if (minimum) throw new ProviderThrottle(minimum);
+}
+export async function payload<T>(response: Response): Promise<T> {
+  respectRetryAfter(response);
+  check(response.status !== 401, "reauth_required", 503);
   check(response.ok, "provider_unavailable", 503);
   return JSON.parse(await bounded(response, 512000));
 }
@@ -262,7 +279,12 @@ export class Google {
     if (kind !== "create" && response.status === 412)
       throw new ConditionalRejection("prior_event_changed", 409);
     if ([400, 401, 403, 422, 429].includes(response.status))
-      throw new RejectedWrite("write_rejected", 409);
+      throw new RejectedWrite(
+        response.status === 401 ? "reauth_required" : "write_rejected",
+        409,
+        retryAfter(response),
+      );
+    respectRetryAfter(response);
     check(response.ok, "write_uncertain", 503);
   }
 }
@@ -285,12 +307,11 @@ export function trustedApple(
   return u.href;
 }
 const xml = new XMLParser({
-  removeNSPrefix: true,
+  removeNSPrefix: false,
   ignoreAttributes: false,
   processEntities: false,
   parseTagValue: false,
   trimValues: false,
-  isArray: (name) => ["response", "propstat", "calendar-data"].includes(name),
 });
 type Props = Record<string, unknown> & {
   "current-user-principal"?: { href: string };
@@ -304,15 +325,86 @@ type DavRow = {
   status?: string;
   propstat?: { status: string; prop: Props }[];
 };
+// Normalize expanded XML names only after resolving scoped namespace declarations.
+function davNode(
+  qualified: string,
+  value: unknown,
+  inherited: Record<string, string>,
+): { name: string; value: unknown } | null {
+  const children =
+    value && typeof value === "object" ? Object.entries(value) : [];
+  const ns = { ...inherited };
+  for (const [k, v] of children) {
+    if (k === "@_xmlns") ns[""] = String(v);
+    else if (k.startsWith("@_xmlns:")) ns[k.slice(8)] = String(v);
+  }
+  const pos = qualified.indexOf(":");
+  const prefix = pos < 0 ? "" : qualified.slice(0, pos);
+  const name = qualified.slice(pos + 1);
+  const calendar = ["calendar", "calendar-home-set", "calendar-data"].includes(
+    name,
+  );
+  if (ns[prefix] !== (calendar ? "urn:ietf:params:xml:ns:caldav" : "DAV:"))
+    return null;
+  if (!children.length) return { name, value };
+  const normalized: Record<string, unknown> = Object.create(null);
+  for (const [key, raw] of children) {
+    if (key.startsWith("@_")) continue;
+    if (key === "#text") {
+      if (!String(raw).trim()) continue;
+      check(
+        !["multistatus", "response", "propstat", "prop"].includes(name),
+        "invalid_calendar",
+        503,
+      );
+      return { name, value: raw };
+    }
+    for (const child of Array.isArray(raw) ? raw : [raw]) {
+      const field = davNode(key, child, ns);
+      if (name === "multistatus")
+        check(
+          field && ["response", "responsedescription"].includes(field.name),
+          "incomplete_busy",
+          503,
+        );
+      if (!field) continue;
+      if (["response", "propstat", "calendar-data"].includes(field.name)) {
+        const list = (normalized[field.name] ??= []) as unknown[];
+        list.push(field.value);
+      } else {
+        check(!Object.hasOwn(normalized, field.name), "invalid_calendar", 503);
+        normalized[field.name] = field.value;
+      }
+    }
+  }
+  return { name, value: normalized };
+}
 function multistatus(text: string) {
   check(
     !/<!DOCTYPE|<!ENTITY/i.test(text) && XMLValidator.validate(text) === true,
     "invalid_calendar",
     503,
   );
-  const doc = xml.parse(text);
-  check("multistatus" in doc, "incomplete_busy", 503);
-  return (doc.multistatus.response ?? []) as DavRow[];
+  const doc = xml.parse(text) as Record<string, unknown>;
+  const roots = Object.keys(doc).filter((name) => !name.startsWith("?"));
+  check(roots.length === 1, "invalid_calendar", 503);
+  const root = davNode(roots[0], doc[roots[0]], {});
+  check(
+    root?.name === "multistatus" &&
+      (root.value === "" || typeof root.value === "object"),
+    "incomplete_busy",
+    503,
+  );
+  const rows =
+    root.value === ""
+      ? []
+      : ((root.value as { response?: DavRow[] }).response ?? []);
+  check(
+    rows.every((row) => typeof row?.href === "string" && row.href.length > 0),
+    "incomplete_busy",
+    503,
+  );
+  return rows;
 }
 function props(row: DavRow): Props {
   check(
@@ -498,8 +590,19 @@ export function expandedBusy(
     // sub-minute rules cannot be evaluated safely in a request.
     const rules = c.getAllProperties("rrule");
     check(rules.length <= 1, "recurrence_limit", 503);
+    let until = Infinity;
     for (const rule of rules) {
       const text = rule.toICALString().toUpperCase();
+      // Compare UNTIL after resolving each civil start. The iterator treats an
+      // IANA TZID without an embedded VTIMEZONE as floating.
+      const recur = rule.getFirstValue();
+      check(recur instanceof ICAL.Recur, "unsupported_recurrence", 503);
+      if (recur.until) {
+        until = epoch(recur.until, startZone);
+        const unbounded = recur.clone();
+        unbounded.until = null;
+        rule.setValue(unbounded);
+      }
       check(
         !/FREQ=(SECONDLY|MINUTELY)|BYSECOND=|BYSETPOS=/.test(text) &&
           text.length <= 256,
@@ -514,7 +617,7 @@ export function expandedBusy(
     while ((occurrence = iterator.next())) {
       check(--remaining >= 0, "recurrence_limit", 503);
       const a = epoch(occurrence, startZone);
-      if (a >= range[1]) break;
+      if (a >= range[1] || a > until) break;
       if (skip.has(a)) continue;
       append(a, finishAt(occurrence));
       skip.add(a);
@@ -545,6 +648,8 @@ export class Apple {
         url = trustedApple(h, url);
         continue;
       }
+      respectRetryAfter(r);
+      check(r.status !== 401, "reauth_required", 503);
       check(r.status === 207, "provider_unavailable", 503);
       return { rows: multistatus(await bounded(r, 512000)), url };
     }

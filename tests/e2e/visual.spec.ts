@@ -1,5 +1,21 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Locator } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+async function controlContrast(control: Locator) {
+  return control.evaluate((el) => {
+    const luminance = (rgb: string) => {
+      const [r, g, b] = rgb
+        .match(/\d+/g)!
+        .slice(0, 3)
+        .map((v) => Number(v) / 255)
+        .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const css = getComputedStyle(el),
+      a = luminance(css.backgroundColor),
+      b = luminance(css.borderTopColor);
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  });
+}
 for (const config of [
   { width: 1280, lang: "en", mode: "light" },
   { width: 390, lang: "it", mode: "dark" },
@@ -51,6 +67,9 @@ test("owner sign-in supports narrow view, keyboard and zoom", async ({
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/admin");
+  expect(
+    await controlContrast(page.getByLabel("Owner password")),
+  ).toBeGreaterThanOrEqual(3);
   await page.getByLabel("Owner password").focus();
   await page.keyboard.press("Tab");
   await expect(page.getByRole("button", { name: "Sign in" })).toBeFocused();
@@ -118,11 +137,14 @@ test("phone invitation keeps a long welcome accessible and renews a consumed cha
   await page.setViewportSize({ width: 320, height: 760 });
   const time = Date.now() + 86400000,
     tokens: string[] = [];
+  let scriptLoads = 0;
   await page.route("https://challenges.cloudflare.com/**", (r) =>
-    r.fulfill({
-      contentType: "application/javascript",
-      body: 'let count=0;window.turnstile={render(el,opt){opt.callback("proof"+(++count));return String(count)},remove(){}}',
-    }),
+    ++scriptLoads === 1
+      ? r.abort("failed")
+      : r.fulfill({
+          contentType: "application/javascript",
+          body: 'let count=0;window.turnstile={render(el,opt){opt.callback("proof"+(++count));return String(count)},remove(){}}',
+        }),
   );
   await page.route("**/api/v1/invites/example?*", (r) =>
     r.fulfill({
@@ -134,7 +156,7 @@ test("phone invitation keeps a long welcome accessible and renews a consumed cha
           "A long invitation for a conversation about the next design research and planning session",
         welcome: "Welcome to our scheduling page. ".repeat(24),
         duration: 30,
-        note: false,
+        note: true,
         theme: "indigo",
         siteKey: "sample",
         paused: false,
@@ -179,9 +201,14 @@ test("phone invitation keeps a long welcome accessible and renews a consumed cha
   await expect(page.locator("details p")).toBeVisible();
   await page.getByText("Invitation details", { exact: true }).click();
   await earliest.click();
+  expect(
+    await controlContrast(page.locator("textarea")),
+  ).toBeGreaterThanOrEqual(3);
   await page.getByLabel("Name", { exact: true }).fill("Synthetic Guest");
   await page.getByLabel("Email", { exact: true }).fill("guest@example.invalid");
   const confirm = page.getByRole("button", { name: "Confirm booking" });
+  await expect(confirm).toBeDisabled();
+  await page.getByRole("button", { name: "Retry verification" }).click();
   await confirm.click();
   await expect(page.getByText(/cannot verify availability/)).toBeVisible();
   await confirm.click();
@@ -356,4 +383,132 @@ test("invitation metadata and earliest search remain distinct from empty weeks a
   await page.getByRole("button", { name: /Earlier/ }).click();
   await expect(page.getByText(/No times available/)).toBeVisible();
   expect(days.at(-1)).toBe("2027-02-09");
+});
+
+test.describe("guest-local dates and language preference", () => {
+  test.use({ timezoneId: "Europe/Rome", locale: "it-IT" });
+  test("explicit English persists into the demo and after reload", async ({
+    page,
+  }) => {
+    await page.goto("/it/");
+    await page.getByLabel("Lingua").selectOption("en");
+    await page.reload();
+    await page.getByRole("link", { name: /Try the demo/ }).click();
+    await expect(
+      page.getByRole("button", { name: /Pick earliest time/ }),
+    ).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("lang", "en");
+  });
+  test("final partial week and changed invitation terms stay selectable at their common revision", async ({
+    page,
+  }) => {
+    await page.clock.setFixedTime(new Date("2027-01-01T12:00Z"));
+    let revision = 1;
+    const until = Date.parse("2027-01-08T08:00Z");
+    await page.route("**/api/v1/invites/example?*", (r) =>
+      r.fulfill({
+        json: {
+          id: "example",
+          title: "Meeting",
+          host: "Studio Loop",
+          revision,
+          duration: revision === 1 ? 30 : 60,
+          horizon: 7,
+        },
+      }),
+    );
+    await page.route("**/api/v1/invites/example/slots?*", (r) => {
+      const first =
+        new URL(r.request().url()).searchParams.get("date") === "2027-01-01";
+      revision = first ? 1 : 2;
+      return r.fulfill({
+        json: {
+          slots: [
+            Date.parse(first ? "2027-01-02T18:00Z" : "2027-01-08T04:00Z"),
+          ],
+          revision,
+          until,
+        },
+      });
+    });
+    await page.goto("/b/example?lang=en");
+    await expect(
+      page.getByRole("button", { name: /Pick earliest/ }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: /Later/ }).click();
+    await expect(page.getByLabel("Starting date")).toHaveValue("2027-01-08");
+    await expect(page.getByLabel("Starting date")).toHaveAttribute(
+      "max",
+      "2027-01-08",
+    );
+    await expect(page.getByRole("button", { name: /Later/ })).toBeDisabled();
+    await page.getByRole("button", { name: /Pick earliest/ }).click();
+    await expect(page.locator("main")).toContainText("60 min");
+    await expect(
+      page.getByRole("button", { name: "Confirm booking" }),
+    ).toBeVisible();
+  });
+});
+test("a dropped create with an absent receipt retries under its original UUID", async ({
+  page,
+}) => {
+  const time = Date.now() + 86400000,
+    keys: string[] = [];
+  await page.route("**/api/v1/invites/example?*", (r) =>
+    r.fulfill({
+      json: {
+        id: "example",
+        title: "Meeting",
+        host: "Studio Loop",
+        duration: 30,
+        revision: 1,
+        horizon: 7,
+      },
+    }),
+  );
+  await page.route("**/api/v1/invites/example/slots?*", (r) =>
+    r.fulfill({ json: { slots: [time], revision: 1 } }),
+  );
+  await page.route("**/api/v1/draft", (r) =>
+    r.fulfill({ json: { csrf: "test" } }),
+  );
+  await page.route("**/api/v1/invites/example/book", (r) => {
+    keys.push(r.request().postDataJSON().request);
+    return keys.length === 1
+      ? r.abort("connectionreset")
+      : r.fulfill({ json: { phase: "done" } });
+  });
+  await page.route("**/api/v1/status?*", (r) =>
+    keys.length === 1
+      ? r.fulfill({ status: 404, json: { error: "status_unavailable" } })
+      : r.fulfill({
+          json: {
+            id: "booking",
+            link: "example",
+            state: "confirmed",
+            version: 1,
+            duration: 30,
+            start: time,
+            csrf: "test",
+            operation: { kind: "create", phase: "done" },
+          },
+        }),
+  );
+  await page.goto("/b/example?lang=en");
+  await page.getByRole("button", { name: /Pick earliest/ }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Synthetic Guest");
+  await page.getByLabel("Email", { exact: true }).fill("guest@example.invalid");
+  const confirm = page.getByRole("button", { name: "Confirm booking" });
+  await confirm.click();
+  await expect.poll(() => keys.length).toBe(1);
+  await page.reload();
+  await page.getByRole("button", { name: /Pick earliest/ }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Synthetic Guest");
+  await page.getByLabel("Email", { exact: true }).fill("guest@example.invalid");
+  await confirm.click();
+  await expect(
+    page.getByRole("heading", { name: "Booking confirmed" }),
+  ).toBeVisible();
+  expect(keys.length).toBe(2);
+  expect(keys[0]).toBe(keys[1]);
 });

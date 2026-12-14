@@ -367,7 +367,7 @@ export function catalog(
       }
       return connections
         .list()
-        .map(({ provider, health, checked, sources }) => ({
+        .map(({ provider, health, checked, sources, nextRetry }) => ({
           sources: sources.map(({ id, health, checked, lastSuccess }) => ({
             id,
             health,
@@ -375,6 +375,7 @@ export function catalog(
             lastSuccess,
           })),
           provider,
+          nextRetry,
           health,
           checked,
         }));
@@ -397,7 +398,7 @@ export function catalog(
         b.id,
       )?.state ?? "not_applicable",
     operation: db.one(
-      "SELECT kind,phase,error,attempt,due FROM ops WHERE booking=? ORDER BY rowid DESC LIMIT 1",
+      "SELECT id,kind,phase,error,attempt,due FROM ops WHERE booking=? ORDER BY rowid DESC LIMIT 1",
       b.id,
     ),
   });

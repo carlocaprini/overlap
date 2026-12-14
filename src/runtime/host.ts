@@ -71,7 +71,7 @@ export class HostObject extends DurableObject<Env> {
     );
     this.db.migrate();
     this.connections = new Connections(this.db, env, () =>
-      this.ledger.invalidate(),
+      this.ledger.requiredSourceFailed(),
     );
     this.ledger = new Ledger(
       this.db,
@@ -117,12 +117,7 @@ export class HostObject extends DurableObject<Env> {
       this.db.run("DELETE FROM " + table + " WHERE expires<=?", now);
     this.db.run("DELETE FROM budgets WHERE until<=?", now);
     this.db.run("DELETE FROM audit WHERE at<?", now - 90 * day);
-    const cutoff = now - this.db.config().file.host.profile.retentionDays * day;
-    for (const b of this.db.rows<{ id: string }>(
-      "SELECT id FROM bookings WHERE guest<>'{}' AND COALESCE(ended,start+duration*60000)<? AND state IN ('confirmed','cancelled','failed') AND id NOT IN(SELECT booking FROM ops WHERE phase NOT IN ('done','failed')) LIMIT 25",
-      cutoff,
-    ))
-      this.ledger.redact(b.id, "system");
+    const retentionDue = this.ledger.sweepRetention(now);
     const next = this.ledger.nextWork();
     const expires = this.db.one(
       "SELECT 1 FROM sqlite_master WHERE name='archive_meta'",
@@ -133,7 +128,7 @@ export class HostObject extends DurableObject<Env> {
     await this.arm(
       Math.max(
         Date.now() + 1000,
-        Math.min(next || Infinity, expires || Infinity, Date.now() + day),
+        Math.min(next || Infinity, expires || Infinity, retentionDue),
       ),
     );
   }
@@ -215,7 +210,8 @@ export class HostObject extends DurableObject<Env> {
         );
         const code =
           publicRequest &&
-          /provider|busy|calendar|grant|destination|recurrence|unavailable|keyring|setup_required|key_unavailable/.test(
+          e.code !== "status_unavailable" &&
+          /provider|busy|calendar|grant|reauth_required|destination|recurrence|unavailable|keyring|setup_required|key_unavailable/.test(
             e.code,
           )
             ? "unavailable"

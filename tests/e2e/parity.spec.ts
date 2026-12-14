@@ -285,3 +285,80 @@ test("an interrupted encrypted backup resumes in the same browser across sign-in
   expect(ends).toBe(1);
   expect(pages).toEqual([0, 1, 1, 2]);
 });
+
+test("activity filters supersede pending pages and recovery reaches a booking outside the overview", async ({
+  page,
+}) => {
+  await page.goto("/admin");
+  await page
+    .getByLabel("Owner password")
+    .fill(process.env.OVERLAP_TEST_PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  let unblock!: () => void;
+  const waiting = new Promise<void>((r) => (unblock = r));
+  const seen: string[] = [];
+  let failOnce = true;
+  const row = (action: string, n: number) => ({
+    id: n,
+    at: 1,
+    actor: "owner",
+    action,
+    outcome: "success",
+    resource: "fixture",
+  });
+  await page.route("**/api/v1/admin/activity?*", async (r) => {
+    const q = new URL(r.request().url()).searchParams;
+    const action = q.get("action") ?? "",
+      offset = q.get("offset");
+    seen.push(action + "/" + offset);
+    if (action === "old") await waiting;
+    if (action === "new" && failOnce) {
+      failOnce = false;
+      return r.fulfill({ status: 503, json: { error: "unavailable" } });
+    }
+    return r.fulfill({
+      json: action
+        ? [row(action, 1)]
+        : Array.from({ length: 40 }, (_, i) => row("history", i)),
+    });
+  });
+  await page.getByRole("button", { name: "Activity", exact: true }).click();
+  await page.getByRole("button", { name: "Next" }).click();
+  await expect.poll(() => seen).toContain("/40");
+  await page.getByLabel("Action", { exact: true }).fill("old");
+  await expect.poll(() => seen).toContain("old/0");
+  await page.getByLabel("Action", { exact: true }).fill("new");
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(page.getByText(/new · success/)).toBeVisible();
+  unblock();
+  await expect(page.getByText(/old · success/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Previous" })).toBeDisabled();
+  let verified = "";
+  await page.route("**/api/v1/admin/tools/list_bookings", (r) =>
+    r.fulfill({
+      json: [
+        {
+          id: "sample",
+          start: Date.now(),
+          state: "needs_review",
+          duration: 30,
+          presentation: { title: "Historical operation" },
+          guest: {},
+          destination: "fixture",
+          operation: { id: "operation-31", phase: "review", kind: "move" },
+        },
+      ],
+    }),
+  );
+  await page.route("**/api/v1/admin/reconcile", (r) => {
+    verified = r.request().postDataJSON().id;
+    return r.fulfill({ json: { ok: true } });
+  });
+  await page.getByRole("button", { name: "Bookings", exact: true }).click();
+  await page.getByRole("button", { name: /Historical operation/ }).click();
+  await page
+    .locator("article")
+    .getByRole("button", { name: "Verify provider state" })
+    .click();
+  await expect.poll(() => verified).toBe("operation-31");
+});

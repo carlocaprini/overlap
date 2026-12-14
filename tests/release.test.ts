@@ -144,6 +144,9 @@ test("publication resumes only the exact tested upload and refuses inherited rel
     worker = "scheduler",
     upload = crypto.randomUUID();
   let active: string | null = null,
+    main = sha,
+    compare = "ahead",
+    interruptRelease = true,
     ready = false,
     uploads = 0,
     tags = 0,
@@ -198,8 +201,14 @@ test("publication resumes only the exact tested upload and refuses inherited rel
     if (path.endsWith("pulls/7")) return JSON.stringify(pr);
     if (path.endsWith("issues/8")) return JSON.stringify(issue);
     if (path.endsWith("branches/main"))
-      return JSON.stringify({ commit: { sha } });
-    if (path.includes("/matching-refs/")) return "[]";
+      return JSON.stringify({ commit: { sha: main } });
+    if (path.includes("/compare/")) return JSON.stringify({ status: compare });
+    if (path.includes("/matching-refs/"))
+      return JSON.stringify(
+        tags
+          ? [{ ref: "refs/tags/v" + version, object: { type: "commit", sha } }]
+          : [],
+      );
     if (path.includes("/comments?")) return JSON.stringify([comments]);
     if (path.endsWith("/comments")) {
       comments.push({
@@ -213,19 +222,24 @@ test("publication resumes only the exact tested upload and refuses inherited rel
       return "{}";
     }
     if (path.includes("/git/ref/tags/"))
-      return JSON.stringify({ object: { sha } });
-    if (args[0] === "release" && args[1] === "list") return "[]";
+      return JSON.stringify({ object: { type: "commit", sha } });
+    if (args[0] === "release" && args[1] === "list")
+      return JSON.stringify(
+        releases ? [{ tagName: "v" + version, isDraft: false }] : [],
+      );
     if (args[0] === "release" && args[1] === "create") {
+      if (interruptRelease) throw Error("release interrupted");
       releases++;
       return "";
     }
     if (args[0] === "release" && args[1] === "view") return '{"isDraft":false}';
     throw Error("Unexpected command");
   };
-  const attempt = () =>
+  const attempt = (workflowSha = sha) =>
     publish({
       env: {
         ...env,
+        GITHUB_SHA: workflowSha,
         VERSION_PR: "7",
         EVIDENCE: "8",
         PUBLIC_ORIGIN: origin,
@@ -251,7 +265,18 @@ test("publication resumes only the exact tested upload and refuses inherited rel
   assert.equal(releases, 0);
   assert.equal(tags, 0);
   writeFileSync(join(root, "dist/index.html"), "Overlap");
+  await assert.rejects(attempt(), /release interrupted/);
+  assert.equal(tags, 1);
+  main = "b".repeat(40);
+  interruptRelease = false;
+  active = crypto.randomUUID();
+  await assert.rejects(attempt(), /proven active upload/);
+  active = upload;
+  compare = "diverged";
+  await assert.rejects(attempt(), /reachable main ancestor/);
+  compare = "ahead";
   await attempt();
+  await attempt(main);
   assert.equal(uploads, 1);
   assert.equal(releases, 1);
   assert.equal(tags, 1);

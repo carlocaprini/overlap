@@ -4,14 +4,21 @@ import { readFileSync, writeFileSync, readdirSync, mkdtempSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { installationConfig } from "./install-config.mjs";
-export function verifyAuthority(env, pr, issue, checked, main, version) {
+export function verifyAuthority(
+  env,
+  pr,
+  issue,
+  checked,
+  main,
+  version,
+  completingTag = false,
+) {
   const sha = env.CANDIDATE,
     repo = env.GITHUB_REPOSITORY;
   if (
     !/^[a-f0-9]{40}$/.test(sha) ||
     checked !== sha ||
-    main !== sha ||
-    env.GITHUB_SHA !== sha ||
+    (!completingTag && (main !== sha || env.GITHUB_SHA !== sha)) ||
     env.GITHUB_REF !== "refs/heads/main" ||
     env.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
     env.GITHUB_ACTOR !== env.GITHUB_REPOSITORY_OWNER ||
@@ -136,16 +143,48 @@ export async function publish({
   const pkg = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")),
     tag = "v" + pkg.version,
     sha = env.CANDIDATE;
-  const verify = () =>
+  // A failed API call must abort. An empty matching-refs array proves absence.
+  const tagRefs = () => {
+    const refs = rest("git/matching-refs/tags/" + tag).filter(
+      (r) => r.ref === "refs/tags/" + tag,
+    );
+    if (
+      refs.length &&
+      (refs.length !== 1 ||
+        refs[0].object.type !== "commit" ||
+        refs[0].object.sha !== sha)
+    )
+      throw Error("Tag already identifies another revision");
+    return refs;
+  };
+  const verify = () => {
+    const main = rest("branches/main").commit.sha;
+    const existingTag = tagRefs().length > 0;
+    const historical = main !== sha || env.GITHUB_SHA !== sha;
+    const completionOnly = historical || existingTag;
+    if (historical) {
+      if (!existingTag)
+        throw Error("A historical release requires its exact existing tag");
+      for (const tip of new Set([main, env.GITHUB_SHA])) {
+        if (
+          tip !== sha &&
+          rest("compare/" + sha + "..." + tip).status !== "ahead"
+        )
+          throw Error("Candidate is not a reachable main ancestor");
+      }
+    }
     verifyAuthority(
       env,
       rest("pulls/" + env.VERSION_PR),
       rest("issues/" + env.EVIDENCE),
       run("git", ["rev-parse", "HEAD"]),
-      rest("branches/main").commit.sha,
+      main,
       pkg.version,
+      completionOnly,
     );
-  verify();
+    return completionOnly;
+  };
+  const completionOnly = verify();
   if (mode === "verify") return;
   if (mode !== "publish") throw Error("Expected publish mode");
   const configured = new URL(env.PUBLIC_ORIGIN),
@@ -156,17 +195,6 @@ export async function publish({
     !env.WORKER_NAME?.match(/^[a-z0-9-]+$/)
   )
     throw Error("Invalid production bindings");
-  // A failed API call must abort. An empty matching-refs array proves absence.
-  const refs = rest("git/matching-refs/tags/" + tag).filter(
-    (r) => r.ref === "refs/tags/" + tag,
-  );
-  if (
-    refs.length &&
-    (refs.length !== 1 ||
-      refs[0].object.type !== "commit" ||
-      refs[0].object.sha !== sha)
-  )
-    throw Error("Tag already identifies another revision");
   const endpoint = origin + "/api/v1/version",
     readActive = async () => {
       const r = await fetch(endpoint, {
@@ -225,6 +253,8 @@ export async function publish({
     throw Error("Origin and Worker deployment disagree");
   const recovered =
     before && active?.commit === sha && receipts().includes(proofFor(before));
+  if (completionOnly && !recovered)
+    throw Error("Historical release requires the proven active upload");
   if (!recovered && (before || "first") !== env.PREVIOUS_VERSION)
     throw Error("Previous deployment changed");
   if (!env.READINESS_TOKEN)
@@ -238,7 +268,7 @@ export async function publish({
       { RELEASE_COMMIT: sha, RELEASE_VERSION: pkg.version },
     );
     writeFileSync(resolve(root, ".build/publish.json"), JSON.stringify(config));
-    verify();
+    if (verify()) throw Error("Main advanced before upload");
     const output = resolve(
       mkdtempSync(resolve(root, ".build/upload-")),
       "result.jsonl",
@@ -291,7 +321,8 @@ export async function publish({
   verify();
   if ((await deployed()) !== provedVersion)
     throw Error("Active version changed after verification");
-  if (!refs.length)
+  if (!tagRefs().length) {
+    if (completionOnly || verify()) throw Error("Historical tag changed");
     gh(
       "api",
       "--method",
@@ -302,8 +333,10 @@ export async function publish({
       "-f",
       "sha=" + sha,
     );
+  }
   const exact = rest("git/ref/tags/" + tag);
-  if (exact.object.sha !== sha) throw Error("Tag readback failed");
+  if (exact.object.type !== "commit" || exact.object.sha !== sha)
+    throw Error("Tag readback failed");
   const published = JSON.parse(
     gh("release", "list", "--limit", "100", "--json", "tagName,isDraft"),
   ).find((r) => r.tagName === tag);

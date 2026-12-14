@@ -1,5 +1,6 @@
 import {
   Apple,
+  RejectedWrite,
   ProviderThrottle,
   Google,
   payload,
@@ -210,7 +211,9 @@ export class Connections {
         : new Apple(row.identity, c.password!);
     const directory = this.directory(
       row,
-      (await adapter.discover()).map((s) => ({
+      (
+        await this.withProvider(provider, () => adapter.discover(), "directory")
+      ).map((s) => ({
         ...s,
         owner: s.owner && provider === "google" && c.write === true,
       })),
@@ -358,6 +361,54 @@ export class Connections {
       return payload<Grant>(r);
     });
   }
+  retryAt(provider: Row["provider"], generation: number) {
+    return (
+      this.db.one<{ until: number }>(
+        "SELECT until FROM provider_backoff WHERE provider=? AND generation=? AND until>?",
+        provider,
+        generation,
+        Date.now(),
+      )?.until ?? 0
+    );
+  }
+  async withProvider<T>(
+    provider: Row["provider"],
+    work: () => Promise<T>,
+    purpose: "read" | "directory" | "mutation" = "read",
+  ) {
+    const generation = this.epoch(provider);
+    const until = this.retryAt(provider, generation);
+    if (until) {
+      if (purpose === "mutation")
+        throw new RejectedWrite("write_deferred", 409, until);
+      throw new ProviderThrottle(until);
+    }
+    try {
+      return await work();
+    } catch (error) {
+      if (this.epoch(provider) === generation) {
+        const retryAt =
+          error instanceof ProviderThrottle || error instanceof RejectedWrite
+            ? error.retryAt
+            : 0;
+        if (retryAt)
+          this.db.run(
+            "INSERT INTO provider_backoff VALUES(?,?,?) ON CONFLICT(provider) DO UPDATE SET until=CASE WHEN generation=excluded.generation THEN max(until,excluded.until) ELSE excluded.until END,generation=excluded.generation",
+            provider,
+            generation,
+            retryAt,
+          );
+        if (
+          error instanceof Fault &&
+          ["invalid_grant", "reauth_required"].includes(error.code)
+        )
+          this.health(provider, "reauth_required");
+        else if (purpose === "directory" || retryAt)
+          this.health(provider, "unavailable");
+      }
+      throw error;
+    }
+  }
   async google() {
     if (!this.refresh)
       this.refresh = this.loadGoogle().finally(() => {
@@ -372,35 +423,15 @@ export class Connections {
     const c = await this.credentials(row);
     if (c.access && (c.expires ?? 0) > Date.now() + 60000)
       return new Google(c.access);
-    const backoff = this.db.one<{ until: number }>(
-      "SELECT until FROM provider_backoff WHERE provider='google' AND generation=?",
-      row.generation,
+    const g = await this.withProvider(
+      "google",
+      () =>
+        this.token({
+          grant_type: "refresh_token",
+          refresh_token: c.refresh ?? "",
+        }),
+      "directory",
     );
-    if (backoff && backoff.until > Date.now())
-      throw new ProviderThrottle(backoff.until);
-    let g: Grant;
-    try {
-      g = await this.token({
-        grant_type: "refresh_token",
-        refresh_token: c.refresh ?? "",
-      });
-    } catch (e) {
-      if (this.row("google")?.generation === row.generation) {
-        this.health(
-          "google",
-          e instanceof Fault && e.code === "invalid_grant"
-            ? "reauth_required"
-            : "unavailable",
-        );
-        if (e instanceof ProviderThrottle)
-          this.db.run(
-            "INSERT INTO provider_backoff VALUES('google',?,?) ON CONFLICT(provider) DO UPDATE SET generation=excluded.generation,until=excluded.until",
-            row.generation,
-            e.retryAt,
-          );
-      }
-      throw e;
-    }
     const secret = await seal(
       this.env.CREDENTIAL_KEY,
       "google:" + row.identity,
@@ -481,6 +512,7 @@ export class Connections {
       )
       .map((r) => ({
         ...r,
+        nextRetry: this.retryAt(r.provider, r.generation) || null,
         sources: (JSON.parse(r.sources) as DirectorySource[]).map(
           ({ id, label, owner, available }) => ({
             id,
@@ -494,9 +526,11 @@ export class Connections {
         ),
       }));
   }
-  async provider(_destination: string): Promise<Provider> {
+  async provider(destination: string): Promise<Provider> {
     if (this.synthetic) return this.mock();
+    const generation = this.epoch("google");
     const google = await this.google();
+    check(this.epoch("google") === generation, "stale_grant", 409);
     return {
       busy: async (range: Interval) => {
         const { file, revision } = this.db.config(),
@@ -507,17 +541,24 @@ export class Connections {
           work: () => Promise<T>,
         ) => {
           try {
-            const result = await work();
+            const result = await this.withProvider(provider, work);
             if (this.db.config().revision === revision)
               this.health(provider, "verified");
             return result;
           } catch (e) {
             if (this.db.config().revision === revision)
-              this.health(provider, "unavailable");
+              this.health(
+                provider,
+                e instanceof Fault && e.code === "reauth_required"
+                  ? "reauth_required"
+                  : "unavailable",
+              );
             throw e;
           }
         };
-        const googleIds = [...new Set([...c.google, c.destination])];
+        const googleIds = [
+          ...new Set([...c.google, c.destination, destination]),
+        ];
         const source = (id: string, complete: boolean) => {
           if (this.db.config().revision === revision)
             this.sourceHealth(id, complete ? "verified" : "unavailable");
@@ -526,13 +567,15 @@ export class Connections {
           const directory: DirectorySource[] = JSON.parse(
             this.row("google")?.sources ?? "[]",
           );
-          if (
-            !directory.some(
-              (s) => s.id === c.destination && s.owner && s.available,
-            )
-          ) {
-            source(c.destination!, false);
-            check(false, "destination_not_owned", 503);
+          for (const required of new Set([c.destination, destination])) {
+            if (
+              !directory.some(
+                (s) => s.id === required && s.owner && s.available,
+              )
+            ) {
+              source(required!, false);
+              check(false, "destination_not_owned", 503);
+            }
           }
           const sources = new Map(
             googleIds.map((id) => [this.external("google", id), id]),
@@ -566,21 +609,33 @@ export class Connections {
         return intervals;
       },
       observe: (i) =>
-        google.observe({
-          ...i,
-          destination: this.external("google", i.destination, true),
-        }),
+        this.withProvider("google", () =>
+          google.observe({
+            ...i,
+            destination: this.external("google", i.destination, true),
+          }),
+        ),
       write: async (k, i) => {
-        const r = this.row("google");
-        check(
-          r && (await this.credentials(r)).write,
-          "write_grant_required",
-          403,
+        let calendar: string;
+        try {
+          const r = this.row("google");
+          check(
+            r &&
+              (await this.credentials(r)).write &&
+              this.epoch("google") === generation,
+            "write_grant_required",
+            403,
+          );
+          calendar = this.external("google", i.destination, true);
+        } catch {
+          // No event request has left this adapter.
+          throw new RejectedWrite("write_rejected", 409);
+        }
+        await this.withProvider(
+          "google",
+          () => google.write(k, { ...i, destination: calendar }),
+          "mutation",
         );
-        await google.write(k, {
-          ...i,
-          destination: this.external("google", i.destination, true),
-        });
       },
     };
   }

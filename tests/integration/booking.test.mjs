@@ -176,6 +176,9 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
       locale: "en",
     },
   };
+  const missing = await send("/status?attempt=" + m.request, undefined, draft);
+  assert.equal(missing.status, 404);
+  assert.equal((await missing.json()).error, "status_unavailable");
   const book = (input, challenge) => send(path, { ...input, challenge }, draft);
   const rejected = await book(m, "proof-one");
   assert.equal(rejected.status, 503);

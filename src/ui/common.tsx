@@ -25,7 +25,7 @@ export function useLanguage(syncDocument = true) {
           (next === "it" ? "/it" : "") +
           (u.pathname.includes("demo") ? "/demo" : "") +
           "/";
-        u.searchParams.delete("lang");
+        u.searchParams.set("lang", next);
       } else u.searchParams.set("lang", next);
       history.replaceState(null, "", u);
     },
@@ -142,7 +142,7 @@ export function Notice({ children }: { children: ReactNode }) {
 export function Home() {
   const [lang, setLang] = useLanguage();
   const t = (a: string, b: string) => tr(lang, a, b);
-  const demo = lang === "it" ? "/it/demo/" : "/demo/";
+  const demo = lang === "it" ? "/it/demo/" : "/demo/?lang=en";
   return (
     <>
       <header className="mast">
