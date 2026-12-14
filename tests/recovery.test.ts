@@ -49,7 +49,15 @@ test("restore preserves uncertain holds in isolation without restoring access, P
   );
   assert.ok(result.quarantined);
   assert.deepEqual(
-    dest.rows("SELECT * FROM audit ORDER BY id"),
+    dest
+      .rows<Record<string, string>>(
+        "SELECT actor,resource,outcome,correlation FROM audit WHERE action='restore'",
+      )
+      .map((row) => Object.values(row)),
+    [["owner", "configuration", "success", String(dest.config().revision)]],
+  );
+  assert.deepEqual(
+    dest.rows("SELECT * FROM audit WHERE action<>'restore' ORDER BY id"),
     db.rows("SELECT * FROM audit ORDER BY id"),
   );
   assert.deepEqual(
@@ -279,6 +287,18 @@ test("restoring a prior snapshot unlinks guest replay data in both isolated form
   }
   await part("import-end");
   for (const copy of snapshots) {
+    const audit = copy.rows<{
+      action: string;
+      actor: string;
+      resource: string;
+      correlation: string;
+    }>("SELECT * FROM audit ORDER BY id");
+    assert.equal(audit.length, db.rows("SELECT id FROM audit").length + 1);
+    const last = audit.at(-1)!;
+    assert.deepEqual(
+      [last.action, last.actor, last.resource, last.correlation],
+      ["restore", "owner", "configuration", String(copy.config().revision)],
+    );
     for (const result of [...failed, uncertain]) {
       const op = copy.one<{
         actor: string;

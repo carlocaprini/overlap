@@ -935,6 +935,19 @@ export class Ledger {
         "active_booking",
         409,
       );
+      if (
+        b.guest === "{}" &&
+        !b.manage &&
+        !b.status &&
+        !b.salt &&
+        !b.meet &&
+        !this.db.one(
+          "SELECT 1 FROM conference WHERE booking=? UNION ALL SELECT 1 FROM sessions WHERE subject=? LIMIT 1",
+          id,
+          id,
+        )
+      )
+        return;
       this.db.run(
         "UPDATE bookings SET guest='{}',manage='',salt='',status='',meet='',version=version+1 WHERE id=?",
         id,

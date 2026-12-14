@@ -962,3 +962,42 @@ test("host review with a ready conference allows a guest to refresh the same app
   ).toBeVisible();
   expect(writes).toBe(0);
 });
+
+for (const lang of ["en", "it"]) {
+  test(
+    "withdrawn invitations and provider outages have distinct recovery in " +
+      lang,
+    async ({ page }) => {
+      const route = "**/api/v1/invites/withdrawn?*";
+      let unavailable = false,
+        lookups = 0;
+      await page.route(route, (r) => {
+        lookups++;
+        return r.fulfill({
+          status: unavailable ? 404 : 503,
+          json: { error: "unavailable" },
+        });
+      });
+      await page.goto("/b/withdrawn?lang=" + lang);
+      const retry = page.getByRole("button", {
+        name: lang === "en" ? "Retry" : "Riprova",
+        exact: true,
+      });
+      await expect(retry).toBeVisible();
+      unavailable = true;
+      await retry.click();
+      await expect(
+        page.getByText(
+          lang === "en"
+            ? /invitation is no longer available/
+            : /invito non è più disponibile/,
+        ),
+      ).toBeVisible();
+      await expect(retry).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: /earliest|primo orario/i }),
+      ).toHaveCount(0);
+      expect(lookups).toBe(2);
+    },
+  );
+}

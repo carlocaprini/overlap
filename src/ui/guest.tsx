@@ -284,6 +284,15 @@ export function Guest({
       (selected || choicesHeading.current)?.focus();
     }
   }, [details, start]);
+  function unavailableInvitation() {
+    setInvitationReady(false);
+    setRecovering(false);
+    setInvite(null);
+    setTimes([]);
+    setDetails(false);
+    setStart(null);
+    setError("invitation_unavailable");
+  }
   const act = async (fn: () => Promise<void>) => {
     if (inflight.current) return;
     inflight.current = true;
@@ -292,6 +301,22 @@ export function Guest({
     try {
       await fn();
     } catch (e) {
+      if (
+        !manage &&
+        !statusPage &&
+        !demo &&
+        !moving &&
+        e instanceof ApiError &&
+        e.status === 404 &&
+        e.code === "unavailable"
+      ) {
+        sessionStorage.removeItem("overlap.attempt.path." + request.current);
+        sessionStorage.removeItem("overlap.attempt.id");
+        sessionStorage.removeItem("overlap.attempt.link");
+        request.current = "";
+        unavailableInvitation();
+        return;
+      }
       if (pendingChange.current) setCheckingChange(true);
       if (invite?.siteKey) {
         setChallenge("");
@@ -471,7 +496,13 @@ export function Guest({
           request.current = pending;
         }
       }
-      const inv = await api<Invite>(base + "?lang=" + lang);
+      const inv = await api<Invite>(base + "?lang=" + lang).catch(
+        (cause: unknown) => {
+          if (cause instanceof ApiError && cause.status === 404)
+            throw new ApiError("invitation_unavailable", 404);
+          throw cause;
+        },
+      );
       if (live) {
         setInvite(inv);
         setInvitationReady(true);
@@ -480,7 +511,13 @@ export function Guest({
       }
     }
     void load().catch((e) => {
-      if (live) setError(e instanceof ApiError ? e.code : "unavailable");
+      if (live) {
+        if (e instanceof ApiError && e.code === "invitation_unavailable") {
+          unavailableInvitation();
+          return;
+        }
+        setError(e instanceof ApiError ? e.code : "unavailable");
+      }
     });
     return () => {
       live = false;
@@ -575,7 +612,9 @@ export function Guest({
       .catch((e) => {
         if (live) {
           setTimes([]);
-          setError(e instanceof ApiError ? e.code : "unavailable");
+          if (!moving && e instanceof ApiError && e.status === 404) {
+            unavailableInvitation();
+          } else setError(e instanceof ApiError ? e.code : "unavailable");
         }
       })
       .finally(() => {
@@ -639,32 +678,37 @@ export function Guest({
           "We cannot check your booking right now.",
           "Al momento non possiamo verificare la prenotazione.",
         )
-      : error === "booking_unavailable" || error === "unavailable"
+      : error === "invitation_unavailable"
         ? t(
-            "We cannot verify availability right now. Try again shortly.",
-            "Al momento non possiamo verificare la disponibilità. Riprova tra poco.",
+            "This invitation is no longer available. Ask the host for a current link.",
+            "Questo invito non è più disponibile. Chiedi un link aggiornato all’organizzatore.",
           )
-        : error === "paused"
-          ? t("Booking is paused.", "Le prenotazioni sono sospese.")
-          : error === "slot_changed" || error === "stale_revision"
-            ? t(
-                "That time changed. Choose an available time again.",
-                "La disponibilità è cambiata. Scegli un nuovo orario.",
-              )
-            : error === "unauthorized"
+        : error === "booking_unavailable" || error === "unavailable"
+          ? t(
+              "We cannot verify availability right now. Try again shortly.",
+              "Al momento non possiamo verificare la disponibilità. Riprova tra poco.",
+            )
+          : error === "paused"
+            ? t("Booking is paused.", "Le prenotazioni sono sospese.")
+            : error === "slot_changed" || error === "stale_revision"
               ? t(
-                  "Open the management link from your invitation.",
-                  "Apri il link di gestione dal tuo invito.",
+                  "That time changed. Choose an available time again.",
+                  "La disponibilità è cambiata. Scegli un nuovo orario.",
                 )
-              : error.startsWith("challenge")
+              : error === "unauthorized"
                 ? t(
-                    "Complete the verification and retry.",
-                    "Completa la verifica e riprova.",
+                    "Open the management link from your invitation.",
+                    "Apri il link di gestione dal tuo invito.",
                   )
-                : t(
-                    "This request is unavailable. Try again shortly.",
-                    "Richiesta non disponibile. Riprova tra poco.",
-                  );
+                : error.startsWith("challenge")
+                  ? t(
+                      "Complete the verification and retry.",
+                      "Completa la verifica e riprova.",
+                    )
+                  : t(
+                      "This request is unavailable. Try again shortly.",
+                      "Richiesta non disponibile. Riprova tra poco.",
+                    );
   const choose = (value: number) => {
     setStale(false);
     setStart(value);
@@ -942,18 +986,19 @@ export function Guest({
           {error && (
             <Notice>
               {showError()}{" "}
-              {!(manage && error === "unauthorized" && !fragment.current) && (
-                <button
-                  disabled={busy}
-                  onClick={() =>
-                    pendingChange.current
-                      ? void act(recoverChange)
-                      : setAttempt((a) => a + 1)
-                  }
-                >
-                  {t("Retry", "Riprova")}
-                </button>
-              )}
+              {error !== "invitation_unavailable" &&
+                !(manage && error === "unauthorized" && !fragment.current) && (
+                  <button
+                    disabled={busy}
+                    onClick={() =>
+                      pendingChange.current
+                        ? void act(recoverChange)
+                        : setAttempt((a) => a + 1)
+                    }
+                  >
+                    {t("Retry", "Riprova")}
+                  </button>
+                )}
             </Notice>
           )}
           {checkingChange ? null : (statusPage || manage || recovering) &&

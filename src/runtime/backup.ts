@@ -97,6 +97,14 @@ export async function backupOperation(
         );
       }
     }
+    if (backup.snapshot.audit)
+      db.audit(
+        "owner",
+        "restore",
+        "configuration",
+        "success",
+        String(db.config().revision),
+      );
     db.pruneDestinations();
     db.run("DELETE FROM grants");
     db.run("UPDATE tokens SET revoked=1");

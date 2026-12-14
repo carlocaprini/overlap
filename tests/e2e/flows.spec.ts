@@ -99,8 +99,37 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   await post("config", { revision: st.revision, dry: true, file });
   await post("config", { revision: st.revision, dry: false, file });
   st = await state();
-  const share = "/b/" + st.links[0].key + "/demo",
-    html = await (await req.get(share + "?lang=it")).text();
+  const share = "/b/" + st.links[0].key + "/demo";
+  const robots = await req.get("/robots.txt");
+  expect(robots.status()).toBe(200);
+  const policy = await robots.text();
+  expect(policy.match(/^User-agent:.+$/gim)).toEqual(["User-agent: *"]);
+  const blocked = [...policy.matchAll(/^Disallow:\s*(\/[^\s]*)\s*$/gim)].map(
+    (match) => match[1],
+  );
+  const permitted = (url: string) =>
+    !blocked.some((prefix) => new URL(url, origin).pathname.startsWith(prefix));
+  for (const route of [
+    "/admin",
+    "/api/v1/admin/state",
+    "/manage",
+    "/status",
+    "/mcp",
+  ])
+    expect(permitted(route)).toBe(false);
+  const crawlerGet = async (url: string) => {
+    expect(permitted(url)).toBe(true);
+    const response = await req.get(url);
+    expect(response.headers()["x-robots-tag"]).toContain("noindex");
+    return response;
+  };
+  const html = await (await crawlerGet(share + "?lang=it")).text();
+  const previewUrl = html
+    .match(/property="og:image" content="([^"]+)"/)![1]
+    .replaceAll("&amp;", "&");
+  expect((await crawlerGet(previewUrl)).headers()["content-type"]).toBe(
+    "image/png",
+  );
   expect(html).toContain('property="og:title" content="Consulenza"');
   expect(html).not.toContain("fixture");
   const missing = await req.get("/b/unavailable?lang=it");

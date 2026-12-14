@@ -171,6 +171,9 @@ test("publication resumes only the exact tested upload and refuses inherited rel
     TURNSTILE_SECRET: random(),
   };
   const secrets = JSON.stringify(credentials);
+  let missingStatus = 404,
+    missingCode = 10090;
+  const missingCodes = new Set<number>();
   let privatePath = "",
     installedToken = "";
   const comments: { user: { id: number; type: string }; body: string }[] = [];
@@ -179,6 +182,22 @@ test("publication resumes only the exact tested upload and refuses inherited rel
     "fetch",
     async (raw: string, init?: RequestInit) => {
       const u = new URL(raw);
+      if (
+        !active &&
+        u.hostname === "api.cloudflare.com" &&
+        (u.pathname.endsWith("/deployments") ||
+          u.pathname.endsWith("/versions"))
+      ) {
+        const code =
+          u.pathname.endsWith("/versions") && missingCode === 10090
+            ? 10007
+            : missingCode;
+        missingCodes.add(code);
+        return Response.json(
+          { success: false, errors: [{ code }] },
+          { status: missingStatus },
+        );
+      }
       if (
         u.hostname === "api.cloudflare.com" &&
         u.pathname.endsWith("/deployments")
@@ -318,6 +337,17 @@ test("publication resumes only the exact tested upload and refuses inherited rel
       root,
       run,
     });
+  for (const [status, code] of [
+    [404, 12345],
+    [403, 10090],
+  ]) {
+    missingStatus = status;
+    missingCode = code;
+    await assert.rejects(attempt(), /Cannot verify Cloudflare version state/);
+    assert.deepEqual([uploads, tags, releases], [0, 0, 0]);
+  }
+  missingStatus = 404;
+  missingCode = 10090;
   for (const invalid of [
     "",
     "{}",
@@ -331,6 +361,7 @@ test("publication resumes only the exact tested upload and refuses inherited rel
   assert.equal(comments.length, 0);
   await assert.rejects(attempt(), /receipt unavailable/);
   assert.equal(existsSync(privatePath), false);
+  assert.ok(missingCodes.has(10007) && missingCodes.has(10090));
   assert.equal(comments.length, 1);
   assert.equal(uploads, 1);
   main = "b".repeat(40);

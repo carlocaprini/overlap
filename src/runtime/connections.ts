@@ -66,6 +66,10 @@ type Grant = {
 };
 export class Connections {
   refresh?: Promise<Google>;
+  // Reads can finish out of order. An earlier success cannot clear newer permission evidence.
+  private observationOrder = 0;
+  private sourceObservations = new Map<string, number>();
+  private providerObservations = new Map<string, number>();
   constructor(
     public db: Store,
     public env: Settings,
@@ -552,6 +556,11 @@ export class Connections {
       if (provider === "google")
         check(!this.requiresWriteGrant(), "destination_dependencies", 409);
       this.advance(provider);
+      const old = this.row(provider);
+      for (const source of JSON.parse(
+        old?.sources ?? "[]",
+      ) as DirectorySource[])
+        this.sourceObservations.delete(source.id);
       this.db.run("DELETE FROM connections WHERE provider=?", provider);
       this.db.run("DELETE FROM connection_success WHERE provider=?", provider);
       if (provider === "google") this.db.pruneDestinations();
@@ -627,6 +636,7 @@ export class Connections {
           c = file.host.calendars;
         check(c.destination, "unavailable", 503);
         const failures = new Set<string>();
+        const observation = ++this.observationOrder;
         const tracked = async <T>(
           provider: "google" | "icloud",
           work: () => Promise<T>,
@@ -634,7 +644,7 @@ export class Connections {
           try {
             const result = await this.withProvider(provider, work);
             if (this.db.config().revision === revision)
-              this.health(provider, "verified");
+              this.health(provider, "verified", observation);
             return result;
           } catch (e) {
             if (this.db.config().revision === revision) {
@@ -662,6 +672,7 @@ export class Connections {
                         ].includes(e.code)
                       ? "permission_lost"
                       : "unavailable",
+                  observation,
                 );
             }
             throw e;
@@ -673,7 +684,11 @@ export class Connections {
         const source = (id: string, complete: boolean) => {
           if (!complete) failures.add(id);
           if (this.db.config().revision === revision)
-            this.sourceHealth(id, complete ? "verified" : "unavailable");
+            this.sourceHealth(
+              id,
+              complete ? "verified" : "unavailable",
+              observation,
+            );
         };
         const intervals = await tracked("google", async () => {
           const directory: DirectorySource[] = JSON.parse(
@@ -702,7 +717,7 @@ export class Connections {
               );
               if (!owns) {
                 failures.add(required!);
-                this.sourceHealth(required!, "permission_lost");
+                this.sourceHealth(required!, "permission_lost", observation);
                 throw new Fault(
                   entry.writeDenied
                     ? "destination_permission_lost"
@@ -784,7 +799,13 @@ export class Connections {
       },
     };
   }
-  sourceHealth(id: string, health: string) {
+  sourceHealth(
+    id: string,
+    health: string,
+    observation = ++this.observationOrder,
+  ) {
+    if (observation < (this.sourceObservations.get(id) ?? 0)) return;
+    this.sourceObservations.set(id, observation);
     this.db.run(
       "INSERT INTO source_health VALUES(?,?,?,?) ON CONFLICT(source) DO UPDATE SET health=excluded.health,checked=excluded.checked,last_success=coalesce(excluded.last_success,source_health.last_success)",
       id,
@@ -793,7 +814,13 @@ export class Connections {
       health === "verified" ? Date.now() : null,
     );
   }
-  health(provider: "google" | "icloud", health: string) {
+  health(
+    provider: "google" | "icloud",
+    health: string,
+    observation = ++this.observationOrder,
+  ) {
+    if (observation < (this.providerObservations.get(provider) ?? 0)) return;
+    this.providerObservations.set(provider, observation);
     if (
       health !== "verified" &&
       (provider === "google" ||

@@ -40,4 +40,6 @@ Guest create replays are scoped to their original draft session. After contact r
 
 Activity records the affected resource and request reference for link edits. Booking changes record prepared and dispatched intent, the first pending observation with its sanitized diagnosis, and the final outcome. A cancelled event with the matching event, booking and operation identifiers can settle an interrupted creation as cancelled. An absent event or an unmarked tombstone keeps the uncertain reservation protected.
 
+The restored activity history includes the importing owner’s successful restore and its local configuration revision. Repeating guest-data removal on an already-redacted appointment leaves the booking version and activity history intact.
+
 An isolated restore discards guest replay fingerprints and actor identifiers together with contact and capability data. It preserves operation IDs, holds and review state for investigation.

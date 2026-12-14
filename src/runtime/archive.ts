@@ -318,6 +318,13 @@ export async function archivePart(
       db.run("DELETE FROM grants");
       db.run("UPDATE tokens SET revoked=1");
       db.run("DELETE FROM sessions WHERE kind<>'owner'");
+      db.audit(
+        "owner",
+        "restore",
+        "configuration",
+        "success",
+        String(db.config().revision),
+      );
       db.pruneDestinations();
       db.run("CREATE TABLE restore_quarantine(created INTEGER NOT NULL)");
       db.run("INSERT INTO restore_quarantine VALUES(?)", Date.now());

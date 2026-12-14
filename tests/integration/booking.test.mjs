@@ -513,6 +513,22 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
     (await operationLog()).map((r) => r.outcome),
     ["cancelled", "pending", "intent", "prepared"],
   );
+  const redact = () => json("/admin/redact", { id: receipt.id }, owner);
+  await redact();
+  const versionAfterRemoval = (await storedState(receipt.id)).version;
+  await redact();
+  assert.equal((await storedState(receipt.id)).version, versionAfterRemoval);
+  const removals = await json(
+    "/admin/activity?action=redact",
+    undefined,
+    owner,
+  );
+  assert.deepEqual(
+    removals
+      .filter((row) => row.resource === receipt.id)
+      .map((row) => row.outcome),
+    ["success"],
+  );
   conditionalCancellation = true;
   const rejectedChange = {
     id: laterBooking,

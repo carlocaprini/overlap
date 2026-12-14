@@ -262,7 +262,13 @@ export async function publish({
       signal: AbortSignal.timeout(10000),
     });
     const data = await response.json();
-    if (response.status === 404 && data.errors?.some((e) => e.code === 10007))
+    if (
+      response.status === 404 &&
+      data.success === false &&
+      Array.isArray(data.errors) &&
+      data.errors.length &&
+      data.errors.every((e) => [10007, 10090].includes(e.code))
+    )
       return null;
     if (!response.ok || !data.success)
       throw Error("Cannot verify Cloudflare version state");

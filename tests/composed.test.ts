@@ -1,3 +1,4 @@
+import { catalog } from "../src/mcp/tools";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fixture } from "./support";
@@ -75,6 +76,7 @@ test("selected Google and Apple sources protect display and commit; historical d
         .replaceAll(":", "")
         .replace(".000", "");
   let directoryGate: (() => Promise<void>) | undefined;
+  let firstFreeBusy: (() => Promise<void>) | undefined;
   let blockApple: (() => Promise<void>) | undefined;
   let appleCalls = 0,
     appleMode = "free",
@@ -157,6 +159,9 @@ test("selected Google and Apple sources protect display and commit; historical d
       return page;
     }
     if (u.pathname.endsWith("/freeBusy")) {
+      const wait = firstFreeBusy;
+      firstFreeBusy = undefined;
+      await wait?.();
       const body = JSON.parse(String(init.body));
       const requested = body.items.map((v: { id: string }) => v.id).sort();
       if (switched)
@@ -379,6 +384,19 @@ test("selected Google and Apple sources protect display and commit; historical d
   );
   await secondDirectory;
   await directoryStarted;
+  let enteredDisplay!: () => void, releaseDisplay!: () => void;
+  const displayStarted = new Promise<void>(
+    (resolve) => (enteredDisplay = resolve),
+  );
+  const displayReply = new Promise<void>(
+    (resolve) => (releaseDisplay = resolve),
+  );
+  firstFreeBusy = async () => {
+    enteredDisplay();
+    await displayReply;
+  };
+  const display = ledger.available(id, [start - 1, start + 2]);
+  await displayStarted;
   denyWrite = true;
   ownsDestination = false;
   const denied = await ledger.submit(
@@ -388,6 +406,55 @@ test("selected Google and Apple sources protect display and commit; historical d
     ok,
   );
   assert.equal(denied.phase, "failed");
+  const defaultHealth = async () =>
+    (await catalog(
+      db,
+      service,
+      ledger,
+      { id: "owner", allow: ok },
+      env.PUBLIC_ORIGIN,
+    ).get_integration_health.call({})) as {
+      provider: string;
+      health: string;
+      lastSuccess: number;
+      sources: { id: string; health: string; lastSuccess: number }[];
+    }[];
+  const requiredHealth = async () => {
+    const owner = service.list().find((row) => row.provider === "google")!;
+    const agent = (await defaultHealth()).find(
+      (row) => row.provider === "google",
+    )!;
+    const calendar = file.host.calendars.destination;
+    const ownerSource = owner.sources.find((source) => source.id === calendar)!;
+    const agentSource = agent.sources.find((source) => source.id === calendar)!;
+    assert.deepEqual(
+      [
+        agent.health,
+        agent.lastSuccess,
+        agentSource.health,
+        agentSource.lastSuccess,
+      ],
+      [
+        owner.health,
+        owner.lastSuccess,
+        ownerSource.health,
+        ownerSource.lastSuccess,
+      ],
+    );
+    return [
+      owner.health,
+      owner.lastSuccess,
+      ownerSource.health,
+      ownerSource.lastSuccess,
+    ];
+  };
+  const atDenial = await requiredHealth();
+  assert.equal(atDenial[0], "permission_lost");
+  assert.equal(atDenial[2], "permission_lost");
+  now += 1000;
+  releaseDisplay();
+  await assert.rejects(display, /stale_revision/);
+  assert.deepEqual(await requiredHealth(), atDenial);
   releaseResponse();
   await Promise.all([
     assert.rejects(oldDirectory, /stale_grant/),
@@ -410,6 +477,7 @@ test("selected Google and Apple sources protect display and commit; historical d
   ownsDestination = true;
   denyWrite = false;
   assert.deepEqual((await ledger.available(id, range)).slots, [start]);
+  assert.deepEqual(await requiredHealth(), ["verified", now, "verified", now]);
   const created = await ledger.submit(
     { ...m, request: crypto.randomUUID() },
     "guest",
