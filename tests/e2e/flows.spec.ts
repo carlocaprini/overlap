@@ -95,6 +95,11 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   config.enabled = true;
   config.text.en.title = "Design consultation";
   config.text.it.title = "Consulenza";
+  config.theme.preset = "plum";
+  config.text.it.welcome = "Incontro in studio";
+  config.text.en.welcome = "Studio appointment";
+  config.text.it.description = "Ingresso dal cortile";
+  config.text.en.description = "Use the courtyard entrance";
   file.links[0].config = config;
   await post("config", { revision: st.revision, dry: true, file });
   await post("config", { revision: st.revision, dry: false, file });
@@ -203,6 +208,39 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
     firstManagement = await guest
       .getByRole("link", { name: "Manage booking" })
       .getAttribute("href");
+  await guest.getByRole("combobox", { name: "Language" }).selectOption("it");
+  const checkItalianReceipt = async () => {
+    await expect(guest.locator(".guest-shell")).toHaveAttribute(
+      "data-preset",
+      "plum",
+    );
+    await expect(
+      guest.getByRole("heading", { name: "Consulenza", exact: true }),
+    ).toBeVisible();
+    await expect(guest.locator(".wide-welcome")).toContainText(
+      "Incontro in studio",
+    );
+    await expect(guest.locator(".wide-welcome")).toContainText(
+      "Ingresso dal cortile",
+    );
+    await expect(guest.locator(".invite-panel")).not.toContainText(
+      "Studio appointment",
+    );
+  };
+  await checkItalianReceipt();
+  const nextFile = await (await req.get("/api/v1/admin/export")).json();
+  nextFile.links[0].config.text.it.title = "Nuova consulenza";
+  nextFile.links[0].config.theme.preset = "apricot";
+  await post("config", {
+    revision: (await state()).revision,
+    dry: false,
+    file: nextFile,
+  });
+  await guest.reload();
+  await checkItalianReceipt();
+  await guest.getByRole("link", { name: "Gestisci prenotazione" }).click();
+  await checkItalianReceipt();
+  await guest.goto(firstUrl);
   const second = await ctx.newPage();
   await second.goto(share + "?lang=en");
   await second.getByRole("button", { name: /Pick earliest time/ }).click();

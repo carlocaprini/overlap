@@ -1,4 +1,9 @@
-import { type Locale, translate, zone, locale } from "../domain/config";
+import {
+  type Locale,
+  bookingPresentation,
+  zone,
+  locale,
+} from "../domain/config";
 import {
   slots,
   horizonEnd,
@@ -321,10 +326,9 @@ export class Ledger {
           file.host.calendars.destination,
           id.replace(/-/g, ""),
           JSON.stringify(m.guest),
-          JSON.stringify({
-            name: file.host.profile.name,
-            title: translate(link, m.guest.locale).title,
-          }),
+          JSON.stringify(
+            bookingPresentation(link, file.host.profile.name, m.guest.locale),
+          ),
           salt,
           manageHash,
           statusHash,

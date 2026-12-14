@@ -355,6 +355,7 @@ footer .brand {
   background: var(--surface);
 }
 .invite-panel {
+  --focus: currentColor;
   align-self: start;
   background: var(--tint);
 }

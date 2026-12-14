@@ -351,6 +351,7 @@ export class HostObject extends DurableObject<Env> {
         req,
         catalog(this.db, this.connections, this.ledger, actor, url.origin),
         JSON.parse(current.scopes),
+        this.env.RELEASE_VERSION || "0.0.0-local",
       );
       const response = new Response(result.body, result);
       response.headers.set("Cache-Control", "no-store");

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Temporal } from "@js-temporal/polyfill";
 import {
+  bookingPresentation,
   defaultLink,
   emptyConfig,
   localDate,
@@ -49,7 +50,15 @@ interface Receipt {
   csrf: string;
   revision: number;
   operation?: { id?: string; kind: string; phase: string; error?: string };
-  presentation?: { name: string; title: string };
+  presentation?: {
+    name: string;
+    title: string;
+    theme?: Link["theme"];
+    localized?: Record<
+      Locale,
+      Pick<Invite, "title" | "description" | "welcome">
+    >;
+  };
 }
 type GuestChange = {
   kind: "move" | "cancel";
@@ -388,10 +397,19 @@ export function Guest({
     });
   const label = (ms: number) =>
     fmt(ms, { weekday: "long", month: "short", day: "numeric" });
+  const presentation = receipt?.presentation;
+  // Older bookings contain the original title and host name only.
+  const copy = presentation
+    ? (presentation.localized?.[lang] ?? {
+        title: presentation.title,
+        welcome: "",
+        description: "",
+      })
+    : invite;
+  const title = copy?.title || t("Your appointment", "Il tuo appuntamento");
   useEffect(() => {
-    if (preview) return;
-    document.title = (invite?.title || "Overlap") + " · Overlap";
-  }, [invite, preview]);
+    if (!preview) document.title = title + " · Overlap";
+  }, [title, preview]);
   useEffect(() => {
     let live = true;
     function failedAttempt(r: Receipt) {
@@ -802,7 +820,7 @@ export function Guest({
         meet: "",
         csrf: "",
         revision: 1,
-        presentation: { name: "Studio Loop", title: i?.title ?? "" },
+        presentation: bookingPresentation(sample, "Studio Loop", lang),
       });
       setFresh(true);
       setMoving(false);
@@ -938,7 +956,7 @@ export function Guest({
       <GuestRegion
         lang={lang}
         className="guest-shell"
-        data-preset={invite?.theme}
+        data-preset={presentation?.theme?.preset ?? invite?.theme}
         aria-label={
           preview ? t("Invitation preview", "Anteprima invito") : undefined
         }
@@ -952,29 +970,23 @@ export function Guest({
                 : t("Interactive demo", "Demo interattiva")}
             </span>
           )}
-          <h1>
-            {invite?.title ||
-              receipt?.presentation?.title ||
-              t("Your appointment", "Il tuo appuntamento")}
-          </h1>
-          {(invite?.welcome || invite?.description) && (
+          <h1>{title}</h1>
+          {(copy?.welcome || copy?.description) && (
             <>
               <div className="wide-welcome">
-                {invite.welcome && <p>{invite.welcome}</p>}
-                {invite.description &&
-                  invite.description !== invite.welcome && (
-                    <p>{invite.description}</p>
-                  )}
+                {copy.welcome && <p>{copy.welcome}</p>}
+                {copy.description && copy.description !== copy.welcome && (
+                  <p>{copy.description}</p>
+                )}
               </div>
               <details className="compact-welcome">
                 <summary>
                   {t("Invitation details", "Dettagli dell’invito")}
                 </summary>
-                {invite.welcome && <p>{invite.welcome}</p>}
-                {invite.description &&
-                  invite.description !== invite.welcome && (
-                    <p>{invite.description}</p>
-                  )}
+                {copy.welcome && <p>{copy.welcome}</p>}
+                {copy.description && copy.description !== copy.welcome && (
+                  <p>{copy.description}</p>
+                )}
               </details>
             </>
           )}
@@ -982,15 +994,12 @@ export function Guest({
             <div>
               <dt>{t("Host", "Organizzatore")}</dt>
               <dd>
-                {previewHost ||
-                  invite?.host ||
-                  receipt?.presentation?.name ||
-                  "—"}
+                {previewHost || presentation?.name || invite?.host || "—"}
               </dd>
             </div>
             <div>
               <dt>{t("Duration", "Durata")}</dt>
-              <dd>{invite?.duration ?? receipt?.duration ?? "—"} min</dd>
+              <dd>{receipt?.duration ?? invite?.duration ?? "—"} min</dd>
             </div>
             <div>
               <dt>{t("Where", "Dove")}</dt>

@@ -1,8 +1,8 @@
 import { test, expect, type Locator } from "@playwright/test";
 import { emptyConfig } from "../../src/domain/config";
 import AxeBuilder from "@axe-core/playwright";
-async function controlContrast(control: Locator) {
-  return control.evaluate((el) => {
+async function controlContrast(control: Locator, outline = false) {
+  return control.evaluate((el, outline) => {
     const luminance = (rgb: string) => {
       const [r, g, b] = rgb
         .match(/\d+/g)!
@@ -12,10 +12,14 @@ async function controlContrast(control: Locator) {
       return 0.2126 * r + 0.7152 * g + 0.0722 * b;
     };
     const css = getComputedStyle(el),
-      a = luminance(css.backgroundColor),
-      b = luminance(css.borderTopColor);
+      a = luminance(
+        outline
+          ? getComputedStyle(el.closest(".invite-panel")!).backgroundColor
+          : css.backgroundColor,
+      ),
+      b = luminance(outline ? css.outlineColor : css.borderTopColor);
     return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-  });
+  }, outline);
 }
 for (const config of [
   { width: 1280, lang: "en", mode: "light" },
@@ -129,6 +133,9 @@ for (const [state, phase, conference] of [
               ? "Prenotazione confermata"
               : "Prenotazione annullata",
       }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Consultation", exact: true }),
     ).toBeVisible();
     expect(await page.locator(".converge").count()).toBe(0);
     if (conference === "failed")
@@ -1240,3 +1247,43 @@ for (const error of ["booking_unavailable", "slot_changed"]) {
     },
   );
 }
+
+test("the keyboard disclosure has a visible contrasting outline on every invitation preset", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 840 });
+  let theme = "indigo";
+  await page.route("**/api/v1/invites/focus?*", (r) =>
+    r.fulfill({
+      json: {
+        id: "example",
+        title: "Studio",
+        host: "Studio Loop",
+        welcome: "Welcome to the studio",
+        duration: 30,
+        revision: 1,
+        horizon: 1,
+        theme,
+      },
+    }),
+  );
+  await page.route("**/api/v1/invites/focus/slots?*", (r) =>
+    r.fulfill({ json: { slots: [], revision: 1 } }),
+  );
+  for (const mode of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: mode });
+    for (theme of ["indigo", "plum", "apricot", "raspberry"]) {
+      await page.goto("/b/focus?lang=en");
+      const summary = page.locator(".compact-welcome summary");
+      await expect(summary).toBeVisible();
+      await page.getByRole("combobox", { name: "Theme" }).focus();
+      await page.keyboard.press("Tab");
+      await expect(summary).toBeFocused();
+      await expect(summary).toHaveCSS("outline-style", "solid");
+      expect(
+        await controlContrast(summary, true),
+        theme + " " + mode,
+      ).toBeGreaterThanOrEqual(3);
+    }
+  }
+});

@@ -59,6 +59,10 @@ test("owner bootstrap, CSRF, all independent token scopes, rotation and revocati
         requestInit: { headers: { Authorization: "Bearer " + token.secret } },
       }),
     );
+    expect(client.getServerVersion()).toEqual({
+      name: "overlap",
+      version: "0.0.0-local",
+    });
     const descriptors = (await client.listTools()).tools;
     const names = descriptors.map((t) => t.name);
     expect(descriptors.every((d) => d.outputSchema?.type === "object")).toBe(

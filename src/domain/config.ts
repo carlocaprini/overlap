@@ -212,6 +212,24 @@ export function translate(link: Link, lang: Locale) {
     imageAlt: local.imageAlt || local.title || copy.imageAlt || copy.title,
   };
 }
+// Keep the event title in its original booking language for later provider operations.
+export function bookingPresentation(
+  link: Link,
+  name: string,
+  language: Locale,
+) {
+  function copy(lang: Locale) {
+    const { title, welcome, description } = translate(link, lang);
+    return { title, welcome, description };
+  }
+  const localized = { en: copy("en"), it: copy("it") };
+  return {
+    name,
+    title: localized[language].title,
+    localized,
+    theme: link.theme,
+  };
+}
 export function mergePatch(original: unknown, patch: unknown): unknown {
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) return patch;
   const merged: Record<string, unknown> = Object.assign(

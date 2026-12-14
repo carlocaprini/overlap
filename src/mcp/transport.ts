@@ -11,6 +11,7 @@ export async function mcp(
   request: Request,
   tools: ReturnType<typeof catalog>,
   allowed: Scope[],
+  version: string,
 ) {
   if (request.method !== "POST")
     return new Response(null, { status: 405, headers: { Allow: "POST" } });
@@ -18,7 +19,7 @@ export async function mcp(
   const structured =
     (request.headers.get("MCP-Protocol-Version") ?? "") >= "2025-06-18";
   const server = new Server(
-    { name: "overlap", version: "1.0.0" },
+    { name: "overlap", version },
     { capabilities: { tools: {} } },
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({

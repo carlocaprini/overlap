@@ -172,3 +172,117 @@ test("overlapping same-specificity overrides fail validation", () => {
   ];
   assert.equal(fileSchema.safeParse(f).success, false);
 });
+
+test("seeded busy and capacity restrictions agree with a UTC oracle and cannot add slots", () => {
+  const now = ms("2026-06-07T00:00Z"); // Sunday and Monday straddle two ISO weeks.
+  const dayNumber = (start: number) => Math.floor(start / day);
+  const isoWeek = (start: number) => Math.floor((dayNumber(start) + 3) / 7);
+  const interval = fc.record({
+    offset: fc.integer({ min: 0, max: 1 }),
+    minute: fc.integer({ min: 510, max: 890 }),
+    length: fc.integer({ min: 1, max: 90 }),
+  });
+  const held = fc.record({
+    offset: fc.integer({ min: -1, max: 1 }),
+    minute: fc.integer({ min: 510, max: 890 }),
+    duration: fc.constantFrom(15, 30, 45),
+    other: fc.boolean(),
+  });
+  fc.assert(
+    fc.property(
+      fc.array(interval, { maxLength: 4 }),
+      interval,
+      fc.array(held, { minLength: 1, maxLength: 6 }),
+      fc.boolean(),
+      fc.constantFrom("dayCount", "weekCount", "dayMinutes", "weekMinutes"),
+      fc.integer({ min: 1, max: 6 }),
+      fc.integer({ min: 1, max: 4 }),
+      (original, extra, reservations, global, field, units, difference) => {
+        const { host, l } = setup();
+        l.duration = 30;
+        l.step = 15;
+        l.before = 5;
+        l.after = 5;
+        const toInterval = (v: typeof extra): [number, number] => {
+          const start = now + v.offset * day + v.minute * MIN;
+          return [start, start + v.length * MIN];
+        };
+        const busy = original.map(toInterval);
+        const expanded = [...busy, toInterval(extra)];
+        const holds: Hold[] = reservations.map((r, i) => ({
+          booking: String(i),
+          link: r.other ? "other" : "selected",
+          start: now + r.offset * day + r.minute * MIN,
+          duration: r.duration,
+          before: 5,
+          after: 5,
+        }));
+        const tighter = units * (field.endsWith("Minutes") ? 30 : 1);
+        const looser =
+          tighter + difference * (field.endsWith("Minutes") ? 30 : 1);
+        const limits = global ? host.schedule.limits : l.schedule.limits;
+        // The opposite scope stays constrained as the selected limit changes.
+        (global ? l : host).schedule.limits.dayCount = 3;
+        function oracle(intervals: [number, number][], cap: number) {
+          const result: number[] = [];
+          for (const date of [now, now + day]) {
+            const period = field.startsWith("week") ? isoWeek : dayNumber;
+            const relevant = holds.filter(
+              (h) =>
+                (global || h.link === "selected") &&
+                period(h.start) === period(date),
+            );
+            const otherScopeDay = holds.filter(
+              (h) =>
+                (!global || h.link === "selected") &&
+                dayNumber(h.start) === dayNumber(date),
+            );
+            if (otherScopeDay.length + 1 > 3) continue;
+            const usage = field.endsWith("Minutes")
+              ? 30 + relevant.reduce((n, h) => n + h.duration, 0)
+              : 1 + relevant.length;
+            if (usage > cap) continue;
+            for (let offset = 540; offset < 900; offset += 15) {
+              if (offset - 5 < 540 || offset + 35 > 900) continue;
+              const start = date + offset * MIN,
+                a = start - 5 * MIN,
+                b = start + 35 * MIN;
+              if (intervals.some(([from, to]) => a < to && from < b)) continue;
+              if (
+                holds.some(
+                  (h) =>
+                    a < h.start + (h.duration + 5) * MIN &&
+                    h.start - 5 * MIN < b,
+                )
+              )
+                continue;
+              result.push(start);
+            }
+          }
+          return result;
+        }
+        function evaluate(intervals: [number, number][], cap: number) {
+          limits[field] = cap;
+          const actual = slots(
+            host,
+            l,
+            "selected",
+            now,
+            [now, now + 2 * day],
+            intervals,
+            holds,
+          );
+          assert.deepEqual(actual, oracle(intervals, cap));
+          assert.equal(new Set(actual).size, actual.length);
+          return new Set(actual);
+        }
+        const baseline = evaluate(busy, looser);
+        for (const value of evaluate(expanded, looser))
+          assert.ok(baseline.has(value));
+        for (const value of evaluate(busy, tighter))
+          assert.ok(baseline.has(value));
+      },
+    ),
+    { seed: 309751, numRuns: 160 },
+  );
+});
