@@ -16,6 +16,7 @@ import { mcp } from "../mcp/transport";
 import { Store, type SQL } from "./db";
 import {
   bounded,
+  canonical,
   check,
   digest,
   Fault,
@@ -94,6 +95,10 @@ export class HostObject extends DurableObject<Env> {
   db: Store;
   connections: Connections;
   ledger: Ledger;
+  private pendingCreates = new Map<
+    string,
+    { intent: string; result: ReturnType<Ledger["submit"]> }
+  >();
   passwordGate = new PasswordGate();
   cards = new Map<string, Uint8Array<ArrayBuffer>>();
   constructor(ctx: DurableObjectState, env: Env) {
@@ -128,6 +133,7 @@ export class HostObject extends DurableObject<Env> {
   }
   async alarm() {
     purgeArchive(this.db);
+    this.db.run("DELETE FROM challenge_claims WHERE expires<=?", Date.now());
     if (
       this.db.one("SELECT 1 FROM sqlite_master WHERE name='restore_quarantine'")
     )
@@ -151,6 +157,9 @@ export class HostObject extends DurableObject<Env> {
     this.db.run("DELETE FROM audit WHERE at<?", now - 90 * day);
     const retentionDue = this.ledger.sweepRetention(now);
     const next = this.ledger.nextWork();
+    const proofExpiry = this.db.one<{ deadline: number | null }>(
+      "SELECT min(expires) AS deadline FROM challenge_claims",
+    )?.deadline;
     const expires = this.db.one(
       "SELECT 1 FROM sqlite_master WHERE name='archive_meta'",
     )
@@ -160,7 +169,12 @@ export class HostObject extends DurableObject<Env> {
     await this.arm(
       Math.max(
         Date.now() + 1000,
-        Math.min(next || Infinity, expires || Infinity, retentionDue),
+        Math.min(
+          next || Infinity,
+          expires || Infinity,
+          proofExpiry ?? Infinity,
+          retentionDue,
+        ),
       ),
     );
   }
@@ -901,44 +915,133 @@ export class HostObject extends DurableObject<Env> {
         { challenge, ...input } = v,
         m = mutation.parse(input);
       check(m.kind === "create" && m.link === l.id, "invalid_request");
+      const intent = await digest(canonical([s.hash, m]));
+      const active = this.pendingCreates.get(m.request);
+      if (active) {
+        check(active.intent === intent, "request_conflict", 409);
+        const result = await active.result;
+        validate();
+        return guestOperation(result);
+      }
       const replay = this.ledger.operation(m.request);
       check(link.enabled || replay, "unavailable", 404);
-      if (!replay && !this.connections.synthetic) {
-        check(
-          this.env.TURNSTILE_SECRET &&
-            typeof challenge === "string" &&
-            challenge.length <= 2048,
-          "challenge_required",
-          403,
+      if (replay || this.connections.synthetic)
+        return guestOperation(
+          await this.ledger.submit(m, s.hash, s.hash, validate),
         );
-        const resp = await fetch(
-          "https://challenges.cloudflare.com/turnstile/v0/siteverify",
-          {
-            method: "POST",
-            body: new URLSearchParams({
-              secret: this.env.TURNSTILE_SECRET,
-              response: challenge,
-            }),
-            signal: AbortSignal.timeout(6000),
-          },
-        );
-        const proof = JSON.parse(await bounded(resp, 8192)) as {
-          success: boolean;
-          hostname: string;
-          action: string;
-        };
-        check(
-          proof.success &&
-            proof.hostname === url.hostname &&
-            proof.action === "book",
-          "challenge_failed",
-          403,
-        );
+      const result = this.verifyAndCreate(
+        m,
+        s.hash,
+        intent,
+        challenge,
+        url.hostname,
+        validate,
+      );
+      this.pendingCreates.set(m.request, { intent, result });
+      try {
+        return guestOperation(await result);
+      } finally {
+        this.pendingCreates.delete(m.request);
       }
-      const result = await this.ledger.submit(m, s.hash, s.hash, validate);
-      return guestOperation(result);
     }
     throw new Fault("not_found", 404);
+  }
+  private async verifyAndCreate(
+    m: z.infer<typeof mutation>,
+    actor: string,
+    intent: string,
+    challenge: unknown,
+    hostname: string,
+    validate: () => void,
+  ) {
+    check(
+      this.env.TURNSTILE_SECRET &&
+        typeof challenge === "string" &&
+        challenge.length > 0 &&
+        challenge.length <= 2048,
+      "challenge_required",
+      403,
+    );
+    const proof = await digest(challenge);
+    const expiry = Date.now() + 300000;
+    await this.arm(expiry);
+    // Persist only opaque digests and the Siteverify retry key. Timestamps follow the token's five-minute lifetime.
+    const verification = this.db.tx(() => {
+      validate();
+      this.db.writable();
+      this.db.run(
+        "INSERT INTO challenge_claims VALUES(?,?,?,?) ON CONFLICT(proof) DO NOTHING",
+        proof,
+        intent,
+        crypto.randomUUID(),
+        expiry,
+      );
+      const claim = this.db.one<{
+        intent: string;
+        verification: string;
+        expires: number;
+      }>(
+        "SELECT intent,verification,expires FROM challenge_claims WHERE proof=?",
+        proof,
+      )!;
+      check(
+        claim.intent === intent && claim.expires > Date.now(),
+        "challenge_failed",
+        403,
+      );
+      return claim.verification;
+    });
+    const resp = await fetch(
+      "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+      {
+        method: "POST",
+        body: new URLSearchParams({
+          secret: this.env.TURNSTILE_SECRET,
+          response: challenge,
+          idempotency_key: verification,
+        }),
+        signal: AbortSignal.timeout(6000),
+      },
+    );
+    check(resp.ok, "temporarily_unavailable", 503);
+    const responseText = await bounded(resp, 8192).catch(() => {
+      throw new Fault("temporarily_unavailable", 503);
+    });
+    let payload: unknown;
+    try {
+      payload = JSON.parse(responseText);
+    } catch {
+      throw new Fault("temporarily_unavailable", 503);
+    }
+    const result = z
+      .object({
+        success: z.boolean(),
+        hostname: z.string().optional(),
+        action: z.string().optional(),
+        "error-codes": z.array(z.string()).optional(),
+      })
+      .safeParse(payload);
+    check(result.success, "temporarily_unavailable", 503);
+    const verified = result.data;
+    const upstreamErrors = [
+      "internal-error",
+      "missing-input-secret",
+      "invalid-input-secret",
+      "bad-request",
+    ];
+    check(
+      !verified["error-codes"]?.some((code) => upstreamErrors.includes(code)),
+      "temporarily_unavailable",
+      503,
+    );
+    check(
+      verified.success === true &&
+        verified.hostname === hostname &&
+        verified.action === "book",
+      "challenge_failed",
+      403,
+    );
+    return this.ledger.submit(m, actor, actor, validate);
   }
   range(id: string, url: URL, moving?: string) {
     const tz = zone.parse(url.searchParams.get("zone") ?? "UTC");

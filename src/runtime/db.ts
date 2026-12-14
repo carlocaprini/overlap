@@ -66,6 +66,12 @@ export class Store {
       503,
     );
     this.run(
+      "CREATE TABLE IF NOT EXISTS challenge_claims(proof TEXT PRIMARY KEY,intent TEXT NOT NULL,verification TEXT NOT NULL,expires INTEGER NOT NULL)",
+    );
+    this.run(
+      "CREATE INDEX IF NOT EXISTS challenge_expiry ON challenge_claims(expires)",
+    );
+    this.run(
       "CREATE TABLE IF NOT EXISTS provider_backoff(provider TEXT PRIMARY KEY,generation INTEGER NOT NULL,until INTEGER NOT NULL)",
     );
     this.run(
@@ -282,6 +288,17 @@ export class Store {
             changes.push("links." + l.id);
         }
         return { revision, changed: changes.length > 0, changes };
+      }
+      for (const provider of ["google", "icloud"] as const) {
+        const old = previous.file.host.calendars;
+        if (
+          JSON.stringify(old[provider]) !== JSON.stringify(c[provider]) ||
+          (provider === "google" && old.destination !== c.destination)
+        )
+          this.run(
+            "UPDATE connections SET health='unknown',checked=NULL WHERE provider=? AND health='verified'",
+            provider,
+          );
       }
       for (const l of file.links)
         if (!previous.file.links.some((row) => row.id === l.id))

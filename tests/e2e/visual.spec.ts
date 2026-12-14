@@ -1001,3 +1001,113 @@ for (const lang of ["en", "it"]) {
     },
   );
 }
+
+test.describe("guest-local DST fold", () => {
+  test.use({ timezoneId: "America/New_York" });
+  test("the second repeated hour and guest draft survive a language change and submit once", async ({
+    page,
+  }) => {
+    const now = Date.parse("2027-11-06T16:00:00Z");
+    const slots = [
+      Date.parse("2027-11-07T05:30:00Z"),
+      Date.parse("2027-11-07T06:30:00Z"),
+    ];
+    await page.clock.setFixedTime(new Date(now));
+    const requests: {
+      start: number;
+      guest: {
+        name: string;
+        email: string;
+        note: string;
+        locale: string;
+        zone: string;
+      };
+    }[] = [];
+    const locales: string[] = [];
+    await page.route("**/api/v1/invites/fold?*", (r) => {
+      const lang = new URL(r.request().url()).searchParams.get("lang")!;
+      locales.push(lang);
+      return r.fulfill({
+        json: {
+          id: "example",
+          title: lang === "en" ? "Studio visit" : "Visita in studio",
+          host: "Studio Loop",
+          note: true,
+          duration: 30,
+          revision: 1,
+          horizon: 7,
+          paused: false,
+        },
+      });
+    });
+    await page.route("**/api/v1/invites/fold/slots?*", (r) =>
+      r.fulfill({ json: { slots, until: now + 7 * 86400000, revision: 1 } }),
+    );
+    await page.route("**/api/v1/draft", (r) =>
+      r.fulfill({ json: { csrf: "test" } }),
+    );
+    await page.route("**/api/v1/invites/fold/book", (r) => {
+      requests.push(r.request().postDataJSON());
+      return r.fulfill({
+        status: 201,
+        json: { id: "appointment", phase: "done" },
+      });
+    });
+    await page.route("**/api/v1/status?*", (r) =>
+      r.fulfill({
+        json: {
+          id: "appointment",
+          state: "confirmed",
+          start: slots[1],
+          duration: 30,
+          version: 2,
+          csrf: "test",
+          revision: 1,
+          conference: "ready",
+          operation: { kind: "create", phase: "done" },
+        },
+      }),
+    );
+    await page.goto("/b/fold?lang=en");
+    const first = page.getByRole("button", { name: /^01:30.*GMT-4/ });
+    const second = page.getByRole("button", { name: /^01:30.*GMT-5/ });
+    await expect(first).toHaveText(/GMT-4/);
+    await expect(second).toHaveText(/GMT-5/);
+    await second.click();
+    await page.getByLabel("Name", { exact: true }).fill("Studio Guest");
+    await page
+      .getByLabel("Email", { exact: true })
+      .fill("sample@example.invalid");
+    await page
+      .getByLabel("Optional note", { exact: true })
+      .fill("Studio visit");
+    await page.getByRole("combobox", { name: "Language" }).selectOption("it");
+    await expect.poll(() => locales.at(-1)).toBe("it");
+    await expect(
+      page.getByRole("heading", { name: "I tuoi dati" }),
+    ).toBeVisible();
+    await expect(page.getByLabel("Nome", { exact: true })).toHaveValue(
+      "Studio Guest",
+    );
+    await expect(page.getByLabel("Email", { exact: true })).toHaveValue(
+      "sample@example.invalid",
+    );
+    await expect(
+      page.getByRole("textbox", { name: "Nota facoltativa", exact: true }),
+    ).toHaveValue("Studio visit");
+    await expect(page.locator("form")).toContainText(/01:30.*GMT-5/);
+    await page.getByRole("button", { name: /Conferma prenotazione/ }).click();
+    await expect(
+      page.getByRole("heading", { name: "Prenotazione confermata" }),
+    ).toBeVisible();
+    expect(requests).toHaveLength(1);
+    expect(requests[0].start).toBe(slots[1]);
+    expect(requests[0].guest).toEqual({
+      name: "Studio Guest",
+      email: "sample@example.invalid",
+      note: "Studio visit",
+      zone: "America/New_York",
+      locale: "it",
+    });
+  });
+});

@@ -153,7 +153,7 @@ export class Connections {
       );
       const next = this.advance(provider);
       this.db.run(
-        "INSERT INTO connections VALUES(?,?,?,?,?,'verified',?) ON CONFLICT(provider) DO UPDATE SET secret=excluded.secret,generation=excluded.generation,sources=excluded.sources,health=excluded.health,checked=excluded.checked",
+        "INSERT INTO connections VALUES(?,?,?,?,?,'unknown',?) ON CONFLICT(provider) DO UPDATE SET secret=excluded.secret,generation=excluded.generation,sources=excluded.sources",
         provider,
         identity,
         secret,
@@ -161,9 +161,8 @@ export class Connections {
         JSON.stringify(directory),
         Date.now(),
       );
-      this.db.run("UPDATE config SET revision=revision+1");
-      this.directoryHealth(provider, directory, generation, next);
-      this.db.audit("owner", "connect", provider);
+      this.directoryHealth(provider, directory, generation, next, true);
+      this.recordRevision(provider, "connect");
     });
   }
   directory(old: Row | undefined, sources: Source[]): DirectorySource[] {
@@ -236,16 +235,26 @@ export class Connections {
         JSON.stringify(directory),
         provider,
       );
-      this.db.run("UPDATE config SET revision=revision+1");
       this.directoryHealth(provider, directory, row.generation, generation);
-      this.db.audit("owner", "discover", provider);
+      this.recordRevision(provider, "discover");
     });
+  }
+  private recordRevision(
+    provider: Row["provider"],
+    action: string,
+    actor = "owner",
+  ) {
+    const row = this.db.one<{ revision: number }>(
+      "UPDATE config SET revision=revision+1 RETURNING revision",
+    )!;
+    this.db.audit(actor, action, provider, "success", String(row.revision));
   }
   private directoryHealth(
     provider: Row["provider"],
     directory: DirectorySource[],
     previous: number,
     current: number,
+    reconnected = false,
   ) {
     this.db.run(
       "UPDATE connection_success SET generation=? WHERE provider=? AND generation=?",
@@ -257,7 +266,11 @@ export class Connections {
     const destination = provider === "google" ? calendars.destination : null;
     const required = new Set(calendars[provider]);
     if (destination) required.add(destination);
-    let status = "verified";
+    if (!required.size) {
+      this.health(provider, "verified");
+      return;
+    }
+    let failure: "permission_lost" | "unavailable" | undefined;
     for (const id of required) {
       const entry = directory.find((source) => source.id === id);
       if (
@@ -265,20 +278,19 @@ export class Connections {
         (!entry?.available || !entry.owner || entry.writeDenied)
       ) {
         this.sourceHealth(id, "permission_lost");
-        status = "permission_lost";
+        failure = "permission_lost";
       } else if (!entry?.available) {
         this.sourceHealth(id, "unavailable");
-        if (status !== "permission_lost") status = "unavailable";
-      } else if (status === "verified") {
-        // Listing a calendar does not establish that its busy data can be read.
-        const last = this.db.one<{ health: string }>(
-          "SELECT health FROM source_health WHERE source=?",
-          id,
-        )?.health;
-        status = last ?? "unknown";
+        failure ??= "unavailable";
       }
     }
-    this.health(provider, status);
+    if (failure) this.health(provider, failure);
+    else if (
+      reconnected &&
+      ["verified", "reauth_required"].includes(this.row(provider)?.health ?? "")
+    )
+      this.health(provider, "unknown");
+    // A directory listing cannot verify required busy coverage or advance its last success.
   }
   async start(session: string, write: boolean) {
     this.db.writable();
@@ -513,7 +525,7 @@ export class Connections {
           generation,
           row.generation,
         );
-        this.db.run("UPDATE config SET revision=revision+1");
+        this.recordRevision("google", "reduced_grant", "system");
         this.health("google", "reauth_required");
       }
     });
@@ -564,8 +576,7 @@ export class Connections {
       this.db.run("DELETE FROM connections WHERE provider=?", provider);
       this.db.run("DELETE FROM connection_success WHERE provider=?", provider);
       if (provider === "google") this.db.pruneDestinations();
-      this.db.run("UPDATE config SET revision=revision+1");
-      this.db.audit("owner", "disconnect", provider);
+      this.recordRevision(provider, "disconnect");
     });
   }
   list() {
@@ -734,9 +745,21 @@ export class Connections {
           const sources = new Map(
             googleIds.map((id) => [this.external("google", id), id]),
           );
-          return google.busy([...sources.keys()], range, (external, complete) =>
-            source(sources.get(external)!, complete),
-          );
+          const unseen = new Set(sources.values());
+          try {
+            return await google.busy(
+              [...sources.keys()],
+              range,
+              (external, complete) => {
+                const id = sources.get(external)!;
+                unseen.delete(id);
+                source(id, complete);
+              },
+            );
+          } catch (error) {
+            for (const id of unseen) source(id, false);
+            throw error;
+          }
         });
         if (c.icloud.length)
           await tracked("icloud", async () => {

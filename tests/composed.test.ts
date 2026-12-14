@@ -82,6 +82,7 @@ test("selected Google and Apple sources protect display and commit; historical d
     appleMode = "free",
     ownsDestination = true,
     googlePartial = false,
+    wholeGoogleFailure = false,
     switched = false,
     missingOriginal = false,
     denyWrite = false,
@@ -162,6 +163,7 @@ test("selected Google and Apple sources protect display and commit; historical d
       const wait = firstFreeBusy;
       firstFreeBusy = undefined;
       await wait?.();
+      if (wholeGoogleFailure) return new Response(null, { status: 503 });
       const body = JSON.parse(String(init.body));
       const requested = body.items.map((v: { id: string }) => v.id).sort();
       if (switched)
@@ -282,6 +284,52 @@ test("selected Google and Apple sources protect display and commit; historical d
   assert.equal(status("google", "original"), "verified");
   appleMode = "free";
   googlePartial = false;
+  // Directory success must not erase a later failed full-set read.
+  const checkCoverage = async () =>
+    (await service.provider(file.host.calendars.destination!)).busy(range);
+  const storedHealth = async () => {
+    const owner = service.list().find((row) => row.provider === "google")!;
+    const agent = (
+      (await catalog(
+        db,
+        service,
+        ledger,
+        { id: "owner", allow: ok },
+        env.PUBLIC_ORIGIN,
+      ).get_integration_health.call({})) as {
+        provider: string;
+        health: string;
+        lastSuccess: number;
+      }[]
+    ).find((row) => row.provider === "google")!;
+    assert.deepEqual(
+      [agent.health, agent.lastSuccess],
+      [owner.health, owner.lastSuccess],
+    );
+    return [owner.health, owner.lastSuccess];
+  };
+  await checkCoverage();
+  const successfulAt = now;
+  now += 1000;
+  wholeGoogleFailure = true;
+  await assert.rejects(checkCoverage());
+  assert.deepEqual(await storedHealth(), ["unavailable", successfulAt]);
+  now += 1000;
+  await service.discover("google", ok);
+  assert.deepEqual(await storedHealth(), ["unavailable", successfulAt]);
+  const renewed = await service.start("owner", true);
+  await service.exchange(
+    new URL(renewed.url).searchParams.get("state")!,
+    "code",
+    "owner",
+    ok,
+  );
+  assert.deepEqual(await storedHealth(), ["unavailable", successfulAt]);
+  db.migrate();
+  wholeGoogleFailure = false;
+  now += 1000;
+  await checkCoverage();
+  assert.deepEqual(await storedHealth(), ["verified", now]);
   const lastGood = service
     .list()
     .find((row) => row.provider === "google")!.lastSuccess;

@@ -15,6 +15,8 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
   const now = Date.now() + 86400000;
   const proofs = new Set(),
     events = new Map();
+  let verificationGate;
+  const verificationKeys = new Map();
   let outbound = 0;
   let writes = 0,
     unavailable = true,
@@ -71,8 +73,18 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
           const body = new URLSearchParams(await req.text()),
             token = body.get("response");
           assert.equal(body.get("secret"), "synthetic");
-          const success = Boolean(token && !proofs.has(token));
+          assert.match(body.get("idempotency_key"), /^[0-9a-f-]{36}$/);
+          const keys = verificationKeys.get(token) ?? [];
+          keys.push(body.get("idempotency_key"));
+          verificationKeys.set(token, keys);
+          if (token === "proof-two") await verificationGate?.();
+
+          const success = Boolean(
+            token && keys[0] === body.get("idempotency_key"),
+          );
           proofs.add(token);
+          if (token === "proof-transport" && keys.length === 1)
+            return new Response("Unavailable", { status: 503 });
           return Response.json({
             success,
             action: "book",
@@ -157,19 +169,59 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
     };
   }
   const owner = await session("/login", { password });
-  const auth = await json("/admin/google", { write: true }, owner);
-  const stateParam = new URL(auth.url).searchParams.get("state");
+  async function connectGoogle() {
+    const auth = await json("/admin/google", { write: true }, owner);
+    const stateParam = new URL(auth.url).searchParams.get("state");
+    assert.equal(
+      (
+        await send(
+          "/google/callback?state=" + stateParam + "&code=sample",
+          undefined,
+          owner,
+        )
+      ).status,
+      303,
+    );
+  }
+  await connectGoogle();
+  const state = () => json("/admin/state", undefined, owner);
+  const revisions = [];
+  const stamp = async (action) =>
+    revisions.push([action, "google", String((await state()).revision)]);
+  await stamp("connect");
+  for (let n = 0; n < 2; n++) {
+    await json("/admin/discover", { provider: "google" }, owner);
+    await stamp("discover");
+  }
+  const revisionBeforeDisconnect = (await state()).revision;
   assert.equal(
     (
       await send(
-        "/google/callback?state=" + stateParam + "&code=sample",
-        undefined,
+        "/admin/disconnect",
+        { provider: "google", revision: revisionBeforeDisconnect - 1 },
         owner,
       )
     ).status,
-    303,
+    409,
   );
-  const state = () => json("/admin/state", undefined, owner);
+  await json(
+    "/admin/disconnect",
+    { provider: "google", revision: revisionBeforeDisconnect },
+    owner,
+  );
+  await stamp("disconnect");
+  await connectGoogle();
+  await stamp("connect");
+  const calendarActivity = (
+    await json("/admin/activity?actor=owner", undefined, owner)
+  )
+    .filter((row) => ["connect", "discover", "disconnect"].includes(row.action))
+    .reverse();
+  assert.deepEqual(
+    calendarActivity.map((row) => [row.action, row.resource, row.correlation]),
+    revisions,
+  );
+  assert.equal(new Set(revisions.map((row) => row[2])).size, revisions.length);
   let snapshot = await state();
   const file = await json("/admin/export", undefined, owner);
   file.host.paused = false;
@@ -239,11 +291,68 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
   unavailable = false;
   const retry = { ...m, request: crypto.randomUUID() };
   assert.equal((await book(retry, "proof-one")).status, 403);
-  const success = await book(retry, "proof-two");
+  let startProof, releaseProof;
+  const reachedProof = new Promise((resolve) => {
+    startProof = resolve;
+  });
+  const waitingProof = new Promise((resolve) => {
+    releaseProof = resolve;
+  });
+  verificationGate = async () => {
+    startProof();
+    await waitingProof;
+  };
+  const firstCreate = book(retry, "proof-two");
+  await reachedProof;
+  const concurrentCreate = book(retry, "proof-two");
+  try {
+    assert.equal(
+      (await book({ ...retry, start: retry.start + 3600000 }, "proof-two"))
+        .status,
+      409,
+    );
+    const unrelatedDraft = await session("/draft", {});
+    assert.equal(
+      (await send(path, { ...retry, challenge: "proof-two" }, unrelatedDraft))
+        .status,
+      409,
+    );
+  } finally {
+    releaseProof();
+  }
+  const [success, secondResponse] = await Promise.all([
+    firstCreate,
+    concurrentCreate,
+  ]);
+  verificationGate = undefined;
+  assert.equal(verificationKeys.get("proof-two").length, 1);
+  assert.equal(secondResponse.status, 201);
   assert.equal(success.status, 201);
   const accepted = await success.json();
+  assert.deepEqual(await secondResponse.json(), accepted);
+  assert.equal(
+    (await book({ ...retry, request: crypto.randomUUID() }, "proof-two"))
+      .status,
+    403,
+  );
+  assert.equal(verificationKeys.get("proof-two").length, 1);
   assert.equal(writes, 1);
   assert.equal(proofs.size, 2);
+  const interrupted = { ...retry, request: crypto.randomUUID() };
+  const lost = await book(interrupted, "proof-transport");
+  assert.equal(lost.status, 503);
+  assert.deepEqual(await lost.json(), { error: "unavailable" });
+  assert.equal(
+    (await send("/status?attempt=" + interrupted.request, undefined, draft))
+      .status,
+    404,
+  );
+  // Verification succeeds on retry, then the ledger detects the occupied slot.
+  assert.equal((await book(interrupted, "proof-transport")).status, 409);
+  const transportKeys = verificationKeys.get("proof-transport");
+  assert.equal(transportKeys.length, 2);
+  assert.equal(transportKeys[1], transportKeys[0]);
+  assert.equal(writes, 1);
   file.links[0].config.enabled = false;
   await json(
     "/admin/config",
@@ -266,7 +375,7 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
   );
   assert.equal(receipt.state, "confirmed");
   assert.equal(receipt.id, accepted.id);
-  assert.equal(proofs.size, 2);
+  assert.equal(proofs.size, 3);
   assert.equal(writes, 1);
 
   file.links[0].config.enabled = true;
