@@ -39,6 +39,7 @@ interface State {
   health: Health[];
   csrf: string;
   upcoming: Brief[];
+  recoveryCount: number;
   recovery: {
     id: string;
     kind: string;
@@ -63,6 +64,16 @@ type B = {
   conference: string;
   operation?: { id: string; kind: string; phase: string; error?: string };
 };
+function healthLabel(value: string) {
+  const labels: Record<string, string> = {
+    verified: "Available",
+    unknown: "Not checked",
+    unavailable: "Temporarily unavailable",
+    reauth_required: "Reconnect required",
+    permission_lost: "Permission lost",
+  };
+  return labels[value] ?? "Not checked";
+}
 function Connections({
   state,
   command,
@@ -96,12 +107,20 @@ function Connections({
             </h3>
             <p>
               {h
-                ? h.health + " · " + new Date(h.checked).toLocaleString()
+                ? healthLabel(h.health) +
+                  " · " +
+                  new Date(h.checked).toLocaleString()
                 : "Disconnected"}
               {provider === "icloud" ? " · Optional, read only" : ""}
             </p>
             {h?.health === "reauth_required" && (
               <p>Reconnect this account to renew calendar access.</p>
+            )}
+            {h?.health === "permission_lost" && (
+              <p>
+                Verify ownership of the destination calendar or select another
+                owned calendar.
+              </p>
             )}
             {h?.nextRetry && (
               <p>
@@ -131,7 +150,7 @@ function Connections({
                 />
                 {s.label}{" "}
                 <small>
-                  {!s.available ? "Unavailable" : s.health}
+                  {!s.available ? "Unavailable" : healthLabel(s.health)}
                   {s.lastSuccess
                     ? " · Last success " +
                       new Date(s.lastSuccess).toLocaleString()
@@ -482,6 +501,7 @@ function Bookings({ state, post }: { state: State; post: Post }) {
   );
 }
 interface Token {
+  position: number;
   id: string;
   name: string;
   scopes: string;
@@ -491,16 +511,41 @@ interface Token {
 }
 function Access({ state, post }: { state: State; post: Post }) {
   const [tokens, set] = useState<Token[]>([]),
+    [pages, setPages] = useState<number[]>([]),
+    [loadState, setLoadState] = useState("loading"),
+    [retry, setRetry] = useState(0),
     [name, setName] = useState(""),
     [days, setDays] = useState(30),
     [chosen, setChosen] = useState<Scope[]>([]),
     [secret, setSecret] = useState("");
   useEffect(() => {
-    void api<Token[]>("/admin/tokens").then(set);
-  }, [state]);
+    const controller = new AbortController();
+    const before = pages.at(-1),
+      query = new URLSearchParams({ limit: "21" });
+    if (before) query.set("before", String(before));
+    setLoadState("loading");
+    set([]);
+    void api<Token[]>(
+      "/admin/tokens?" + query,
+      undefined,
+      undefined,
+      controller.signal,
+    )
+      .then((result) => {
+        if (!controller.signal.aborted) {
+          set(result);
+          setLoadState("ready");
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setLoadState("failed");
+      });
+    return () => controller.abort();
+  }, [state, pages, retry]);
   const issue = async (data: unknown) => {
     const r = (await post("/token", data)) as { secret: string };
     setSecret(r.secret);
+    setPages([]);
   };
   return (
     <section>
@@ -567,7 +612,17 @@ function Access({ state, post }: { state: State; post: Post }) {
           <button onClick={() => setSecret("")}>Hide token</button>
         </div>
       )}
-      {tokens.map((t) => (
+      {loadState === "loading" && <Notice>Loading tokens…</Notice>}
+      {loadState === "failed" && (
+        <Notice>
+          Could not load tokens.{" "}
+          <button onClick={() => setRetry((r) => r + 1)}>Retry</button>
+        </Notice>
+      )}
+      {loadState === "ready" && !tokens.length && (
+        <p>No tokens in this view.</p>
+      )}
+      {tokens.slice(0, 20).map((t) => (
         <article className="row-card" key={t.id}>
           <h3>{t.name}</h3>
           <p>
@@ -608,6 +663,20 @@ function Access({ state, post }: { state: State; post: Post }) {
           )}
         </article>
       ))}
+      <div className="actions">
+        <button
+          disabled={!pages.length}
+          onClick={() => setPages((p) => p.slice(0, -1))}
+        >
+          Previous
+        </button>
+        <button
+          disabled={tokens.length <= 20}
+          onClick={() => setPages((p) => [...p, tokens[19].position])}
+        >
+          Next
+        </button>
+      </div>
     </section>
   );
 }
@@ -944,9 +1013,36 @@ export function Admin() {
     setPending(true);
     setMsg("");
     try {
-      const r = await api("/admin" + path, data, state?.csrf);
-      if (path !== "/logout") await load();
-      setMsg("Saved.");
+      const r = await api<{ phase?: string; secret?: string }>(
+        "/admin" + path,
+        data,
+        state?.csrf,
+      );
+      let message = "Saved.";
+      if (path === "/tools/cancel_booking") {
+        message =
+          r.phase === "done"
+            ? "Appointment cancelled."
+            : r.phase === "failed"
+              ? "Cancellation failed. The last verified appointment remains in place."
+              : "Cancellation is awaiting provider verification.";
+      } else if (path === "/repair") {
+        message =
+          r.phase === "done"
+            ? "Conference repair submitted. Check conference status."
+            : r.phase === "failed"
+              ? "Conference repair failed."
+              : "Conference repair is awaiting provider verification.";
+      }
+      if (path !== "/logout") {
+        try {
+          await load();
+        } catch {
+          message +=
+            " Could not refresh the Control Center. Reload to check the latest state.";
+        }
+      }
+      setMsg(message);
       return r;
     } catch (e) {
       setMsg(
@@ -1086,8 +1182,7 @@ export function Admin() {
                     Booking policy
                   </div>
                   <div>
-                    <strong>{state.recovery.length}</strong>Unresolved
-                    operations
+                    <strong>{state.recoveryCount}</strong>Unresolved operations
                   </div>
                 </div>
                 <p>
@@ -1095,7 +1190,14 @@ export function Admin() {
                 </p>
                 <p>
                   {state.health
-                    .map((h) => h.provider + " " + h.health)
+                    .map(
+                      (h) =>
+                        (h.provider === "google"
+                          ? "Google Calendar"
+                          : "iCloud Calendar") +
+                        " · " +
+                        healthLabel(h.health),
+                    )
                     .join(" · ") || "Calendar connection required"}
                 </p>
                 {(["day", "week"] as const).map(

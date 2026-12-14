@@ -629,3 +629,64 @@ test("idle retention work promptly continues full batches", async () => {
     );
   }
 });
+
+test("conference observation fences field drift and lets an owner verify the original appointment", async () => {
+  for (const intervening of [false, true]) {
+    const { db, provider, ledger, input } = fixture();
+    const r = await ledger.submit(input(), "guest", "status", ok),
+      b = ledger.booking(r.id)!;
+    const event = structuredClone(provider.events.get(b.event)!);
+    const changed = {
+      ...event,
+      start: event.start + 3600000,
+      end: event.end + 3600000,
+    };
+    let entered!: () => void, release!: () => void;
+    const waiting = new Promise<void>((r) => (entered = r)),
+      gate = new Promise<void>((r) => (release = r));
+    const observe = provider.observe.bind(provider);
+    provider.observe = async () => {
+      entered();
+      await gate;
+      return changed;
+    };
+    const poll = ledger.pollConference(b.id);
+    await waiting;
+    provider.observe = observe;
+    if (intervening) {
+      const moved = await ledger.submit(
+        { ...input(120), kind: "move", booking: b.id, version: b.version },
+        "owner",
+        "",
+        ok,
+      );
+      assert.equal(moved.phase, "done");
+    }
+    release();
+    await poll;
+    if (intervening) {
+      assert.equal(ledger.booking(b.id)?.state, "confirmed");
+      assert.equal(ledger.booking(b.id)?.start, b.start + 120 * 60000);
+      assert.equal(db.rows("SELECT * FROM ops WHERE phase='review'").length, 0);
+    } else {
+      const reviewed = ledger.booking(b.id)!;
+      assert.equal(reviewed.state, "needs_review");
+      assert.equal((await ledger.view(reviewed, true)).state, "needs_review");
+      assert.equal(
+        db.rows("SELECT * FROM holds WHERE booking=?", b.id).length,
+        1,
+      );
+      const review = db.one<{ id: string }>(
+        "SELECT id FROM ops WHERE phase='review' AND booking=?",
+        b.id,
+      )!;
+      provider.events.set(b.event, changed);
+      await assert.rejects(ledger.reconcile(review.id), /external_change/);
+      provider.events.set(b.event, event);
+      await ledger.reconcile(review.id);
+      assert.equal(ledger.booking(b.id)?.state, "confirmed");
+      assert.equal(ledger.booking(b.id)?.start, b.start);
+      assert.equal(provider.writes, 1);
+    }
+  }
+});

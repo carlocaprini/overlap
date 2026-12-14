@@ -242,3 +242,50 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   ).toBe(401);
   await ctx.close();
 });
+
+test("owner cancellation reports confirmed, rejected and pending outcomes", async ({
+  page,
+}) => {
+  await page.goto("/admin");
+  await page
+    .getByLabel("Owner password")
+    .fill(process.env.OVERLAP_TEST_PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  let phase = "failed";
+  page.on("dialog", (d) => d.accept());
+  await page.route("**/api/v1/admin/tools/list_bookings", (r) =>
+    r.fulfill({
+      json: [
+        {
+          id: "sample",
+          start: Date.now() + 86400000,
+          state: "confirmed",
+          duration: 30,
+          presentation: { title: "Scheduled meeting" },
+          guest: {},
+          destination: "fixture",
+        },
+      ],
+    }),
+  );
+  await page.route("**/api/v1/admin/tools/cancel_booking", (r) =>
+    r.fulfill({ json: { phase } }),
+  );
+  await page.getByRole("button", { name: "Bookings", exact: true }).click();
+  await page.getByRole("button", { name: /Scheduled meeting/ }).click();
+  const cancel = page.getByRole("button", { name: "Cancel appointment" });
+  await cancel.click();
+  await expect(
+    page.getByText(
+      /Cancellation failed. The last verified appointment remains in place/,
+    ),
+  ).toBeVisible();
+  phase = "intent";
+  await cancel.click();
+  await expect(
+    page.getByText("Cancellation is awaiting provider verification."),
+  ).toBeVisible();
+  phase = "done";
+  await cancel.click();
+  await expect(page.getByText("Appointment cancelled.")).toBeVisible();
+});

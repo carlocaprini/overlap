@@ -298,3 +298,114 @@ test("the inclusive UTC UNTIL is compared with the zoned recurrence instant", ()
     ]),
   );
 });
+
+test("normalize UTC exclusions once for an IANA series and reject malformed FreeBusy coverage", async (t) => {
+  const intervals = expandedBusy(
+    ics([
+      "DTSTART;TZID=Europe/Rome:20260105T100000",
+      "DURATION:PT30M",
+      "RRULE:FREQ=HOURLY;COUNT=4",
+      "EXDATE:20260105T110000Z",
+    ]),
+    "UTC",
+    [Date.UTC(2026, 0, 5), Date.UTC(2026, 0, 6)],
+  );
+  assert.deepEqual(
+    intervals.map(([start]) => new Date(start).getUTCHours()),
+    [9, 10, 12],
+  );
+  const google = new Google("sample");
+  let row: unknown = { busy: [], errors: [] };
+  t.mock.method(google, "request", async () =>
+    Response.json({
+      timeMin: new Date(range[0]).toISOString(),
+      timeMax: new Date(range[1]).toISOString(),
+      calendars: { first: { busy: [] }, second: row },
+    }),
+  );
+  assert.deepEqual(await google.busy(["first", "second"], range), []);
+  for (row of [
+    { busy: [], errors: {} },
+    { busy: [], errors: null },
+    { busy: [], errors: "" },
+    { busy: [{ start: "2026-02-31T12:00Z", end: "2026-03-05T13:00Z" }] },
+  ]) {
+    const checked: boolean[] = [];
+    await assert.rejects(
+      google.busy(["first", "second"], range, (_, valid) =>
+        checked.push(valid),
+      ),
+      /incomplete_busy/,
+    );
+    assert.deepEqual(checked, [true, false]);
+  }
+});
+test("Apple discovers an unnamed calendar, requires resource type and reads its report", async (t) => {
+  const apple = new Apple("sample@example.invalid", "sample");
+  let denied = false;
+  const requests: string[] = [];
+  t.mock.method(globalThis, "fetch", async (raw: string, req: RequestInit) => {
+    const path = new URL(raw).pathname;
+    requests.push(req.method + " " + path);
+    const prop = (properties: string, code = 200) =>
+      "<d:propstat><d:prop>" +
+      properties +
+      "</d:prop><d:status>HTTP/1.1 " +
+      code +
+      " Result</d:status></d:propstat>";
+    const pathProp = (name: string, href: string) =>
+      prop("<" + name + "><d:href>" + href + "</d:href></" + name + ">");
+    const result =
+      path === "/"
+        ? pathProp("d:current-user-principal", "/principal/")
+        : path === "/principal/"
+          ? pathProp("c:calendar-home-set", "/calendars/")
+          : path === "/calendars/"
+            ? prop(
+                "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>",
+                denied ? 403 : 200,
+              ) + prop("<d:displayname/>", 404)
+            : "";
+    const href = path === "/calendars/" ? "/calendars/available/" : path;
+    return new Response(
+      '<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">' +
+        (result
+          ? "<d:response><d:href>" +
+            href +
+            "</d:href>" +
+            result +
+            "</d:response>"
+          : "") +
+        "</d:multistatus>",
+      { status: 207 },
+    );
+  });
+  const [calendar] = await apple.discover();
+  assert.equal(calendar.label, "Calendar");
+  assert.deepEqual(await apple.busy([calendar.id], range, "UTC"), []);
+  assert.deepEqual(requests, [
+    "PROPFIND /",
+    "PROPFIND /principal/",
+    "PROPFIND /calendars/",
+    "REPORT /calendars/available/",
+  ]);
+  denied = true;
+  await assert.rejects(apple.discover(), /incomplete_busy/);
+});
+
+test("a missing civil hour does not consume a counted recurrence", () => {
+  const text = ics([
+    "DTSTART;TZID=Europe/Rome:20260328T023000",
+    "DURATION:PT30M",
+    "RRULE:FREQ=DAILY;COUNT=3",
+  ]);
+  const starts = expandedBusy(text, "UTC", [
+    Date.UTC(2026, 2, 28),
+    Date.UTC(2026, 3, 2),
+  ]).map(([v]) => new Date(v).toISOString());
+  assert.deepEqual(starts, [
+    "2026-03-28T01:30:00.000Z",
+    "2026-03-30T00:30:00.000Z",
+    "2026-03-31T00:30:00.000Z",
+  ]);
+});

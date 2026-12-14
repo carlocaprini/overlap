@@ -111,9 +111,25 @@ export class Ledger {
     this.cache.clear();
   }
   sourceFailures = 0;
-  requiredSourceFailed() {
-    this.sourceFailures++;
-    this.invalidate();
+  private destinationFailures = new Map<string, number>();
+  requiredSourceFailed(onlyDestination?: string) {
+    if (onlyDestination) {
+      this.destinationFailures.set(
+        onlyDestination,
+        (this.destinationFailures.get(onlyDestination) ?? 0) + 1,
+      );
+    } else {
+      this.sourceFailures++;
+      this.destinationFailures.clear();
+      this.invalidate();
+    }
+  }
+  private coverageVersion(destination: string) {
+    return (
+      this.sourceFailures +
+      ":" +
+      (this.destinationFailures.get(destination) ?? 0)
+    );
   }
   preflights = new Set<string>();
   constructor(
@@ -154,7 +170,10 @@ export class Ledger {
       range[1] + (link.duration + link.after) * MIN,
     ];
     const generation = this.generation;
-    const key = [generation, revision, dest, ...window].join(":");
+    const coverage = this.coverageVersion(dest);
+    const validCoverage = () =>
+      this.generation === generation && this.coverageVersion(dest) === coverage;
+    const key = [generation, coverage, revision, dest, ...window].join(":");
     const cached = this.cache.get(key);
     let busy: Interval[];
     if (cached && cached.expires > Date.now()) busy = cached.busy;
@@ -165,7 +184,7 @@ export class Ledger {
         load = this.provider(dest)
           .then((p) => p.busy(window))
           .then((result) => {
-            check(this.generation === generation, "stale_revision", 409);
+            check(validCoverage(), "stale_revision", 409);
             if (this.cache.size >= 16)
               this.cache.delete(this.cache.keys().next().value!);
             this.cache.set(key, { expires: Date.now() + 15000, busy: result });
@@ -177,7 +196,7 @@ export class Ledger {
       busy = await load;
     }
     check(
-      this.generation === generation && this.db.config().revision === revision,
+      validCoverage() && this.db.config().revision === revision,
       "stale_revision",
       409,
     );
@@ -417,7 +436,7 @@ export class Ledger {
       this.db.run("UPDATE ops SET fence=fence+1 WHERE id=?", id);
       claim++;
     }
-    const sourceFailures = this.sourceFailures;
+    const sourceFailures = this.coverageVersion(b.destination);
     try {
       const i = await this.intent(b, o),
         p = await this.provider(b.destination);
@@ -467,7 +486,7 @@ export class Ledger {
           authorize();
           if (o.kind === "create" || o.kind === "move") {
             check(
-              this.sourceFailures === sourceFailures,
+              this.coverageVersion(b.destination) === sourceFailures,
               "booking_unavailable",
               503,
             );
@@ -662,16 +681,16 @@ export class Ledger {
       id,
     )!;
     let observed: Observation | null = null;
+    let drift = false;
     let retryAt = 0;
     try {
       const intent = await this.intent(b, { ...op, target: b.start }),
         provider = await this.provider(b.destination);
       const event = await provider.observe(intent);
-      if (
-        (event?.cancelled && event.id === b.event) ||
-        this.verify(event, intent)
-      )
+      if (event?.id === b.event) {
         observed = event;
+        drift = !event.cancelled && !this.verify(event, intent, false);
+      }
     } catch (error) {
       if (error instanceof ProviderThrottle) retryAt = error.retryAt;
       /* Retry boundedly without changing the last verified appointment. */
@@ -694,6 +713,32 @@ export class Ledger {
       if (observed?.cancelled) {
         this.closeCancelled(b);
         this.db.audit("system", "observe_cancellation", b.id);
+        return;
+      }
+      if (drift) {
+        // Keep the verified allocation and immutable create receipt. This review
+        // is observation-only and never dispatches a provider mutation.
+        const request = crypto.randomUUID();
+        this.db.run(
+          "INSERT INTO ops(id,booking,kind,actor,fingerprint,target,revision,phase,attempt,due,error) VALUES(?,?,'repair','system','conference_observation',?,?,'review',0,?,'prior_event_changed')",
+          request,
+          b.id,
+          b.start,
+          this.db.config().revision,
+          Date.now(),
+        );
+        this.db.run(
+          "UPDATE bookings SET state='needs_review',meet='',version=version+1 WHERE id=?",
+          b.id,
+        );
+        this.db.audit(
+          "system",
+          "observe_event_change",
+          b.id,
+          "review",
+          request,
+        );
+        this.invalidate();
         return;
       }
       const state = observed?.meet
@@ -723,6 +768,11 @@ export class Ledger {
     if (op.due > Date.now() && op.error === "provider_throttled") return;
     await this.arm(Date.now() + 1000);
     if (op.error === "prior_event_changed" && op.phase === "review") {
+      this.db.run("UPDATE ops SET fence=fence+1 WHERE id=?", id);
+      const current = () => {
+        const row = this.operation(id);
+        return row?.phase === "review" && row.fence === op.fence + 1;
+      };
       const b = this.booking(op.booking)!,
         intent = await this.intent(b, { ...op, target: b.start });
       const p = await this.provider(b.destination),
@@ -730,7 +780,7 @@ export class Ledger {
       await this.arm(Date.now() + 1000);
       if (event?.cancelled && event.id === b.event) {
         this.db.tx(() => {
-          if (this.operation(id)?.phase !== "review") return;
+          if (!current()) return;
           this.closeCancelled(b);
           this.db.run(
             "UPDATE ops SET phase=?,error=? WHERE id=?",
@@ -744,10 +794,15 @@ export class Ledger {
       }
       check(this.verify(event, intent, false), "external_change", 409);
       this.db.tx(() => {
-        if (this.operation(id)?.phase !== "review") return;
-        this.failPrepared(op);
+        if (!current()) return;
+        this.failPrepared(
+          op,
+          op.fingerprint === "conference_observation"
+            ? "verified_original"
+            : "booking_unavailable",
+        );
         this.db.run(
-          "UPDATE bookings SET state='confirmed',etag=? WHERE id=?",
+          "UPDATE bookings SET state='confirmed',version=version+1,etag=? WHERE id=?",
           event!.etag,
           b.id,
         );

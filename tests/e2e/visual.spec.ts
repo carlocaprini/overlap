@@ -1,4 +1,5 @@
 import { test, expect, type Locator } from "@playwright/test";
+import { emptyConfig } from "../../src/domain/config";
 import AxeBuilder from "@axe-core/playwright";
 async function controlContrast(control: Locator) {
   return control.evaluate((el) => {
@@ -88,10 +89,15 @@ test("owner sign-in supports narrow view, keyboard and zoom", async ({
 for (const [state, phase, conference] of [
   ["pending", "intent", "pending"],
   ["confirmed", "done", "failed"],
+  ["confirmed", "done", "pending"],
   ["confirmed", "done", "ready"],
   ["cancelled", "done", "not_applicable"],
 ]) {
   test("persisted status " + state + " / " + conference, async ({ page }) => {
+    const colorScheme =
+      conference === "ready" || state === "pending" ? "dark" : "light";
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    await page.setViewportSize({ width: 820, height: 920 });
     await page.route("**/api/v1/status", (route) =>
       route.fulfill({
         json: {
@@ -129,6 +135,13 @@ for (const [state, phase, conference] of [
       await expect(
         page.getByText("L’organizzatore deve verificare Meet."),
       ).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    expect(
+      (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+    ).toEqual([]);
+    await expect(page.locator("main")).toHaveScreenshot(
+      "receipt-" + state + "-" + conference + "-" + colorScheme + ".png",
+    );
   });
 }
 test("phone invitation keeps a long welcome accessible and renews a consumed challenge", async ({
@@ -137,15 +150,21 @@ test("phone invitation keeps a long welcome accessible and renews a consumed cha
   await page.setViewportSize({ width: 320, height: 760 });
   const time = Date.now() + 86400000,
     tokens: string[] = [];
-  let scriptLoads = 0;
-  await page.route("https://challenges.cloudflare.com/**", (r) =>
-    ++scriptLoads === 1
-      ? r.abort("failed")
-      : r.fulfill({
-          contentType: "application/javascript",
-          body: 'let count=0;window.turnstile={render(el,opt){opt.callback("proof"+(++count));return String(count)},remove(){}}',
-        }),
-  );
+  let scriptLoads = 0,
+    finishFirst!: () => void;
+  const first = new Promise<void>((r) => (finishFirst = r));
+  await page.route("https://challenges.cloudflare.com/**", async (r) => {
+    const n = ++scriptLoads;
+    if (n === 1) {
+      await first;
+      return r.abort("failed");
+    }
+    if (n === 2) return r.abort("failed");
+    return r.fulfill({
+      contentType: "application/javascript",
+      body: 'let count=0;window.turnstile={render(el,opt){opt.callback("proof"+(++count));return String(count)},remove(){}}',
+    });
+  });
   await page.route("**/api/v1/invites/example?*", (r) =>
     r.fulfill({
       json: {
@@ -201,6 +220,11 @@ test("phone invitation keeps a long welcome accessible and renews a consumed cha
   await expect(page.locator("details p")).toBeVisible();
   await page.getByText("Invitation details", { exact: true }).click();
   await earliest.click();
+  await expect.poll(() => scriptLoads).toBe(1);
+  await page.getByRole("button", { name: /Change time/ }).click();
+  finishFirst();
+  await earliest.click();
+
   expect(
     await controlContrast(page.locator("textarea")),
   ).toBeGreaterThanOrEqual(3);
@@ -511,4 +535,171 @@ test("a dropped create with an absent receipt retries under its original UUID", 
   ).toBeVisible();
   expect(keys.length).toBe(2);
   expect(keys[0]).toBe(keys[1]);
+});
+
+for (const mode of ["loading", "empty", "error", "paused"] as const) {
+  test("invitation state baseline " + mode, async ({ page }) => {
+    const it = mode === "empty" || mode === "error",
+      lang = it ? "it" : "en",
+      colorScheme = it ? "dark" : "light";
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    await page.setViewportSize({ width: 700, height: 900 });
+    await page.clock.setFixedTime(new Date("2027-01-05T12:00Z"));
+    await page.route("**/api/v1/invites/example?*", (r) =>
+      r.fulfill({
+        json: {
+          id: "example",
+          host: "Studio Loop",
+          title: "Consultation",
+          duration: 30,
+          revision: 1,
+          horizon: 5,
+        },
+      }),
+    );
+    let finish!: () => void;
+    const pending = new Promise<void>((r) => (finish = r));
+    await page.route("**/api/v1/invites/example/slots?*", async (r) => {
+      if (mode === "loading") await pending;
+      if (mode === "error" || mode === "paused")
+        return r.fulfill({
+          status: mode === "paused" ? 409 : 503,
+          json: { error: mode === "paused" ? "paused" : "unavailable" },
+        });
+      return r.fulfill({
+        json: { slots: [], revision: 1, until: Date.UTC(2027, 0, 10) },
+      });
+    });
+    try {
+      await page.goto("/b/example?lang=" + lang);
+      const message = {
+        loading: "Checking calendars…",
+        empty: "Nessun orario disponibile in questi sette giorni.",
+        error: /Al momento non possiamo verificare la disponibilità/,
+        paused: /Booking is paused/,
+      }[mode];
+      await expect(page.getByText(message)).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      expect(
+        (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+      ).toEqual([]);
+      await expect(page.locator("main")).toHaveScreenshot(
+        "invitation-" + mode + "-" + colorScheme + ".png",
+      );
+    } finally {
+      finish();
+    }
+  });
+}
+test("owner health and booking status baselines", async ({ page }) => {
+  const host = emptyConfig().host;
+  host.profile.name = "Studio Loop";
+  await page.setViewportSize({ width: 950, height: 900 });
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  await page.route("**/api/v1/admin/state", (r) =>
+    r.fulfill({
+      json: {
+        host,
+        links: [],
+        health: [
+          {
+            provider: "google",
+            health: "reauth_required",
+            checked: Date.UTC(2027, 0, 5),
+            sources: [],
+          },
+        ],
+        csrf: "test",
+        usage: { day: null, week: null },
+        upcoming: [],
+        recoveryCount: 1,
+        recovery: [{ id: "sample", kind: "move", phase: "review", attempt: 1 }],
+        revision: 1,
+      },
+    }),
+  );
+  await page.goto("/admin");
+  await expect(
+    page.getByText("Google Calendar · Reconnect required"),
+  ).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  await expect(page.locator(".admin-content")).toHaveScreenshot(
+    "owner-overview-dark.png",
+  );
+  await page.getByRole("button", { name: "Calendars", exact: true }).click();
+  await expect(page.getByText(/Reconnect this account/)).toBeVisible();
+  await expect(page.locator(".admin-content")).toHaveScreenshot(
+    process.platform === "darwin"
+      ? "owner-health-dark-macos.png"
+      : "owner-health-dark.png",
+  );
+});
+
+test("disabling a previously completed note submits only fields in the current invitation", async ({
+  page,
+}) => {
+  const time = Date.now() + 86400000;
+  let revision = 1,
+    writes = 0;
+  await page.route("**/api/v1/invites/example?*", (r) =>
+    r.fulfill({
+      json: {
+        id: "example",
+        title: "Meeting",
+        host: "Studio Loop",
+        duration: 30,
+        revision,
+        note: revision === 1,
+        horizon: 7,
+      },
+    }),
+  );
+  await page.route("**/api/v1/invites/example/slots?*", (r) =>
+    r.fulfill({ json: { slots: [time], revision } }),
+  );
+  await page.route("**/api/v1/draft", (r) =>
+    r.fulfill({ json: { csrf: "test" } }),
+  );
+  await page.route("**/api/v1/invites/example/book", (r) => {
+    const { guest } = r.request().postDataJSON();
+    if (revision === 1) {
+      expect(guest.note).toBe("A draft note");
+      revision = 2;
+      return r.fulfill({ status: 409, json: { error: "stale_revision" } });
+    }
+    expect(guest.note).toBe("");
+    writes++;
+    return r.fulfill({ json: { phase: "done" } });
+  });
+  await page.route("**/api/v1/status?*", (r) =>
+    r.fulfill({
+      json: {
+        id: "receipt",
+        link: "example",
+        state: "confirmed",
+        start: time,
+        version: 1,
+        duration: 30,
+        operation: { kind: "create", phase: "done" },
+      },
+    }),
+  );
+  await page.goto("/b/example?lang=en");
+  const earliest = page.getByRole("button", { name: /Pick earliest/ });
+  await earliest.click();
+  await page.getByLabel("Name", { exact: true }).fill("Synthetic Guest");
+  await page.getByLabel("Email", { exact: true }).fill("guest@example.invalid");
+  await page.locator("textarea").fill("A draft note");
+  const confirm = page.getByRole("button", { name: "Confirm booking" });
+  await confirm.click();
+  await earliest.click();
+  await expect(page.locator("textarea")).toHaveCount(0);
+  await expect(page.getByLabel("Name", { exact: true })).toHaveValue(
+    "Synthetic Guest",
+  );
+  await confirm.click();
+  await expect(
+    page.getByRole("heading", { name: "Booking confirmed" }),
+  ).toBeVisible();
+  expect(writes).toBe(1);
 });

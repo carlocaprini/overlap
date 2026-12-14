@@ -13,7 +13,9 @@ test("selected Google and Apple sources protect display and commit; historical d
     CAPABILITY_KEY: random(),
     CREDENTIAL_KEY: random(),
   };
-  const service = new Connections(db, env, () => ledger.requiredSourceFailed()),
+  const service = new Connections(db, env, (destination) =>
+      ledger.requiredSourceFailed(destination),
+    ),
     google = ["original", "new", "shared"].map((id) => ({
       id,
       label: id,
@@ -73,6 +75,9 @@ test("selected Google and Apple sources protect display and commit; historical d
     ownsDestination = true,
     googlePartial = false,
     switched = false,
+    missingOriginal = false,
+    denyWrite = false,
+    eventNew: Record<string, unknown> | null = null,
     event: Record<string, unknown> | null = null;
   const writes: string[] = [];
   t.mock.method(globalThis, "fetch", async (raw: string, init: RequestInit) => {
@@ -117,6 +122,11 @@ test("selected Google and Apple sources protect display and commit; historical d
       );
     }
     assert.equal(u.hostname, "www.googleapis.com");
+    if (u.pathname.endsWith("/calendarList/original"))
+      return Response.json({
+        id: "original",
+        accessRole: ownsDestination ? "owner" : "reader",
+      });
     if (u.pathname.endsWith("/calendarList"))
       return Response.json({
         items: google.map((v) => ({
@@ -130,24 +140,47 @@ test("selected Google and Apple sources protect display and commit; historical d
       });
     if (u.pathname.endsWith("/freeBusy")) {
       const body = JSON.parse(String(init.body));
-      assert.deepEqual(body.items.map((v: { id: string }) => v.id).sort(), [
-        ...(switched ? ["new"] : []),
-        "original",
-        "shared",
-      ]);
+      const requested = body.items.map((v: { id: string }) => v.id).sort();
+      if (switched)
+        assert.ok(
+          JSON.stringify(requested) ===
+            JSON.stringify(["new", "original", "shared"]) ||
+            JSON.stringify(requested) === JSON.stringify(["new", "shared"]),
+        );
+      else assert.deepEqual(requested, ["original", "shared"]);
       return Response.json({
         ...body,
         calendars: {
-          original: {
-            busy: switched ? [{ start: body.timeMin, end: body.timeMax }] : [],
-          },
+          original: missingOriginal
+            ? { errors: [{ reason: "notFound" }] }
+            : {
+                busy: switched
+                  ? [{ start: body.timeMin, end: body.timeMax }]
+                  : [],
+              },
           new: { busy: [] },
           shared: googlePartial ? { errors: [{}] } : { busy: [] },
         },
       });
     }
+    if (u.pathname.includes("/calendars/new/events")) {
+      if (init.method === "POST") {
+        eventNew = {
+          ...JSON.parse(String(init.body)),
+          etag: "new-v1",
+          status: "confirmed",
+        };
+        writes.push("new insert");
+      }
+      return Response.json(eventNew);
+    }
     assert.ok(u.pathname.includes("/calendars/original/events"));
     if (init.method === "POST") {
+      if (denyWrite)
+        return Response.json(
+          { error: { errors: [{ reason: "forbidden" }] } },
+          { status: 403 },
+        );
       event = {
         ...JSON.parse(String(init.body)),
         etag: "v1",
@@ -270,6 +303,31 @@ test("selected Google and Apple sources protect display and commit; historical d
   assert.deepEqual(writes, []);
   googlePartial = false;
   blockApple = undefined;
+  denyWrite = true;
+  ownsDestination = false;
+  const denied = await ledger.submit(
+    { ...m, request: crypto.randomUUID() },
+    "guest",
+    "status",
+    ok,
+  );
+  assert.equal(denied.phase, "failed");
+  assert.equal(service.row("google")?.health, "permission_lost");
+  await assert.rejects(
+    ledger.available(id, range),
+    /destination_permission_lost/,
+  );
+  assert.equal(
+    service
+      .list()
+      .find((row) => row.provider === "google")!
+      .sources.find((s) => s.id === file.host.calendars.destination)?.health,
+    "permission_lost",
+  );
+  assert.deepEqual(writes, []);
+  ownsDestination = true;
+  denyWrite = false;
+  assert.deepEqual((await ledger.available(id, range)).slots, [start]);
   const created = await ledger.submit(
     { ...m, request: crypto.randomUUID() },
     "guest",
@@ -296,6 +354,24 @@ test("selected Google and Apple sources protect display and commit; historical d
   assert.equal(moved.error, "slot_changed");
   assert.equal(ledger.booking(b.id)?.start, start);
   assert.deepEqual(writes, ["insert"]);
+  let enteredNew!: () => void, releaseNew!: () => void;
+  const enteredGate = new Promise<void>((r) => (enteredNew = r)),
+    doneGate = new Promise<void>((r) => (releaseNew = r));
+  blockApple = async () => {
+    enteredNew();
+    await doneGate;
+  };
+  const normal = ledger.submit(input(180), "guest", "status", ok);
+  await enteredGate;
+  missingOriginal = true;
+  await assert.rejects(
+    ledger.available(id, [target + 60000, target + 60001], b.id),
+    /incomplete_busy/,
+  );
+  releaseNew();
+  assert.equal((await normal).phase, "done");
+  assert.equal(writes.filter((w) => w === "new insert").length, 1);
+  blockApple = undefined;
   appleMode = "failure";
   const cancel = await ledger.submit(
     {
@@ -312,5 +388,5 @@ test("selected Google and Apple sources protect display and commit; historical d
     ok,
   );
   assert.equal(cancel.phase, "done");
-  assert.deepEqual(writes, ["insert", "delete"]);
+  assert.deepEqual(writes, ["insert", "new insert", "delete"]);
 });

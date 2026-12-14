@@ -163,8 +163,6 @@ export async function publish({
     const historical = main !== sha || env.GITHUB_SHA !== sha;
     const completionOnly = historical || existingTag;
     if (historical) {
-      if (!existingTag)
-        throw Error("A historical release requires its exact existing tag");
       for (const tip of new Set([main, env.GITHUB_SHA])) {
         if (
           tip !== sha &&
@@ -322,7 +320,14 @@ export async function publish({
   if ((await deployed()) !== provedVersion)
     throw Error("Active version changed after verification");
   if (!tagRefs().length) {
-    if (completionOnly || verify()) throw Error("Historical tag changed");
+    // A verified, active upload can outlive the main tip. Never redeploy it.
+    // Recheck authority, artifact receipt and the deployment before a missing tag.
+    verify();
+    if (
+      !receipts().includes(proofFor(provedVersion)) ||
+      (await deployed()) !== provedVersion
+    )
+      throw Error("Cannot verify upload before tagging");
     gh(
       "api",
       "--method",
@@ -338,9 +343,16 @@ export async function publish({
   if (exact.object.type !== "commit" || exact.object.sha !== sha)
     throw Error("Tag readback failed");
   const published = JSON.parse(
-    gh("release", "list", "--limit", "100", "--json", "tagName,isDraft"),
-  ).find((r) => r.tagName === tag);
-  if (published?.isDraft)
+    gh(
+      "api",
+      "--paginate",
+      "--slurp",
+      "repos/" + env.GITHUB_REPOSITORY + "/releases?per_page=100",
+    ),
+  )
+    .flat()
+    .find((r) => r.tag_name === tag);
+  if (published?.draft)
     throw Error("Existing draft release needs owner review");
   if ((await deployed()) !== provedVersion)
     throw Error("Active version changed before release");
@@ -355,9 +367,10 @@ export async function publish({
       "--notes-file",
       "CHANGELOG.md",
     );
-  if (
-    JSON.parse(gh("release", "view", tag, "--json", "isDraft,tagName")).isDraft
-  )
+  const release = JSON.parse(
+    gh("release", "view", tag, "--json", "isDraft,tagName"),
+  );
+  if (release.isDraft !== false || release.tagName !== tag)
     throw Error("Release readback failed");
 }
 if (

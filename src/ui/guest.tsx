@@ -117,6 +117,7 @@ function Challenge({
       cancelled = true;
       script.removeEventListener("load", load);
       script.removeEventListener("error", loadError);
+      if (!window.turnstile) script.remove();
       if (id) window.turnstile?.remove(id);
     };
   }, [siteKey, onToken, retry]);
@@ -693,7 +694,12 @@ export function Guest({
           start,
           request: request.current,
           confirmed: true,
-          guest: { ...guest, zone: tz, locale: lang },
+          guest: {
+            ...guest,
+            note: i!.note ? guest.note : "",
+            zone: tz,
+            locale: lang,
+          },
           challenge,
         },
         csrf.current,

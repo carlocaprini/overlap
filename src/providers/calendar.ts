@@ -13,6 +13,25 @@ export class RejectedWrite extends Fault {
     super(code, status);
   }
 }
+export class DestinationDenied extends RejectedWrite {
+  constructor() {
+    super("destination_permission_lost", 409);
+  }
+}
+function timestamp(value: unknown) {
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i.test(
+      value,
+    )
+  )
+    return NaN;
+  try {
+    return Temporal.Instant.from(value).epochMilliseconds;
+  } catch {
+    return NaN;
+  }
+}
 export class ConditionalRejection extends Fault {}
 export class ProviderThrottle extends Fault {
   constructor(public retryAt: number) {
@@ -140,6 +159,22 @@ export class Google {
     }
     throw new Fault("calendar_limit", 422);
   }
+  async owns(calendar: string) {
+    const response = await this.request(
+      "users/me/calendarList/" + encodeURIComponent(calendar),
+    );
+    if (response.status === 404 || response.status === 410) return false;
+    const entry = await payload<{ id: string; accessRole: string }>(response);
+    check(
+      entry.id === calendar &&
+        ["owner", "writer", "reader", "freeBusyReader"].includes(
+          entry.accessRole,
+        ),
+      "incomplete_directory",
+      503,
+    );
+    return entry.accessRole === "owner";
+  }
   async busy(
     ids: string[],
     [from, to]: Interval,
@@ -160,7 +195,10 @@ export class Google {
       }),
     );
     check(
-      Date.parse(data.timeMin) <= from && Date.parse(data.timeMax) >= to,
+      timestamp(data.timeMin) <= from &&
+        timestamp(data.timeMax) >= to &&
+        data.calendars &&
+        !Array.isArray(data.calendars),
       "incomplete_busy",
       503,
     );
@@ -170,11 +208,15 @@ export class Google {
       const row = data.calendars?.[id];
       const ranges = Array.isArray(row?.busy)
         ? row.busy.map(
-            (v) => [Date.parse(v?.start), Date.parse(v?.end)] as Interval,
+            (v) => [timestamp(v?.start), timestamp(v?.end)] as Interval,
           )
         : null;
       const valid = Boolean(
-        row && !row.errors?.length && ranges && ranges.every(([a, b]) => a < b),
+        row &&
+        (row.errors === undefined ||
+          (Array.isArray(row.errors) && row.errors.length === 0)) &&
+        ranges &&
+        ranges.every(([a, b]) => a < b),
       );
       checked?.(id, valid);
       if (valid) intervals.push(...ranges!);
@@ -275,10 +317,35 @@ export class Google {
       body,
       kind === "create" ? undefined : i.etag,
     );
+    if (response.status === 403) {
+      // Only a documented calendar-level write denial establishes lost access.
+      // Rate limits and organizer/event-specific restrictions have different scope.
+      let reasons: string[] = [];
+      try {
+        const data = JSON.parse(await bounded(response, 8192));
+        if (Array.isArray(data?.error?.errors))
+          reasons = data.error.errors.map(
+            (e: { reason?: string }) => e?.reason,
+          );
+      } catch {
+        /* The HTTP status still proves the mutation was rejected. */
+      }
+      if (
+        reasons.some((r) =>
+          [
+            "forbidden",
+            "requiredAccessLevel",
+            "insufficientPermissions",
+          ].includes(r),
+        )
+      )
+        throw new DestinationDenied();
+      throw new RejectedWrite("write_rejected", 409);
+    }
     await response.body?.cancel();
     if (kind !== "create" && response.status === 412)
       throw new ConditionalRejection("prior_event_changed", 409);
-    if ([400, 401, 403, 422, 429].includes(response.status))
+    if ([400, 401, 422, 429].includes(response.status))
       throw new RejectedWrite(
         response.status === 401 ? "reauth_required" : "write_rejected",
         409,
@@ -406,15 +473,27 @@ function multistatus(text: string) {
   );
   return rows;
 }
-function props(row: DavRow): Props {
+function props(row: DavRow, optional: string[] = []): Props {
   check(
     (!row.status || /\s2\d\d\b/.test(row.status)) &&
       row.propstat?.length &&
-      row.propstat.every((p) => /\s2\d\d\b/.test(p.status)),
+      row.propstat.every(
+        (p) =>
+          /\s2\d\d\b/.test(p.status) ||
+          (/\s404\b/.test(p.status) &&
+            p.prop &&
+            Object.keys(p.prop).length &&
+            Object.keys(p.prop).every((k) => optional.includes(k))),
+      ),
     "incomplete_busy",
     503,
   );
-  return Object.assign({}, ...row.propstat.map((p) => p.prop));
+  return Object.assign(
+    {},
+    ...row.propstat
+      .filter((p) => /\s2\d\d\b/.test(p.status))
+      .map((p) => p.prop),
+  );
 }
 const stamp = (ms: number) =>
   new Date(ms)
@@ -544,6 +623,8 @@ export function expandedBusy(
         check(value instanceof ICAL.Time, "unsupported_recurrence", 503);
         skip.add(epoch(value, prop.getFirstParameter("tzid") || startZone));
       }
+      // ICAL may regard an IANA start as floating. Apply the normalized exclusions once.
+      c.removeProperty(prop);
     }
     // Evaluate explicit periods before the zero-duration master shortcut. The
     // recurrence iterator handles rule starts, while RDATE may carry its own end.
@@ -590,17 +671,20 @@ export function expandedBusy(
     // sub-minute rules cannot be evaluated safely in a request.
     const rules = c.getAllProperties("rrule");
     check(rules.length <= 1, "recurrence_limit", 503);
-    let until = Infinity;
+    let until = Infinity,
+      remainingStarts = Infinity;
     for (const rule of rules) {
       const text = rule.toICALString().toUpperCase();
       // Compare UNTIL after resolving each civil start. The iterator treats an
       // IANA TZID without an embedded VTIMEZONE as floating.
       const recur = rule.getFirstValue();
       check(recur instanceof ICAL.Recur, "unsupported_recurrence", 503);
-      if (recur.until) {
-        until = epoch(recur.until, startZone);
+      if (recur.until || recur.count !== null) {
+        if (recur.until) until = epoch(recur.until, startZone);
+        remainingStarts = recur.count ?? Infinity;
         const unbounded = recur.clone();
         unbounded.until = null;
+        unbounded.count = null;
         rule.setValue(unbounded);
       }
       check(
@@ -614,10 +698,32 @@ export function expandedBusy(
     skip.add(start);
     const iterator = e.iterator();
     let occurrence: ICAL.Time;
-    while ((occurrence = iterator.next())) {
+    while (remainingStarts > 0 && (occurrence = iterator.next())) {
       check(--remaining >= 0, "recurrence_limit", 503);
       const a = epoch(occurrence, startZone);
+      // Recurrence-generated local times skipped by a clock change do not
+      // consume COUNT. Resolve them before applying exclusions or UTC cutoffs.
+      if (a !== start && !occurrence.isDate && occurrence.zone.tzid !== "UTC") {
+        const local =
+          occurrence.zone.tzid === "floating"
+            ? Temporal.Instant.fromEpochMilliseconds(a).toZonedDateTimeISO(
+                startZone,
+              )
+            : ICAL.Time.fromJSDate(new Date(a), true).convertToZone(
+                occurrence.zone,
+              );
+        if (
+          local.year !== occurrence.year ||
+          local.month !== occurrence.month ||
+          local.day !== occurrence.day ||
+          local.hour !== occurrence.hour ||
+          local.minute !== occurrence.minute ||
+          local.second !== occurrence.second
+        )
+          continue;
+      }
       if (a >= range[1] || a > until) break;
+      remainingStarts--;
       if (skip.has(a)) continue;
       append(a, finishAt(occurrence));
       skip.add(a);
@@ -683,7 +789,8 @@ export class Apple {
       "1",
     );
     return collection.rows.flatMap((row) => {
-      const p = props(row);
+      const p = props(row, ["displayname"]);
+      check(Object.hasOwn(p, "resourcetype"), "incomplete_directory", 503);
       return p.resourcetype && Object.hasOwn(p.resourcetype, "calendar")
         ? [
             {

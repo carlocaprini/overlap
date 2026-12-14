@@ -199,8 +199,12 @@ export class Store {
           "SELECT sources FROM connections WHERE provider=?",
           provider,
         );
-        const sources: { id: string; owner: boolean; available?: boolean }[] =
-          JSON.parse(connection?.sources ?? "[]");
+        const sources: {
+          id: string;
+          owner: boolean;
+          writeDenied?: boolean;
+          available?: boolean;
+        }[] = JSON.parse(connection?.sources ?? "[]");
         check(
           ids.every((id) =>
             sources.some((s) => s.id === id && s.available !== false),
@@ -213,7 +217,9 @@ export class Store {
           c.destination !== previous.file.host.calendars.destination
         )
           check(
-            sources.some((s) => s.id === c.destination && s.owner),
+            sources.some(
+              (s) => s.id === c.destination && s.owner && !s.writeDenied,
+            ),
             "destination_not_owned",
           );
       }

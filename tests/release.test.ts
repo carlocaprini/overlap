@@ -223,16 +223,18 @@ test("publication resumes only the exact tested upload and refuses inherited rel
     }
     if (path.includes("/git/ref/tags/"))
       return JSON.stringify({ object: { type: "commit", sha } });
-    if (args[0] === "release" && args[1] === "list")
-      return JSON.stringify(
-        releases ? [{ tagName: "v" + version, isDraft: false }] : [],
-      );
+    if (path.endsWith("/releases?per_page=100"))
+      return JSON.stringify([
+        [],
+        releases ? [{ tag_name: "v" + version, draft: false }] : [],
+      ]);
     if (args[0] === "release" && args[1] === "create") {
       if (interruptRelease) throw Error("release interrupted");
       releases++;
       return "";
     }
-    if (args[0] === "release" && args[1] === "view") return '{"isDraft":false}';
+    if (args[0] === "release" && args[1] === "view")
+      return JSON.stringify({ isDraft: false, tagName: "v" + version });
     throw Error("Unexpected command");
   };
   const attempt = (workflowSha = sha) =>
@@ -265,6 +267,12 @@ test("publication resumes only the exact tested upload and refuses inherited rel
   assert.equal(releases, 0);
   assert.equal(tags, 0);
   writeFileSync(join(root, "dist/index.html"), "Overlap");
+  main = "b".repeat(40);
+  active = crypto.randomUUID();
+  await assert.rejects(attempt(), /proven active upload/);
+  assert.equal(tags, 0);
+  assert.equal(uploads, 1);
+  active = upload;
   await assert.rejects(attempt(), /release interrupted/);
   assert.equal(tags, 1);
   main = "b".repeat(40);

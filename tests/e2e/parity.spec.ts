@@ -362,3 +362,77 @@ test("activity filters supersede pending pages and recovery reaches a booking ou
     .click();
   await expect.poll(() => verified).toBe("operation-31");
 });
+
+test("older grants can be revoked and issuance preserves the one-time token after a failed state refresh", async ({
+  page,
+}) => {
+  await page.goto("/admin");
+  await page
+    .getByLabel("Owner password")
+    .fill(process.env.OVERLAP_TEST_PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  let granted = false,
+    revoked = false,
+    failList = true;
+  const tokens = Array.from({ length: 106 }, (_, i) => ({
+    id: "grant-" + (106 - i),
+    position: 106 - i,
+    name: i === 105 ? "Earlier active grant" : "Retired grant",
+    scopes: '["links:read"]',
+    expires: Date.UTC(2028, 0, 1),
+    revoked: i === 105 ? 0 : 1,
+    used: null,
+  }));
+  await page.route("**/api/v1/admin/tokens?*", (r) => {
+    const before = Number(
+      new URL(r.request().url()).searchParams.get("before") || 1e9,
+    );
+    if (failList) {
+      failList = false;
+      return r.fulfill({ status: 503, json: { error: "unavailable" } });
+    }
+    return r.fulfill({
+      json: tokens.filter((t) => t.position < before).slice(0, 21),
+    });
+  });
+  await page.route("**/api/v1/admin/revoke", (r) => {
+    expect(r.request().postDataJSON().id).toBe("grant-1");
+    revoked = true;
+    tokens.at(-1)!.revoked = 1;
+    return r.fulfill({ json: { ok: true } });
+  });
+  page.on("dialog", (d) => d.accept());
+  await page.getByRole("button", { name: "Agent access", exact: true }).click();
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  for (let i = 0; i < 5; i++)
+    await page.getByRole("button", { name: "Next", exact: true }).click();
+  const older = page
+    .locator("article")
+    .filter({
+      has: page.getByRole("heading", { name: "Earlier active grant" }),
+    });
+  await older.getByRole("button", { name: "Revoke", exact: true }).click();
+  await expect.poll(() => revoked).toBe(true);
+  await page.route("**/api/v1/admin/token", (r) => {
+    granted = true;
+    return r.fulfill({
+      json: { id: "grant-new", secret: "synthetic-one-time-value" },
+    });
+  });
+  await page.route("**/api/v1/admin/state", (r) =>
+    granted
+      ? r.fulfill({ status: 503, json: { error: "unavailable" } })
+      : r.fallback(),
+  );
+  await page.getByLabel("Token name").fill("Read links");
+  await page.getByLabel("links:read", { exact: true }).check();
+  await page.getByRole("button", { name: "Issue token" }).click();
+  await expect(page.getByLabel("Copy this token now")).toHaveValue(
+    "synthetic-one-time-value",
+  );
+  await expect(
+    page.getByText(/Could not refresh the Control Center/),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Hide token" }).click();
+  await expect(page.getByLabel("Copy this token now")).toHaveCount(0);
+});

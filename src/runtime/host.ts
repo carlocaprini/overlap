@@ -70,8 +70,8 @@ export class HostObject extends DurableObject<Env> {
       ctx.storage.transactionSync(fn),
     );
     this.db.migrate();
-    this.connections = new Connections(this.db, env, () =>
-      this.ledger.requiredSourceFailed(),
+    this.connections = new Connections(this.db, env, (destination) =>
+      this.ledger.requiredSourceFailed(destination),
     );
     this.ledger = new Ledger(
       this.db,
@@ -401,9 +401,12 @@ export class HostObject extends DurableObject<Env> {
           health,
           csrf: s.csrf,
           upcoming: this.db.rows(
-            "SELECT id,start,duration,state,snapshot FROM bookings WHERE start>=? ORDER BY start LIMIT 8",
+            "SELECT id,start,duration,state,snapshot FROM bookings WHERE start>=? AND state IN ('confirmed','pending','needs_review') ORDER BY start,id LIMIT 8",
             Date.now(),
           ),
+          recoveryCount: this.db.one<{ count: number }>(
+            "SELECT count(*) count FROM ops WHERE phase NOT IN ('done','failed')",
+          )!.count,
           recovery: this.db.rows(
             "SELECT id,kind,phase,attempt,due FROM ops WHERE phase NOT IN ('done','failed') ORDER BY due LIMIT 30",
           ),
@@ -431,12 +434,27 @@ export class HostObject extends DurableObject<Env> {
         );
       }
       if (get && p === "/admin/export") return json(file);
-      if (get && p === "/admin/tokens")
+      if (get && p === "/admin/tokens") {
+        const before = z.coerce
+          .number()
+          .int()
+          .positive()
+          .safe()
+          .parse(url.searchParams.get("before") ?? Number.MAX_SAFE_INTEGER);
+        const limit = z.coerce
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .parse(url.searchParams.get("limit") ?? 100);
         return json(
           this.db.rows(
-            "SELECT id,name,scopes,used,expires,created,revoked FROM tokens ORDER BY rowid DESC LIMIT 100",
+            "SELECT rowid AS position,id,name,scopes,used,expires,created,revoked FROM tokens WHERE rowid<? ORDER BY rowid DESC LIMIT ?",
+            before,
+            limit,
           ),
         );
+      }
       if (get && p === "/admin/activity") {
         const offset = z.coerce
             .number()

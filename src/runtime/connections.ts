@@ -1,6 +1,7 @@
 import {
   Apple,
   RejectedWrite,
+  DestinationDenied,
   ProviderThrottle,
   Google,
   payload,
@@ -46,6 +47,8 @@ interface Row {
 interface DirectorySource extends Source {
   external: string;
   available: boolean;
+  writeDenied?: boolean;
+  writeGeneration?: number;
 }
 interface Credential {
   refresh?: string;
@@ -65,7 +68,7 @@ export class Connections {
   constructor(
     public db: Store,
     public env: Settings,
-    private onUnavailable: () => void = () => {},
+    private onUnavailable: (onlyDestination?: string) => void = () => {},
   ) {}
   get synthetic() {
     return (
@@ -173,6 +176,7 @@ export class Connections {
       if (current)
         Object.assign(current, {
           owner: source.owner,
+          writeDenied: false,
           label: source.label,
           available: true,
         });
@@ -514,17 +518,43 @@ export class Connections {
         ...r,
         nextRetry: this.retryAt(r.provider, r.generation) || null,
         sources: (JSON.parse(r.sources) as DirectorySource[]).map(
-          ({ id, label, owner, available }) => ({
+          ({ id, label, owner, available, writeDenied }) => ({
             id,
             label,
-            owner,
+            owner: owner && !writeDenied,
             available,
-            health: health.get(id)?.health ?? "unknown",
+            health: writeDenied
+              ? "permission_lost"
+              : (health.get(id)?.health ?? "unknown"),
             checked: health.get(id)?.checked ?? null,
             lastSuccess: health.get(id)?.last_success ?? null,
           }),
         ),
       }));
+  }
+  private destinationAccess(id: string, denied: boolean, generation: number) {
+    const row = this.row("google");
+    if (!row || row.generation !== generation) return;
+    const directory: DirectorySource[] = JSON.parse(row.sources);
+    const entry = directory.find((s) => s.id === id);
+    if (!entry) return;
+    entry.writeDenied = denied;
+    if (denied) entry.writeGeneration = (entry.writeGeneration ?? 0) + 1;
+    if (!denied) {
+      entry.owner = true;
+      entry.available = true;
+    }
+    this.db.run(
+      "UPDATE connections SET sources=? WHERE provider='google' AND generation=?",
+      JSON.stringify(directory),
+      generation,
+    );
+    if (denied) {
+      this.sourceHealth(id, "permission_lost");
+      if (this.db.config().file.host.calendars.destination === id)
+        this.health("google", "permission_lost");
+      else this.onUnavailable(id);
+    }
   }
   async provider(destination: string): Promise<Provider> {
     if (this.synthetic) return this.mock();
@@ -536,6 +566,7 @@ export class Connections {
         const { file, revision } = this.db.config(),
           c = file.host.calendars;
         check(c.destination, "unavailable", 503);
+        const failures = new Set<string>();
         const tracked = async <T>(
           provider: "google" | "icloud",
           work: () => Promise<T>,
@@ -546,13 +577,30 @@ export class Connections {
               this.health(provider, "verified");
             return result;
           } catch (e) {
-            if (this.db.config().revision === revision)
-              this.health(
-                provider,
-                e instanceof Fault && e.code === "reauth_required"
-                  ? "reauth_required"
-                  : "unavailable",
-              );
+            if (this.db.config().revision === revision) {
+              const historicalOnly =
+                provider === "google" &&
+                destination !== c.destination &&
+                failures.size === 1 &&
+                failures.has(destination) &&
+                (!c.google.includes(destination) ||
+                  (e instanceof Fault &&
+                    [
+                      "destination_permission_lost",
+                      "destination_not_owned",
+                    ].includes(e.code)));
+              if (historicalOnly) this.onUnavailable(destination);
+              else
+                this.health(
+                  provider,
+                  e instanceof Fault && e.code === "reauth_required"
+                    ? "reauth_required"
+                    : e instanceof Fault &&
+                        e.code === "destination_permission_lost"
+                      ? "permission_lost"
+                      : "unavailable",
+                );
+            }
             throw e;
           }
         };
@@ -560,21 +608,47 @@ export class Connections {
           ...new Set([...c.google, c.destination, destination]),
         ];
         const source = (id: string, complete: boolean) => {
+          if (!complete) failures.add(id);
           if (this.db.config().revision === revision)
             this.sourceHealth(id, complete ? "verified" : "unavailable");
         };
-        const intervals = await tracked("google", () => {
+        const intervals = await tracked("google", async () => {
           const directory: DirectorySource[] = JSON.parse(
             this.row("google")?.sources ?? "[]",
           );
           for (const required of new Set([c.destination, destination])) {
+            const entry = directory.find((s) => s.id === required);
             if (
-              !directory.some(
-                (s) => s.id === required && s.owner && s.available,
-              )
+              entry &&
+              (entry.writeDenied || !entry.owner || !entry.available)
             ) {
+              // FreeBusy can remain readable after write access is revoked.
+              // Only an authoritative owner-role check can clear a known denial.
+              if (!(await google.owns(entry.external))) {
+                failures.add(required!);
+                this.sourceHealth(required!, "permission_lost");
+                throw new Fault(
+                  entry.writeDenied
+                    ? "destination_permission_lost"
+                    : "destination_not_owned",
+                  503,
+                );
+              }
+              const current = this.row("google");
+              check(
+                current?.generation === generation &&
+                  (JSON.parse(current.sources) as DirectorySource[]).some(
+                    (s) =>
+                      s.id === required &&
+                      s.writeGeneration === entry.writeGeneration,
+                  ),
+                "stale_grant",
+                409,
+              );
+              this.destinationAccess(required!, false, generation);
+            } else if (!entry?.owner || !entry.available) {
               source(required!, false);
-              check(false, "destination_not_owned", 503);
+              throw new Fault("destination_not_owned", 503);
             }
           }
           const sources = new Map(
@@ -631,11 +705,17 @@ export class Connections {
           // No event request has left this adapter.
           throw new RejectedWrite("write_rejected", 409);
         }
-        await this.withProvider(
-          "google",
-          () => google.write(k, { ...i, destination: calendar }),
-          "mutation",
-        );
+        try {
+          await this.withProvider(
+            "google",
+            () => google.write(k, { ...i, destination: calendar }),
+            "mutation",
+          );
+        } catch (error) {
+          if (error instanceof DestinationDenied)
+            this.destinationAccess(i.destination, true, generation);
+          throw error;
+        }
       },
     };
   }
