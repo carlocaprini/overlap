@@ -286,3 +286,58 @@ test("seeded busy and capacity restrictions agree with a UTC oracle and cannot a
     { seed: 309751, numRuns: 160 },
   );
 });
+
+test("host and link exact dates override ranges independently before their windows intersect", () => {
+  const { host, l } = setup();
+  l.duration = l.step = 30;
+  l.schedule.weekly = Array.from({ length: 7 }, () => [[570, 780]]);
+  host.schedule.overrides = [
+    { from: "2026-03-24", through: "2026-03-27", windows: [[600, 840]] },
+    { from: "2026-03-25", through: "2026-03-25", windows: [] },
+    { from: "2026-03-26", through: "2026-03-26", windows: [[720, 900]] },
+  ];
+  l.schedule.overrides = [
+    { from: "2026-03-24", through: "2026-03-27", windows: [[540, 720]] },
+    { from: "2026-03-25", through: "2026-03-25", windows: [[480, 1020]] },
+    { from: "2026-03-26", through: "2026-03-26", windows: [[780, 960]] },
+    { from: "2026-03-27", through: "2026-03-27", windows: [] },
+  ];
+  const weekly = [
+    "09:30",
+    "10:00",
+    "10:30",
+    "11:00",
+    "11:30",
+    "12:00",
+    "12:30",
+  ];
+  const expected: Record<string, string[]> = {
+    "2026-03-23": weekly,
+    "2026-03-24": ["10:00", "10:30", "11:00", "11:30"],
+    "2026-03-25": [],
+    "2026-03-26": ["13:00", "13:30", "14:00", "14:30"],
+    "2026-03-27": [],
+    "2026-03-28": weekly,
+  };
+  const now = ms("2026-03-23T00:00Z");
+  for (const hostOrder of [
+    host.schedule.overrides,
+    host.schedule.overrides.toReversed(),
+  ]) {
+    host.schedule.overrides = hostOrder;
+    for (const linkOrder of [
+      l.schedule.overrides,
+      l.schedule.overrides.toReversed(),
+    ]) {
+      l.schedule.overrides = linkOrder;
+      for (const [date, times] of Object.entries(expected)) {
+        const from = ms(date + "T00:00Z");
+        assert.deepEqual(
+          slots(host, l, "l", now, [from, from + day], [], []),
+          times.map((time) => ms(date + "T" + time + "Z")),
+          date,
+        );
+      }
+    }
+  }
+});

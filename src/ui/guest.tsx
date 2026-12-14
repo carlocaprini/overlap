@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { guestDetails } from "../domain/guest";
+import { useEffect, useId, useRef, useState } from "react";
 import { Temporal } from "@js-temporal/polyfill";
 import {
   bookingPresentation,
@@ -22,6 +23,8 @@ import {
   tr,
   useLanguage,
 } from "./common";
+const contactFields = ["name", "email", "note"] as const;
+type ContactField = (typeof contactFields)[number];
 interface Invite {
   id: string;
   lang: Locale;
@@ -38,6 +41,7 @@ interface Invite {
   horizon: number;
 }
 interface Receipt {
+  zone?: string;
   id: string;
   link: string;
   version: number;
@@ -252,6 +256,51 @@ export function Guest({
     [fresh, setFresh] = useState(false),
     [cancel, setCancel] = useState(false),
     [checkingChange, setCheckingChange] = useState(false);
+  const guestForm = useRef<HTMLFormElement>(null);
+  const fieldPrefix = useId();
+  const [invalidFields, setInvalidFields] = useState<ContactField[]>([]);
+  function markInvalid(fields: string[]) {
+    const invalid = contactFields.filter((name) => fields.includes(name));
+    if (!invalid.length) return false;
+    setInvalidFields(invalid);
+    const first = guestForm.current?.elements.namedItem(invalid[0]);
+    if (first instanceof HTMLElement) first.focus();
+    return true;
+  }
+  function updateField(key: ContactField, value: string) {
+    setGuest((current) => ({ ...current, [key]: value }));
+    setInvalidFields((current) => current.filter((field) => field !== key));
+  }
+  function fieldAttributes(key: ContactField) {
+    const invalid = invalidFields.includes(key);
+    return {
+      name: key,
+      "aria-invalid": invalid || undefined,
+      "aria-describedby": invalid ? fieldPrefix + key : undefined,
+    };
+  }
+  function fieldError(key: ContactField) {
+    if (!invalidFields.includes(key)) return null;
+    const message = {
+      name: t(
+        "Enter a name between 1 and 100 characters.",
+        "Inserisci un nome da 1 a 100 caratteri.",
+      ),
+      email: t(
+        "Enter a complete email address, such as name@example.org.",
+        "Inserisci un indirizzo email completo, ad esempio nome@example.org.",
+      ),
+      note: t(
+        "Keep the note to 500 characters or fewer.",
+        "La nota può contenere al massimo 500 caratteri.",
+      ),
+    }[key];
+    return (
+      <p className="field-error" role="alert" id={fieldPrefix + key}>
+        {message}
+      </p>
+    );
+  }
   const request = useRef(""),
     csrf = useRef(""),
     inflight = useRef(false),
@@ -278,6 +327,14 @@ export function Guest({
   const detailsHeading = useRef<HTMLHeadingElement>(null),
     choicesHeading = useRef<HTMLHeadingElement>(null);
   const [dayKey, setDayKey] = useState("");
+  const manualZone = useRef(false);
+  useEffect(() => {
+    const saved = receipt?.zone;
+    if (saved && !manualZone.current && zone.safeParse(saved).success) {
+      setZone(saved);
+      setZoneEdit(saved);
+    }
+  }, [receipt?.zone]);
   const returnFocus = useRef(false);
   const [bookingIssue, setBookingIssue] = useState("");
   const [details, setDetails] = useState(false),
@@ -327,6 +384,25 @@ export function Guest({
         sessionStorage.removeItem("overlap.attempt.link");
         request.current = "";
         unavailableInvitation();
+        return;
+      }
+      if (
+        !moving &&
+        !manage &&
+        !statusPage &&
+        e instanceof ApiError &&
+        e.status === 422 &&
+        e.code === "invalid_input" &&
+        markInvalid(
+          e.fields
+            .filter((path) => path.startsWith("guest."))
+            .map((path) => path.slice(6)),
+        )
+      ) {
+        sessionStorage.removeItem("overlap.attempt.path." + request.current);
+        sessionStorage.removeItem("overlap.attempt.id");
+        sessionStorage.removeItem("overlap.attempt.link");
+        request.current = "";
         return;
       }
       if (pendingChange.current) setCheckingChange(true);
@@ -756,6 +832,7 @@ export function Guest({
     setReceipt(null);
     setCancel(false);
     setGuest({ name: "", email: "", note: "" });
+    setInvalidFields([]);
     request.current = "";
   };
   function finishChange(r: Receipt) {
@@ -813,6 +890,16 @@ export function Guest({
     setZoneEdit(tz);
     if (preview) return;
     const i = invite;
+    const contact = { ...guest, note: i?.note ? guest.note : "" };
+    if (!moving) {
+      const result = guestDetails.safeParse(contact);
+      if (!result.success) {
+        markInvalid(result.error.issues.map((issue) => String(issue.path[0])));
+        return;
+      }
+      Object.assign(contact, result.data);
+      setInvalidFields([]);
+    }
     if (demo) {
       setReceipt({
         id: "demo",
@@ -866,8 +953,7 @@ export function Guest({
           request: request.current,
           confirmed: true,
           guest: {
-            ...guest,
-            note: i!.note ? guest.note : "",
+            ...contact,
             zone: tz,
             locale: lang,
           },
@@ -929,6 +1015,7 @@ export function Guest({
           setZoneEdit(e.target.value);
           const nextZone = e.target.value;
           if (zone.safeParse(nextZone).success) {
+            manualZone.current = true;
             if (findFirst) setDate(localDate(Date.now(), nextZone).toString());
             setZone(nextZone);
           }
@@ -1246,6 +1333,8 @@ export function Guest({
             </>
           ) : details && start ? (
             <form
+              ref={guestForm}
+              noValidate
               onSubmit={(e) => {
                 e.preventDefault();
                 void act(submit);
@@ -1298,36 +1387,36 @@ export function Guest({
                     <input
                       required
                       maxLength={100}
+                      {...fieldAttributes("name")}
                       value={guest.name}
                       autoComplete="name"
-                      onChange={(e) =>
-                        setGuest({ ...guest, name: e.target.value })
-                      }
+                      onChange={(e) => updateField("name", e.target.value)}
                     />
                   </Field>
+                  {fieldError("name")}
                   <Field label="Email">
                     <input
                       required
                       type="email"
                       autoComplete="email"
                       maxLength={254}
+                      {...fieldAttributes("email")}
                       value={guest.email}
-                      onChange={(e) =>
-                        setGuest({ ...guest, email: e.target.value })
-                      }
+                      onChange={(e) => updateField("email", e.target.value)}
                     />
                   </Field>
+                  {fieldError("email")}
                   {invite?.note && (
                     <Field label={t("Optional note", "Nota facoltativa")}>
                       <textarea
                         maxLength={500}
+                        {...fieldAttributes("note")}
                         value={guest.note}
-                        onChange={(e) =>
-                          setGuest({ ...guest, note: e.target.value })
-                        }
+                        onChange={(e) => updateField("note", e.target.value)}
                       />
                     </Field>
                   )}
+                  {invite?.note && fieldError("note")}
                   <p className="small">
                     {t(
                       "Your host uses your name and email to manage this appointment and send the Google Calendar invitation.",

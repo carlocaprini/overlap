@@ -830,3 +830,8 @@ fieldset {
     margin: 0.35rem 0 0.65rem;
   }
 }
+
+.field-error {
+  font-weight: 600;
+  margin: 0.25rem 0 0.75rem;
+}

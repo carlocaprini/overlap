@@ -1334,3 +1334,110 @@ test("returning from earliest selection restores its date, exact slot and keyboa
   await expect(later).toContainText("Selezionato");
   await expect(page.locator('[data-slot][aria-pressed="true"]')).toHaveCount(1);
 });
+
+for (const demo of [false, true]) {
+  test(
+    "guest contact validation is localized and recoverable in the " +
+      (demo ? "demo" : "booking form"),
+    async ({ page }) => {
+      const time = Date.UTC(2027, 0, 6, 12);
+      await page.clock.setFixedTime(new Date("2027-01-05T12:00Z"));
+      let drafts = 0;
+      const submitted: {
+        request: string;
+        guest: { name: string; email: string };
+      }[] = [];
+      await page.route("**/api/v1/invites/contact?*", (r) =>
+        r.fulfill({
+          json: {
+            id: "example",
+            title: "Studio",
+            host: "Studio Loop",
+            duration: 30,
+            revision: 1,
+            horizon: 7,
+          },
+        }),
+      );
+      await page.route("**/api/v1/invites/contact/slots?*", (r) =>
+        r.fulfill({ json: { slots: [time], revision: 1 } }),
+      );
+      await page.route("**/api/v1/draft", (r) => {
+        drafts++;
+        return r.fulfill({ json: { csrf: "test" } });
+      });
+      await page.route("**/api/v1/invites/contact/book", (r) => {
+        submitted.push(r.request().postDataJSON());
+        return submitted.length === 1
+          ? r.fulfill({
+              status: 422,
+              json: { error: "invalid_input", fields: ["guest.email"] },
+            })
+          : r.fulfill({ status: 201, json: { id: "booking", phase: "done" } });
+      });
+      await page.route("**/api/v1/status?*", (r) =>
+        r.fulfill({
+          json: {
+            id: "booking",
+            state: "confirmed",
+            start: time,
+            version: 1,
+            duration: 30,
+            operation: { kind: "create", phase: "done" },
+          },
+        }),
+      );
+      await page.goto(demo ? "/demo/?lang=en" : "/b/contact?lang=en");
+      await page.getByRole("button", { name: /Pick earliest/ }).click();
+      const name = page.getByRole("textbox", { name: "Name", exact: true });
+      const email = page.getByRole("textbox", { name: "Email", exact: true });
+      await name.fill("   ");
+      await email.fill("guest@example");
+      await page.getByRole("button", { name: "Confirm booking" }).click();
+      await expect(name).toBeFocused();
+      await expect(name).toHaveAttribute("aria-invalid", "true");
+      await expect(name).toHaveAccessibleDescription(/Enter a name/);
+      await expect(email).toHaveAccessibleDescription(/complete email address/);
+      await page.getByRole("combobox", { name: "Language" }).selectOption("it");
+      const nome = page.getByRole("textbox", { name: "Nome", exact: true });
+      await expect(nome).toHaveAccessibleDescription(/Inserisci un nome/);
+      await expect(email).toHaveAccessibleDescription(
+        /indirizzo email completo/,
+      );
+      expect(drafts).toBe(0);
+      expect(submitted).toHaveLength(0);
+      await nome.fill("  Studio Guest  ");
+      await email.fill("GUEST@example.invalid");
+      const confirm = page.getByRole("button", {
+        name: "Conferma prenotazione",
+      });
+      await confirm.click();
+      if (!demo) {
+        await expect(email).toBeFocused();
+        await expect(email).toHaveAccessibleDescription(
+          /indirizzo email completo/,
+        );
+        await expect(nome).toHaveValue("  Studio Guest  ");
+        await expect(page.getByRole("button", { name: "Riprova" })).toHaveCount(
+          0,
+        );
+        await email.fill("CONTACT@example.invalid");
+        await confirm.click();
+      }
+      await expect(
+        page.getByRole("heading", { name: "Prenotazione confermata" }),
+      ).toBeVisible();
+      if (demo) {
+        expect(drafts).toBe(0);
+        expect(submitted).toHaveLength(0);
+      } else {
+        expect(submitted).toHaveLength(2);
+        expect(submitted[0].request).not.toBe(submitted[1].request);
+        expect(submitted[1].guest).toMatchObject({
+          name: "Studio Guest",
+          email: "contact@example.invalid",
+        });
+      }
+    },
+  );
+}

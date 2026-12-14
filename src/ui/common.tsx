@@ -39,6 +39,7 @@ export class ApiError extends Error {
     public code: string,
     public status: number,
     public retryAfterSeconds?: number,
+    public fields: string[] = [],
   ) {
     super(code);
   }
@@ -61,13 +62,18 @@ export async function api<T>(
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   });
-  const data = (await r.json()) as T & { error?: string };
+  const data = (await r.json()) as T & { error?: string; fields?: unknown };
   if (!r.ok) {
     const delay = Number(r.headers.get("Retry-After"));
     throw new ApiError(
       data.error || "unavailable",
       r.status,
       Number.isInteger(delay) && delay > 0 ? delay : undefined,
+      Array.isArray(data.fields)
+        ? data.fields
+            .slice(0, 8)
+            .filter((v): v is string => typeof v === "string")
+        : [],
     );
   }
   return data;

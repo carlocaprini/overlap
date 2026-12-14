@@ -173,10 +173,11 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   });
   expect(JSON.stringify(result.content)).toContain("Design consultation");
   await client.close();
-  const ctx = await browser.newContext({ baseURL: origin }),
+  const ctx = await browser.newContext({ baseURL: origin, timezoneId: "UTC" }),
     guest = await ctx.newPage();
   await guest.goto(share + "?lang=en");
   await guest.getByRole("button", { name: /Pick earliest time/ }).click();
+  await guest.getByLabel("Time zone", { exact: true }).fill("America/New_York");
   await guest.getByLabel("Name", { exact: true }).fill("Sample Guest");
   await guest
     .getByLabel("Email", { exact: true })
@@ -210,6 +211,7 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
       .getAttribute("href");
   await guest.getByRole("combobox", { name: "Language" }).selectOption("it");
   const checkItalianReceipt = async () => {
+    await expect(guest.getByText(/ · America\/New_York$/)).toBeVisible();
     await expect(guest.locator(".guest-shell")).toHaveAttribute(
       "data-preset",
       "plum",
