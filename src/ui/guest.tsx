@@ -204,8 +204,20 @@ function mockTimes(link: Link, date: string, tz: string, avoid?: number) {
     "demo",
     Date.now(),
     [from, end],
-    avoid ? [[avoid, avoid + link.duration * 60000]] : [],
     [],
+    avoid === undefined
+      ? []
+      : [
+          {
+            booking: "demo",
+            link: "demo",
+            start: avoid,
+            duration: link.duration,
+            before: link.before,
+            after: link.after,
+          },
+        ],
+    avoid === undefined ? undefined : "demo",
   );
 }
 const zones = Intl.supportedValuesOf("timeZone");

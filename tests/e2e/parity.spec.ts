@@ -85,6 +85,19 @@ test("every link field survives editor, configuration file and scoped MCP round 
       .toBe(600);
   }
   await button("Scheduling").click();
+  const length = page.getByLabel("Meeting length (min)", { exact: true });
+  await length.fill("61");
+  await button("Invitation").click();
+  await button("Save invitation").click();
+  await expect(length).toHaveValue("61");
+  await expect(length).toHaveAccessibleDescription(
+    /whole number between 1 and 60/,
+  );
+  await expect(
+    page
+      .getByRole("alert")
+      .filter({ hasText: "Check the invitation settings" }),
+  ).toBeFocused();
   for (const [label, value] of Object.entries({
     "Meeting length (min)": 42,
     "Start interval (min)": 12,

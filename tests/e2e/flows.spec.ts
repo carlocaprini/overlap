@@ -5,6 +5,7 @@ import { defaultLink } from "../../src/domain/config";
 test("localized public demo works without API traffic and supports reduced motion", async ({
   page,
 }) => {
+  await page.clock.setFixedTime(new Date("2027-01-04T07:00Z"));
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
   const calls: string[] = [];
@@ -17,6 +18,9 @@ test("localized public demo works without API traffic and supports reduced motio
     (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
   ).toEqual([]);
   await page.getByRole("link", { name: /Prova la demo/ }).click();
+  const firstSlot = Number(
+    await page.locator("[data-slot]").first().getAttribute("data-slot"),
+  );
   await page.getByRole("button", { name: /Scegli il primo/ }).click();
   await page.getByLabel("Nome", { exact: true }).fill("Demo Guest");
   await page.getByLabel("Email", { exact: true }).fill("demo@example.invalid");
@@ -25,6 +29,14 @@ test("localized public demo works without API traffic and supports reduced motio
     page.getByRole("heading", { name: "Prenotazione confermata" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Sposta", exact: true }).click();
+  const nextSlot = page.locator("[data-slot]").first();
+  // A 30-minute meeting with ten minutes on each side needs 50 minutes
+  // between starts. The 15-minute grid advances to the next full hour.
+  await expect(nextSlot).toBeVisible();
+  await expect(nextSlot).toHaveAttribute(
+    "data-slot",
+    String(firstSlot + 60 * 60_000),
+  );
   await page.getByRole("button", { name: /Scegli il primo/ }).click();
   await page.getByRole("button", { name: "Conferma spostamento" }).click();
   await page.getByRole("button", { name: "Annulla prenotazione" }).click();
@@ -177,7 +189,9 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
     guest = await ctx.newPage();
   await guest.goto(share + "?lang=en");
   await guest.getByRole("button", { name: /Pick earliest time/ }).click();
-  await guest.getByLabel("Time zone", { exact: true }).fill("America/New_York");
+  await guest
+    .getByRole("combobox", { name: "Time zone", exact: true })
+    .fill("America/New_York");
   await guest.getByLabel("Name", { exact: true }).fill("Sample Guest");
   await guest
     .getByLabel("Email", { exact: true })

@@ -759,3 +759,167 @@ test("an interrupted create adopts only a cancelled event bound to that creation
   );
   assert.equal(provider.writes, 1);
 });
+
+for (const count of [2, 10, 50]) {
+  test(
+    count +
+      " staggered requests across two links serialize distinct overlapping starts",
+    async () => {
+      const { db, ledger, provider, input, id } = fixture();
+      const { file, revision } = db.config();
+      const primary = file.links[0].config;
+      primary.duration = 60;
+      primary.step = 1;
+      const second = crypto.randomUUID();
+      file.links.push({ id: second, config: structuredClone(primary) });
+      db.save(file, revision, "owner", "configure");
+      let started!: () => void, release!: () => void;
+      const reached = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      const pending = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      provider.beforeBusy = async () => {
+        started();
+        await pending;
+      };
+      const first = input();
+      const winner = ledger.submit(first, "guest-0", "status-0", ok);
+      await reached;
+      try {
+        // The first contender holds its window while the others arrive with distinct
+        // starts. Every envelope shares at least one minute with every other one.
+        for (let offset = 1; offset < count; offset += 5) {
+          const batch = Array.from(
+            { length: Math.min(5, count - offset) },
+            (_, j) => {
+              const index = offset + j;
+              return ledger.submit(
+                { ...input(index), link: index % 2 === 1 ? second : id },
+                "guest-" + index,
+                "status-" + index,
+                ok,
+              );
+            },
+          );
+          const results = await Promise.allSettled(batch);
+          for (const result of results) {
+            assert.equal(result.status, "rejected");
+            if (result.status === "rejected")
+              assert.match(String(result.reason), /slot_changed/);
+          }
+        }
+        assert.equal(db.rows("SELECT start FROM holds").length, 1);
+      } finally {
+        release();
+      }
+      assert.equal((await winner).phase, "done");
+      assert.equal(provider.writes, 1);
+      // The boundary immediately after the winning meeting is free on the other link.
+      const adjacent = await ledger.submit(
+        { ...input(60), link: second },
+        "neighbor",
+        "receipt",
+        ok,
+      );
+      assert.equal(adjacent.phase, "done");
+      assert.equal(provider.writes, 2);
+    },
+  );
+}
+
+for (const period of ["day", "week"] as const) {
+  for (const scope of ["host", "link"] as const) {
+    test(
+      scope +
+        " " +
+        period +
+        " capacity charges both periods of an unverified move",
+      async (t) => {
+        // Sunday to Monday also crosses the ISO week-year.
+        t.mock.timers.enable({
+          apis: ["Date"],
+          now: Date.parse("2027-01-02T00:00Z"),
+        });
+        const { db, ledger, provider, input } = fixture();
+        const { file, revision } = db.config();
+        const limits = (scope === "host" ? file.host : file.links[0].config)
+          .schedule.limits;
+        limits[period === "week" ? "weekCount" : "dayCount"] = 1;
+        limits[period === "week" ? "weekMinutes" : "dayMinutes"] = 30;
+        db.save(file, revision, "owner", "limit");
+        const source = input();
+        const original = await ledger.submit(source, "guest", "status", ok);
+        const old = ledger.booking(original.id)!;
+        const full = await ledger.submit(
+          input(1440),
+          "other",
+          "other-status",
+          ok,
+        );
+        const other = ledger.booking(full.id)!;
+        const move = () => ({
+          ...input(1440 + 90),
+          kind: "move" as const,
+          booking: old.id,
+          version: old.version,
+        });
+        await assert.rejects(
+          ledger.submit(move(), "guest", "status", ok),
+          /slot_changed/,
+        );
+        assert.equal(provider.writes, 2);
+        assert.equal(ledger.booking(old.id)?.start, source.start);
+        assert.equal(
+          (
+            await ledger.submit(
+              {
+                ...input(),
+                kind: "cancel",
+                booking: other.id,
+                version: other.version,
+              },
+              "other",
+              "other-status",
+              ok,
+            )
+          ).phase,
+          "done",
+        );
+        provider.uncertain = true;
+        const moving = await ledger.submit(move(), "guest", "status", ok);
+        assert.equal(moving.phase, "intent");
+        assert.deepEqual(
+          db
+            .rows<{ start: number }>(
+              "SELECT start FROM holds WHERE booking=? ORDER BY start",
+              old.id,
+            )
+            .map((h) => h.start),
+          [source.start, move().start],
+        );
+        // Both days/weeks are charged, even for disjoint candidate times.
+        for (const offset of [180, 1440 + 180]) {
+          await assert.rejects(
+            ledger.submit(input(offset), "later", "receipt", ok),
+            /slot_changed/,
+          );
+        }
+        provider.uncertain = false;
+        const op = ledger.operation(moving.operation)!;
+        await provider.write("move", await ledger.intent(old, op));
+        await ledger.execute(op.id);
+        assert.equal(ledger.operation(op.id)?.phase, "done");
+        assert.equal(
+          (await ledger.submit(input(180), "later", "receipt", ok)).phase,
+          "done",
+        );
+        await assert.rejects(
+          ledger.submit(input(1440 + 180), "last", "receipt", ok),
+          /slot_changed/,
+        );
+      },
+    );
+  }
+}

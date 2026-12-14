@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   defaultLink,
   linkSchema,
@@ -8,8 +8,18 @@ import {
   type Locale,
 } from "../domain/config";
 import { Guest } from "./guest";
-import { Field } from "./common";
+import { ApiError, Field } from "./common";
 import { Policy } from "./policy";
+const schedulingLabels = {
+  duration: "Meeting length (min)",
+  step: "Start interval (min)",
+  notice: "Minimum notice (min)",
+  horizon: "Booking horizon (days)",
+  before: "Buffer before (min)",
+  after: "Buffer after (min)",
+} as const;
+type SchedulingKey = keyof typeof schedulingLabels;
+const schedulingKeys = Object.keys(schedulingLabels) as SchedulingKey[];
 export interface Saved {
   id: string;
   config: Link;
@@ -79,18 +89,88 @@ export function Links({
     [tab, setTab] = useState("Invitation"),
     [shareLang, setShareLang] = useState("en");
   const [baseRevision, setBaseRevision] = useState(revision);
+  const [problems, setProblems] = useState<{ path: string; reason: string }[]>(
+    [],
+  );
+  const problemSummary = useRef<HTMLDivElement>(null);
+  const focusSummary = useRef(false);
+  useEffect(() => {
+    if (focusSummary.current && problems.length) {
+      focusSummary.current = false;
+      problemSummary.current?.focus();
+    }
+  }, [problems]);
+  function showProblems(issues: { path: string; reason: string }[]) {
+    const path = issues[0]?.path ?? "";
+    if (schedulingKeys.some((k) => k === path) || path.startsWith("schedule."))
+      setTab("Scheduling");
+    else {
+      setTab(
+        /social|image|shareLocale|preview/.test(path)
+          ? "Sharing"
+          : "Invitation",
+      );
+      const locale = path.split(".")[1];
+      if (locale === "en" || locale === "it") setLang(locale);
+    }
+    focusSummary.current = true;
+    setProblems(issues);
+  }
+  function problemText(issue: { path: string; reason: string }) {
+    const key = schedulingKeys.find((k) => k === issue.path);
+    if (key) {
+      const field = linkSchema.shape[key];
+      return (
+        schedulingLabels[key] +
+        " must be a whole number between " +
+        field.minValue +
+        " and " +
+        field.maxValue +
+        "."
+      );
+    }
+    return issue.path ? issue.path + " — " + issue.reason : issue.reason;
+  }
   const save = async () => {
-    if (edit === "new")
-      await command("create_booking_link", {
-        revision: baseRevision,
-        config: draft,
-      });
-    else
-      await command("update_booking_link", {
-        revision: baseRevision,
-        id: edit,
-        patch: draft,
-      });
+    const parsed = linkSchema.safeParse(draft);
+    if (!parsed.success) {
+      showProblems(
+        parsed.error.issues.map((issue) => ({
+          path: issue.path.map(String).join("."),
+          reason: issue.message,
+        })),
+      );
+      return;
+    }
+    try {
+      if (edit === "new")
+        await command("create_booking_link", {
+          revision: baseRevision,
+          config: draft,
+        });
+      else
+        await command("update_booking_link", {
+          revision: baseRevision,
+          id: edit,
+          patch: draft,
+        });
+    } catch (error) {
+      if (
+        error instanceof ApiError &&
+        error.code === "invalid_input" &&
+        error.fields.length
+      ) {
+        showProblems(
+          error.fields.map((path) => ({
+            path: path.replace(/^(config|patch)\./, ""),
+            reason: "Check this value.",
+          })),
+        );
+        return;
+      }
+      throw error;
+    }
+    setProblems([]);
     setEdit(null);
   };
   if (edit === null)
@@ -183,7 +263,14 @@ export function Links({
     <section>
       <div className="section-title">
         <h2>{edit === "new" ? "Create invitation" : "Edit invitation"}</h2>
-        <button onClick={() => setEdit(null)}>Discard draft</button>
+        <button
+          onClick={() => {
+            setProblems([]);
+            setEdit(null);
+          }}
+        >
+          Discard draft
+        </button>
       </div>
       <div className="segments">
         {["Invitation", "Sharing", "Scheduling"].map((v) => (
@@ -198,7 +285,20 @@ export function Links({
           saved link before editing.
         </p>
       )}
+      {problems.length > 0 && (
+        <div role="alert" tabIndex={-1} ref={problemSummary}>
+          <strong>Check the invitation settings</strong>
+          <ul>
+            {problems.map((issue, i) => (
+              <li key={i} id={"link-problem-" + i}>
+                {problemText(issue)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <form
+        noValidate
         onSubmit={(e) => {
           e.preventDefault();
           void save().catch(() => {});
@@ -379,40 +479,34 @@ export function Links({
               ))}
             </div>
             <div className="controls">
-              {(
-                [
-                  "duration",
-                  "step",
-                  "notice",
-                  "horizon",
-                  "before",
-                  "after",
-                ] as const
-              ).map((k) => (
-                <Field
-                  key={k}
-                  label={
-                    {
-                      duration: "Meeting length (min)",
-                      step: "Start interval (min)",
-                      notice: "Minimum notice (min)",
-                      horizon: "Booking horizon (days)",
-                      before: "Buffer before (min)",
-                      after: "Buffer after (min)",
-                    }[k]
-                  }
-                >
-                  <input
-                    required
-                    type="number"
-                    value={draft[k]}
-                    min={0}
-                    onChange={(e) =>
-                      set({ ...draft, [k]: Number(e.target.value) })
-                    }
-                  />
-                </Field>
-              ))}
+              {schedulingKeys.map((k) => {
+                const field = linkSchema.shape[k],
+                  problemIndex = problems.findIndex((p) => p.path === k);
+                return (
+                  <Field key={k} label={schedulingLabels[k]}>
+                    <input
+                      required
+                      type="number"
+                      step={1}
+                      min={field.minValue ?? undefined}
+                      max={field.maxValue ?? undefined}
+                      value={Number.isFinite(draft[k]) ? draft[k] : ""}
+                      aria-invalid={problemIndex >= 0 || undefined}
+                      aria-describedby={
+                        problemIndex >= 0
+                          ? "link-problem-" + problemIndex
+                          : undefined
+                      }
+                      onChange={(e) => {
+                        set({ ...draft, [k]: e.target.valueAsNumber });
+                        setProblems((current) =>
+                          current.filter((issue) => issue.path !== k),
+                        );
+                      }}
+                    />
+                  </Field>
+                );
+              })}
             </div>
             <Policy
               value={draft.schedule}
