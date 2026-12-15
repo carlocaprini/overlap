@@ -17,7 +17,13 @@ for (const [slug, title] of [
   const content =
     renderToStaticMarkup(createElement(ProjectHeader, { lang: "en" })) +
     '<main class="project-guide">' +
-    marked.parse(readFileSync("docs/" + slug + ".md", "utf8")) +
+    marked.parse(readFileSync("docs/" + slug + ".md", "utf8"), {
+      walkTokens(token) {
+        if (token.type === "link" && token.href === "mcp.md") {
+          token.href = "/guides/mcp/";
+        }
+      },
+    }) +
     '<nav aria-label="Related guides">' +
     otherGuide +
     '</nav></main><footer class="home-footer"><nav class="footer-links" aria-label="Homepage language"><a lang="en" href="/?lang=en">English homepage</a><a lang="it" href="/it/">Home italiana</a></nav><div class="preferences" id="guide-theme"></div></footer>';

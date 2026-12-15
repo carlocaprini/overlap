@@ -14,6 +14,8 @@ A guest move uses current policy with its original duration and buffer snapshot.
 
 ## Health
 
+An agent with `integrations:read` can report the last recorded check before you contact the providers again. [Check calendar connections from your agent](mcp.md#check-calendar-connections)
+
 The Overview reads local summaries. Under Calendars, review the timestamps, choose required sources explicitly and run a bounded check. Reconnect the original account after authorization failure. Discovering a new calendar never selects it. A confirmed Google write-permission denial blocks the affected destination until its owner role is verified. Free/busy read access alone cannot clear it. A failure confined to a former destination blocks moves there while bookings on a healthy new destination can continue. Provider-directed waits are shown privately under Calendars. Selected or historical calendars needed by active operations cannot be discarded to bypass recovery.
 
 ## Backups

@@ -1568,9 +1568,11 @@ test("homepage preferences, booking guide and poster work across viewport sizes"
   expect(
     (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
   ).toEqual([]);
-  const guide = await page.request.get("/guides/install/");
-  expect(guide.ok()).toBe(true);
-  expect(await guide.text()).toContain("<h2>Manual installation</h2>");
+  await page.getByRole("link", { name: "Installation guide" }).click();
+  await expect(page.getByRole("heading", { name: "Manual installation" })).toBeVisible();
+  await page.getByRole("link", { name: "connect your agent and list your booking links" }).click();
+  await expect(page).toHaveURL(/\/guides\/mcp\/$/);
+  await expect(page.getByRole("heading", { name: "List your booking links" })).toBeVisible();
   const privateShell = await page.request.get("/admin");
   expect(await privateShell.text()).not.toContain('class="home-footer"');
 });

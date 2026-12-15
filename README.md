@@ -1,6 +1,10 @@
 # Overlap
 
-**Where our time meets.** Overlap is an open-source scheduler for one host. Guests open a personalized invitation, see available times in their timezone and book without an account. The host manages links, availability, bookings, calendar connections and delegated MCP access in a private Control Center.
+**Where our time meets.** Overlap is an open-source, self-hosted booking service for one host. Manage it in the private Control Center or authorize an agent to use the built-in Model Context Protocol (MCP) server. Your agent can create invitations, adjust availability or check calendar connections. Guests open an invitation, see free times in their own timezone and book without an account. Their confirmation lets them reschedule or cancel.
+
+- [**Try a booking**](https://overlap.carlocaprini.com/demo/) in the interactive demo with simulated availability.
+- [**Connect your agent**](docs/mcp.md) to an existing installation and list your invitations with read-only access.
+- [**Self-host Overlap**](docs/install.md) with the guided or manual installation.
 
 The first candidate supports one Google account, an optional iCloud account and multiple selected calendars within each. New events use one owned Google destination. The public homepage and interactive demo run entirely from static assets. Guest screens support English and Italian. The Control Center uses English.
 

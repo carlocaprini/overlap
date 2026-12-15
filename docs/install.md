@@ -52,3 +52,7 @@ Create an app-specific password using an Apple Account with two-factor authentic
 ## Troubleshooting
 
 A missing verifier disables login. A missing destination or incomplete selected calendar read closes booking. Owner login and cancellation of an existing appointment are independent of unrelated calendar availability. Check timestamped health, grant identity and calendar selection before retrying. Changing a destination affects new appointments only. Keep the original account available for appointments and unresolved operations.
+
+## Connect your first agent
+
+Once you can sign in to the Control Center, [connect your agent and list your booking links](mcp.md). You can try the read-only walkthrough before creating your first invitation or connecting a calendar.
