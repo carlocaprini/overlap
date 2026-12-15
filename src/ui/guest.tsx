@@ -1200,7 +1200,7 @@ export function Guest({
               <dd>
                 {receipt?.duration ??
                   invite?.duration ??
-                  preview?.duration ??
+                  (unsavedPreview ? preview?.duration : undefined) ??
                   "—"}{" "}
                 min
               </dd>

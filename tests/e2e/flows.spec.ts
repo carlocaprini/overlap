@@ -628,9 +628,24 @@ test("the saved invitation preview reads the guest slots and never books", async
     preview.getByRole("button", { name: "Confirm booking" }),
   ).toHaveCount(0);
   await preview.getByRole("button", { name: /Change time/ }).click();
-  for (const picker of [guest, preview]) {
+  for (const [view, picker] of [
+    [guest, guest],
+    [page, preview],
+  ] as const) {
     await picker.getByRole("button", { name: "Later dates" }).click();
-    await picker.getByLabel("Time zone", { exact: true }).fill("Europe/Rome");
+    await Promise.all([
+      view.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return (
+          url.pathname === "/api/v1/invites/example/slots" &&
+          url.searchParams.get("zone") === "Europe/Rome" &&
+          url.searchParams.get("date") === "2027-01-11"
+        );
+      }),
+      picker
+        .getByRole("combobox", { name: "Time zone", exact: true })
+        .fill("Europe/Rome"),
+    ]);
     await expect(picker.getByLabel("Starting date")).toHaveValue("2027-01-11");
   }
   expect((await parity())[0]).toBe(now + 7 * 24 * hour + 2 * hour);
