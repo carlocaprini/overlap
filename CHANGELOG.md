@@ -1,0 +1,18 @@
+# overlap-scheduler
+
+## 0.1.0
+
+### Minor Changes
+
+- 207d5b9: Introduce a self-hosted, single-owner scheduler with personalized English and Italian invitations, calendar conflict checks, a private Control Center and scoped MCP access.
+
+### Patch Changes
+
+- 7e26f18: Improve spacing and grouping in the Control Center, align the weekly schedule editor and fit all sections on narrow screens.
+- 7e26f18: Explain booking and self-hosting on the English and Italian homepages, move preferences into the footer and keep the invitation artwork within its panel. Highlight native MCP management and credit the project creator.
+- c033462: Preserve the configured custom hostname during Worker upgrades and verify single-domain routing before publication.
+- 7e26f18: Make mobile booking times easier to find, protect invitation drafts, explain scheduling conflicts and show calendar readiness in the Control Center. Improve sharing language, agent permission labels, keyboard feedback and display preferences across public pages.
+
+  Unify action, validation and selection styling across the homepage, guides, invitations and Control Center. Give pending and cancelled receipts a distinct treatment.
+
+  Group week navigation with available days and distinguish time-of-day filters from bookable times.
