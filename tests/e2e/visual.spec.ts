@@ -1649,7 +1649,7 @@ test("mobile guests see a choice immediately and can correct the displayed time 
   await zone.fill("Europe/Rome");
   await page.getByRole("button", { name: /Data e fuso/ }).click();
   await expect(page.getByRole("button", { name: /Data e fuso/ })).toContainText(
-    "Europe/Rome",
+    "Rome · UTC+1",
   );
   await page.locator(".quick-time button").click();
   await page.getByLabel("Nome", { exact: true }).fill("Demo");
@@ -1830,7 +1830,9 @@ test("month checks only the chosen week and preserves filtered dates and UTC sel
     /Outside booking window/,
   );
   await expect(day("2027-01-07")).toHaveAccessibleDescription(/No starts/);
-  await expect(day("2027-01-19")).toHaveAccessibleDescription(/Check availability/);
+  await expect(day("2027-01-19")).toHaveAccessibleDescription(
+    /Check availability/,
+  );
   expect(reads).toEqual(["2027-01-04"]);
   await day("2027-01-12").click();
   await expect(day("2027-01-12")).toHaveAccessibleDescription(/Checking/);
@@ -1840,7 +1842,9 @@ test("month checks only the chosen week and preserves filtered dates and UTC sel
   release();
   await expect(page.locator("[data-slot]")).toHaveCount(2);
   await button("Afternoon").click();
-  await expect(day("2027-01-19")).toHaveAccessibleDescription(/1 start.*Afternoon/);
+  await expect(day("2027-01-19")).toHaveAccessibleDescription(
+    /1 start.*Afternoon/,
+  );
   await expect(day("2027-01-18")).toBeDisabled();
   await button("Week").click();
   await expect(day("2027-01-19")).toHaveAttribute("aria-pressed", "true");
@@ -1918,23 +1922,161 @@ test("calendar download follows a synthetic booking through a move and cancellat
   expect(calls).toEqual([]);
 });
 
-test("scripted path to details for earliest and a date two weeks ahead", async ({page}) => {
+test("scripted path to details for earliest and a date two weeks ahead", async ({
+  page,
+}) => {
   await page.clock.setFixedTime(new Date("2027-01-04T07:00Z"));
-  const button = (name:string) => page.getByRole("button",{name,exact:true});
-  for (const [path,expected] of [["earliest",1],["week",4],["month",3]] as const) {
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  for (const [path, expected] of [
+    ["earliest", 1],
+    ["week", 4],
+    ["month", 3],
+  ] as const) {
     await page.goto("/demo/?lang=en");
     await expect(page.locator("[data-slot]").first()).toBeVisible();
-    let clicks=0;
-    async function click(locator:Locator) { await locator.click(); clicks++; }
-    if(path === "earliest") await click(page.locator(".quick-time button"));
+    let clicks = 0;
+    async function click(locator: Locator) {
+      await locator.click();
+      clicks++;
+    }
+    if (path === "earliest") await click(page.locator(".quick-time button"));
     else {
-      if(path === "week") {
-        await click(button("Later dates")); await click(button("Later dates"));
+      if (path === "week") {
+        await click(button("Later dates"));
+        await click(button("Later dates"));
       } else await click(button("Month"));
       await click(page.locator('[data-day="2027-01-19"]'));
       await click(page.locator("[data-slot]").first());
     }
-    await expect(page.getByRole("heading",{name:"Your details"})).toBeFocused();
+    await expect(
+      page.getByRole("heading", { name: "Your details" }),
+    ).toBeFocused();
     expect(clicks).toBe(expected);
+  }
+});
+
+test("month expiry makes old zeroes checkable and keeps keyboard focus through lookup outcomes", async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date("2027-01-04T07:00Z") });
+  let mode = "first",
+    reads = 0;
+  await page.route("**/api/v1/invites/example?*", (r) =>
+    r.fulfill({
+      json: {
+        id: "example",
+        revision: 1,
+        host: "Studio Loop",
+        title: "Meeting",
+        duration: 30,
+        horizon: 30,
+      },
+    }),
+  );
+  await page.route("**/api/v1/invites/example/slots?*", async (r) => {
+    reads++;
+    if (mode === "error")
+      return r.fulfill({ status: 503, json: { error: "unavailable" } });
+    const slots =
+      mode === "empty"
+        ? []
+        : [
+            Date.parse(
+              mode === "first" ? "2027-01-04T09:00Z" : "2027-01-05T13:00Z",
+            ),
+          ];
+    await r.fulfill({
+      json: { revision: 1, slots, until: Date.parse("2027-02-01T00:00Z") },
+    });
+  });
+  await page.goto("/b/example?lang=en");
+  await page.getByRole("button", { name: "Month", exact: true }).click();
+  const day = page.locator('[data-day="2027-01-05"]');
+  await expect(day).toHaveAccessibleDescription(/No starts/);
+  for (const result of ["open", "empty", "error"]) {
+    mode = result;
+    await page.clock.fastForward(16_000);
+    await expect(day).toHaveAccessibleDescription(/Check availability/);
+    await expect(page.locator("[data-slot]")).toHaveCount(0);
+    const before = reads;
+    await day.focus();
+    await day.press("Enter");
+    await expect.poll(() => reads).toBe(before + 1);
+    if (result === "error")
+      await expect(
+        page.getByRole("button", { name: "Retry", exact: true }),
+      ).toBeVisible();
+    else
+      await expect(day).toHaveAccessibleDescription(
+        result === "open" ? /1 start/ : /No starts/,
+      );
+    await expect(day).toBeFocused();
+  }
+});
+
+test("a retained receipt rechecks the verified interval and cancellation before downloading", async ({
+  page,
+}) => {
+  const old = Date.parse("2027-11-07T05:30Z");
+  const latest = {
+    id: "original",
+    version: 2,
+    state: "confirmed",
+    duration: 30,
+    start: old,
+    revision: 1,
+    csrf: "proof",
+    conference: "ready",
+    operation: { kind: "move", phase: "failed" },
+  };
+  const calls: string[] = [];
+  await page.route("**/api/v1/status?attempt=example", (r) => {
+    calls.push(r.request().method());
+    return r.fulfill({ json: latest });
+  });
+  await page.goto("/status?attempt=example&lang=en");
+  const button = page.getByRole("button", { name: "Add to calendar (.ics)" });
+  async function download() {
+    const [item] = await Promise.all([
+      page.waitForEvent("download"),
+      button.click(),
+    ]);
+    const stream = await item.createReadStream();
+    return Buffer.concat(await stream!.toArray()).toString();
+  }
+  expect(await download()).toContain("DTSTART:20271107T053000Z");
+  latest.start += 3600000;
+  latest.version++;
+  latest.operation.phase = "done";
+  expect(await download()).toContain("DTSTART:20271107T063000Z");
+  const extra: string[] = [];
+  page.on("download", (d) => extra.push(d.suggestedFilename()));
+  latest.state = "cancelled";
+  await button.click();
+  await expect(
+    page.getByRole("heading", { name: "Booking cancelled" }),
+  ).toBeVisible();
+  await expect(button).toHaveCount(0);
+  expect(calls).toEqual(["GET", "GET", "GET", "GET"]);
+  expect(extra).toEqual([]);
+});
+
+test("compact guest timezone reflects the offset at the displayed appointment", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const [date, offset] of [
+    ["2027-01-04", "UTC+1"],
+    ["2027-07-04", "UTC+2"],
+  ]) {
+    await page.clock.setFixedTime(new Date(date + "T07:00Z"));
+    await page.goto("/it/demo/");
+    await expect(page.locator("[data-slot]").first()).toBeVisible();
+    const advanced = page.getByRole("button", { name: /Data e fuso/ });
+    await advanced.click();
+    await page.getByLabel("Fuso orario").fill("Europe/Rome");
+    await advanced.click();
+    await expect(advanced).toContainText("Rome · " + offset);
   }
 });

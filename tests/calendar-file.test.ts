@@ -58,6 +58,7 @@ test("calendar fallback uses the verified elapsed interval and only public calen
   for (const change of [
     { state: "cancelled" },
     { state: "pending" },
+    { operation: { kind: "create", phase: "failed" } },
     { operation: { phase: "intent" } },
     { operation: { phase: "review" } },
     { operation: undefined },

@@ -25,6 +25,7 @@ import {
   tr,
   useLanguage,
 } from "./common";
+const weekFreshness = 15_000;
 const contactFields = ["name", "email", "note"] as const;
 type ContactField = (typeof contactFields)[number];
 interface Invite {
@@ -355,6 +356,8 @@ export function Guest({
   const [zoneProblem, setZoneProblem] = useState(false);
   const [dayKey, setDayKey] = useState("");
   const [month, setMonth] = useState<string | null>(null);
+  const [lookup, setLookup] = useState(0);
+  const [expiry, setExpiry] = useState(0);
   const pages = useRef(
     new Map<
       string,
@@ -379,6 +382,20 @@ export function Guest({
   useEffect(() => {
     pages.current.clear();
   }, [scope]);
+  // Expiry only changes the month display. A guest action starts the next read.
+  useEffect(() => {
+    if (!month || loading) return;
+    const now = Date.now();
+    const deadlines = [...pages.current.values()]
+      .map((page) => page.checked + weekFreshness)
+      .filter((end) => end > now);
+    if (!deadlines.length) return;
+    const timer = setTimeout(
+      () => setExpiry((value) => value + 1),
+      Math.min(...deadlines) - now,
+    );
+    return () => clearTimeout(timer);
+  }, [month, loading, expiry, scope]);
   const manualZone = useRef(false);
   useEffect(() => {
     const saved = receipt?.zone;
@@ -706,7 +723,7 @@ export function Guest({
       if (
         month &&
         known &&
-        known.checked + 15_000 > Date.now() &&
+        known.checked + weekFreshness > Date.now() &&
         known.revision === (invite?.revision ?? receipt?.revision) &&
         !findFirst
       )
@@ -717,7 +734,8 @@ export function Guest({
           pages.current.clear();
         const checked = Date.now();
         for (const [key, page] of pages.current)
-          if (page.checked + 15_000 <= checked) pages.current.delete(key);
+          if (page.checked + weekFreshness <= checked)
+            pages.current.delete(key);
         const counts = new Map<string, { am: number; pm: number }>();
         for (const ms of result.slots) {
           const local =
@@ -840,6 +858,7 @@ export function Guest({
     attempt,
     invitationReady,
     recovering,
+    lookup,
     findFirst,
   ]);
   useEffect(() => {
@@ -1122,10 +1141,11 @@ export function Guest({
       : filter === "am"
         ? t("Morning", "Mattina")
         : t("Afternoon", "Pomeriggio");
-  function zoneLabel(ms: number) {
+  function zoneLabel(ms: number, compact = false) {
     const offset = Temporal.Instant.fromEpochMilliseconds(ms)
       .toZonedDateTimeISO(tz)
-      .offset.replace(/:00$/, "");
+      .offset.replace(/:00$/, "")
+      .replace(/^([+-])0(?=\d)/, "$1");
     const city = tz.split("/").at(-1)!.replaceAll("_", " ");
     const name = new Intl.DateTimeFormat(lang, {
       timeZone: tz,
@@ -1135,7 +1155,9 @@ export function Guest({
       .find((p) => p.type === "timeZoneName")?.value;
     return (
       (tz === "UTC" ? "UTC" : city + " · UTC" + offset) +
-      (name && name !== city && tz !== "UTC" ? " (" + name + ")" : "")
+      (!compact && name && name !== city && tz !== "UTC"
+        ? " (" + name + ")"
+        : "")
     );
   }
   function timeSummary(ms: number, duration: number) {
@@ -1158,7 +1180,10 @@ export function Guest({
         </div>
         <div>
           <dt>{t("Time zone", "Fuso orario")}</dt>
-          <dd>{zoneLabel(ms)}</dd>
+          <dd>
+            {zoneLabel(ms)}
+            {tz !== "UTC" && " · " + tz}
+          </dd>
         </div>
         <div>
           <dt>{t("Duration", "Durata")}</dt>
@@ -1200,7 +1225,7 @@ export function Guest({
             setZoneProblem(false);
             setZoneEdit(e.target.value);
             const nextZone = e.target.value;
-            if (zone.safeParse(nextZone).success) {
+            if (nextZone !== tz && zone.safeParse(nextZone).success) {
               manualZone.current = true;
               if (
                 start !== null &&
@@ -1270,14 +1295,14 @@ export function Guest({
     for (const [from, result] of [...pages.current].reverse()) {
       if (
         result.revision === revision &&
-        result.checked + 15_000 > Date.now() &&
+        result.checked + weekFreshness > Date.now() &&
         inPage(day, from)
       )
         return { from, counts: result.counts };
     }
   }
   function count(day: string) {
-    if (!error && !loading && inPage(day, pageDate))
+    if (!month && !error && !loading && inPage(day, pageDate))
       return groups.get(day)?.length ?? 0;
     const known = coverage(day);
     if (!known) return undefined;
@@ -1289,6 +1314,7 @@ export function Guest({
         : counts.am + counts.pm;
   }
   function openRange(from: string, day = "") {
+    returnFocus.current = false;
     setDayKey(day);
     if (date !== from || findFirst) {
       setCheckingFrom(from);
@@ -1311,22 +1337,47 @@ export function Guest({
       : pageDate.slice(0, 7) <= month &&
         firstDay.add({ days: 6 }).toString().slice(0, 7) >= month);
   function pickDay(day: string) {
-    if (!loading && !error && inPage(day, pageDate)) setDayKey(day);
+    if (
+      !loading &&
+      !error &&
+      inPage(day, pageDate) &&
+      (!month || coverage(day)?.from === pageDate)
+    )
+      setDayKey(day);
     else {
       if (error) setAttempt((value) => value + 1);
       const delta = Temporal.PlainDate.from(today).until(
         Temporal.PlainDate.from(day),
       ).days;
-      openRange(
+      const from =
         coverage(day)?.from ??
-          Temporal.PlainDate.from(today)
-            .add({ days: 7 * Math.floor(delta / 7) })
-            .toString(),
-        day,
-      );
+        Temporal.PlainDate.from(today)
+          .add({ days: 7 * Math.floor(delta / 7) })
+          .toString();
+      if (!error && !findFirst && from === date && !loading) {
+        setLoading(true);
+        setCheckingFrom(from);
+        setLookup((value) => value + 1);
+      }
+      openRange(from, day);
     }
   }
-  function exportFile(r: Receipt) {
+  const monthPageFresh =
+    !month ||
+    (pages.current.get(pageDate)?.checked ?? 0) + weekFreshness > Date.now();
+  async function exportFile(r: Receipt) {
+    if (!demo) {
+      const epoch = ++receiptEpoch.current;
+      const latest = await api<Receipt>(
+        manage ? managePath("status") : receiptPath(),
+      );
+      if (epoch !== receiptEpoch.current || pendingChange.current) return;
+      if (latest.id !== r.id) throw new ApiError("unauthorized", 401);
+      setReceipt(latest);
+      setRev(latest.revision);
+      csrf.current = latest.csrf;
+      r = latest;
+    }
     const file = calendarFile(r, lang, Date.now());
     if (!file) return;
     const url = URL.createObjectURL(
@@ -1588,9 +1639,12 @@ export function Guest({
                             )}
                     </p>
                   )}
-                  {canExport(receipt) && !busy && !error && (
+                  {canExport(receipt) && !error && (
                     <>
-                      <button onClick={() => exportFile(receipt)}>
+                      <button
+                        disabled={busy}
+                        onClick={() => void act(() => exportFile(receipt))}
+                      >
                         {t(
                           "Add to calendar (.ics)",
                           "Aggiungi al calendario (.ics)",
@@ -1637,6 +1691,7 @@ export function Guest({
                       ["done", "failed"].includes(receipt.operation.phase)) && (
                       <div className="actions">
                         <button
+                          disabled={busy}
                           onClick={() => {
                             setMonth(null);
                             setDayKey("");
@@ -1652,6 +1707,7 @@ export function Guest({
                         </button>
                         <button
                           className="destructive"
+                          disabled={busy}
                           onClick={() => {
                             setCancel(true);
                             request.current = "";
@@ -1816,6 +1872,7 @@ export function Guest({
               )}
               {!loading &&
                 !error &&
+                monthPageFresh &&
                 (!month ||
                   (visible[0] &&
                     localDate(visible[0], tz).toString().startsWith(month))) &&
@@ -1958,7 +2015,7 @@ export function Guest({
               ) : (
                 !error && (
                   <>
-                    {!inShownMonth && month ? (
+                    {month && (!inShownMonth || !monthPageFresh) ? (
                       <p>
                         {t(
                           "Choose a date in this month.",
@@ -2048,7 +2105,16 @@ export function Guest({
                 aria-expanded={showFilters}
                 onClick={() => setShowFilters(!showFilters)}
               >
-                {t("Date and time zone", "Data e fuso")} · {tz}
+                {t("Date and time zone", "Data e fuso")} ·{" "}
+                {zoneLabel(
+                  start ??
+                    groups.get(active ?? "")?.[0] ??
+                    midnight(
+                      active ? Temporal.PlainDate.from(active) : shown,
+                      tz,
+                    ),
+                  true,
+                )}
               </button>
               <div
                 id={fieldPrefix + "filters"}

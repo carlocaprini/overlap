@@ -7,12 +7,15 @@ interface Appointment {
   duration: number;
   meet?: string;
   version: number;
-  operation?: { phase: string };
+  operation?: { phase: string; kind?: string };
 }
 
 export function canExport(appointment: Appointment) {
   return (
-    appointment.state === "confirmed" && appointment.operation?.phase === "done"
+    appointment.state === "confirmed" &&
+    (appointment.operation?.phase === "done" ||
+      (appointment.operation?.phase === "failed" &&
+        ["move", "cancel"].includes(appointment.operation.kind ?? "")))
   );
 }
 

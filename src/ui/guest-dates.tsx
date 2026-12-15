@@ -96,14 +96,16 @@ export function GuestDates({
                         ? " start"
                         : " starts");
           const indicator = outside ? "×" : pending ? "…" : (n ?? "?");
+          const unavailable =
+            outside || pending || n === 0 || (!month && n === undefined);
           return (
             <button
               key={key}
               type="button"
               data-day={key}
-              disabled={
-                outside || pending || n === 0 || (!month && n === undefined)
-              }
+              disabled={outside}
+              aria-disabled={unavailable}
+              tabIndex={unavailable && key !== active ? -1 : undefined}
               style={
                 month && index === 0
                   ? { gridColumnStart: first.dayOfWeek }
@@ -113,8 +115,10 @@ export function GuestDates({
                 full.format(instant) + " · " + status + " · " + filterLabel
               }
               title={status}
-              aria-pressed={key === active}
-              onClick={() => onPick(key)}
+              aria-pressed={key === active && n !== undefined && n > 0}
+              onClick={() => {
+                if (!unavailable) onPick(key);
+              }}
             >
               {!month && weekday.format(instant)}
               <strong>{day.day}</strong>

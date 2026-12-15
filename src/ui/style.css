@@ -776,7 +776,7 @@ fieldset {
 }
 .date-tabs button[aria-pressed="true"] strong { color: inherit; }
 .week-controls button:hover:not([aria-disabled="true"]), .period-filter button:hover:not(:disabled),
-.date-tabs button:hover:not(:disabled) {
+.date-tabs button:hover:not([aria-disabled="true"]) {
   transform: none;
   color: var(--primary);
   text-decoration: underline;
@@ -1014,7 +1014,7 @@ fieldset {
   text-decoration: underline;
 }
 .date-tabs small { display: block; font-variant-numeric: tabular-nums; }
-.date-tabs button:disabled { opacity: 1; color: var(--muted); background: transparent; }
+.date-tabs button[aria-disabled="true"] { cursor: default; opacity: 1; color: var(--muted); background: transparent; }
 .month-dates, .calendar-weekdays {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
