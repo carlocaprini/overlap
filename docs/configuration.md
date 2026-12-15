@@ -10,6 +10,8 @@ To try a change on a copy, grant the agent `links:read` and `links:write`. Ask �
 
 Open **Control Center → Links** and find the copy marked **60 minutes · Disabled**. Choose **Edit** to inspect its settings before deciding whether to enable it. [Connect your agent](mcp.md)
 
+The link editor previews draft wording and theme immediately. After the invitation is saved, its preview reads the same calendar availability as the guest link. Unsaved scheduling changes take effect after saving. Selecting a time in the preview only inspects it.
+
 ## Scheduling
 
 UTC milliseconds identify instants. Host weekly windows are arrays from Monday through Sunday, with minute pairs in 0–1440. End 1440 means local midnight. Overnight weekly windows split into two local-day segments. Adjacent and overlapping windows merge. Dated overrides use inclusive ISO local dates and non-overnight windows. An exact-date override wins over a range. Overlapping ranges at the same specificity are invalid. An empty set closes that day.

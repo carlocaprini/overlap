@@ -233,22 +233,25 @@ export function Guest({
   preview,
   previewLang,
   previewHost,
+  previewKey,
 }: {
   preview?: Link;
   previewLang?: Locale;
   previewHost?: string;
+  previewKey?: string;
 }) {
-  const demo =
-      /^(?:\/it)?\/demo\/?$/.test(location.pathname) || Boolean(preview),
+  const previewing = Boolean(preview),
+    unsavedPreview = previewing && !previewKey,
+    demo = /^(?:\/it)?\/demo\/?$/.test(location.pathname),
     manage = location.pathname === "/manage",
     statusPage = location.pathname === "/status",
-    key = location.pathname.split("/")[2] || "";
+    key = previewKey ?? (location.pathname.split("/")[2] || "");
   const [language, setLang] = useLanguage(!preview),
     lang = previewLang ?? language,
     t = (a: string, b: string) => tr(lang, a, b),
     base = "/invites/" + key;
   const [invite, setInvite] = useState<Invite | null>(
-      demo ? mockInvite(preview ?? sample, lang) : null,
+      demo ? mockInvite(sample, lang) : null,
     ),
     [receipt, setReceipt] = useState<Receipt | null>(null),
     [moving, setMoving] = useState(false);
@@ -509,7 +512,9 @@ export function Guest({
         welcome: "",
         description: "",
       })
-    : invite;
+    : preview
+      ? translate(preview, lang)
+      : invite;
   const title = copy?.title || t("Your appointment", "Il tuo appuntamento");
   useEffect(() => {
     if (!preview) document.title = title + " · Overlap";
@@ -541,8 +546,9 @@ export function Guest({
       return true;
     }
     async function load() {
+      if (unsavedPreview) return;
       if (demo) {
-        setInvite(mockInvite(preview ?? sample, lang));
+        setInvite(mockInvite(sample, lang));
         return;
       }
       if (manage || statusPage) {
@@ -581,7 +587,8 @@ export function Guest({
         }
         return;
       }
-      const pending = sessionStorage.getItem("overlap.attempt.id");
+      const pending =
+        !previewing && sessionStorage.getItem("overlap.attempt.id");
       const originalPath =
         pending && sessionStorage.getItem("overlap.attempt.path." + pending);
       if (
@@ -645,7 +652,16 @@ export function Guest({
     return () => {
       live = false;
     };
-  }, [demo, preview, lang, base, manage, statusPage, attempt]);
+  }, [
+    demo,
+    previewing,
+    unsavedPreview,
+    lang,
+    base,
+    manage,
+    statusPage,
+    attempt,
+  ]);
   useEffect(() => {
     if (
       (receipt && !moving) ||
@@ -660,7 +676,7 @@ export function Guest({
       if (demo)
         return {
           slots: mockTimes(
-            preview ?? sample,
+            sample,
             date,
             tz,
             moving ? receipt?.start : undefined,
@@ -755,7 +771,7 @@ export function Guest({
     tz,
     base,
     demo,
-    preview,
+    lang,
     attempt,
     invitationReady,
     recovering,
@@ -1135,14 +1151,16 @@ export function Guest({
       <GuestRegion
         lang={lang}
         className="guest-shell"
-        data-preset={presentation?.theme?.preset ?? invite?.theme}
+        data-preset={
+          preview?.theme.preset ?? presentation?.theme?.preset ?? invite?.theme
+        }
         aria-label={
           preview ? t("Invitation preview", "Anteprima invito") : undefined
         }
       >
         <aside className="invite-panel">
           <img src="/mark.svg" alt="" />
-          {demo && (
+          {(demo || previewing) && (
             <span className="eyebrow">
               {preview
                 ? t("Invitation preview", "Anteprima invito")
@@ -1179,7 +1197,13 @@ export function Guest({
             </div>
             <div>
               <dt>{t("Duration", "Durata")}</dt>
-              <dd>{receipt?.duration ?? invite?.duration ?? "—"} min</dd>
+              <dd>
+                {receipt?.duration ??
+                  invite?.duration ??
+                  preview?.duration ??
+                  "—"}{" "}
+                min
+              </dd>
             </div>
             <div>
               <dt>{t("Where", "Dove")}</dt>
@@ -1207,7 +1231,14 @@ export function Guest({
                 )}
             </Notice>
           )}
-          {checkingChange ? null : (statusPage || manage || recovering) &&
+          {unsavedPreview ? (
+            <Notice>
+              {t(
+                "Save the invitation to see live availability.",
+                "Salva l’invito per vedere la disponibilità reale.",
+              )}
+            </Notice>
+          ) : checkingChange ? null : (statusPage || manage || recovering) &&
             !receipt ? (
             error ? null : (
               <p role="status">
@@ -1465,7 +1496,9 @@ export function Guest({
               <h2 ref={detailsHeading} tabIndex={-1}>
                 {moving
                   ? t("Confirm new time", "Conferma nuovo orario")
-                  : t("Your details", "I tuoi dati")}
+                  : preview
+                    ? t("Selected time", "Orario selezionato")
+                    : t("Your details", "I tuoi dati")}
               </h2>
               {moving && receipt && (
                 <p>
@@ -1480,7 +1513,7 @@ export function Guest({
                 {label(start)} · {clock(start)} · {tz}
               </p>
               {zoneField}
-              {!moving && (
+              {!moving && !preview && (
                 <>
                   <Field label={t("Name", "Nome")}>
                     <input
@@ -1524,7 +1557,7 @@ export function Guest({
                   </p>
                 </>
               )}
-              {invite?.siteKey && !moving && (
+              {invite?.siteKey && !moving && !preview && (
                 <Challenge
                   key={challengeVersion}
                   lang={lang}
@@ -1532,18 +1565,18 @@ export function Guest({
                   onToken={setChallenge}
                 />
               )}
-              <button
-                disabled={
-                  busy ||
-                  Boolean(preview) ||
-                  Boolean(invite?.siteKey && !challenge && !moving)
-                }
-                className="primary"
-              >
-                {moving
-                  ? t("Confirm reschedule", "Conferma spostamento")
-                  : t("Confirm booking", "Conferma prenotazione")}
-              </button>
+              {!preview && (
+                <button
+                  disabled={
+                    busy || Boolean(invite?.siteKey && !challenge && !moving)
+                  }
+                  className="primary"
+                >
+                  {moving
+                    ? t("Confirm reschedule", "Conferma spostamento")
+                    : t("Confirm booking", "Conferma prenotazione")}
+                </button>
+              )}
             </form>
           ) : (
             <>
