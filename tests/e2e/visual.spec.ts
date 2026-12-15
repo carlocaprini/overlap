@@ -704,7 +704,9 @@ test("owner health and booking status baselines", async ({ page }) => {
   ).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   await expect(page.locator(".admin-content")).toHaveScreenshot(
-    "owner-overview-dark.png",
+    process.platform === "darwin"
+      ? "owner-overview-dark-macos.png"
+      : "owner-overview-dark.png",
   );
   await page.getByRole("button", { name: "Calendars", exact: true }).click();
   await expect(page.getByText(/Reconnect this account/)).toBeVisible();
