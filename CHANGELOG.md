@@ -1,5 +1,12 @@
 # overlap-scheduler
 
+## 0.1.1
+
+### Patch Changes
+
+- 9bbe860: Return signed-in owners to the Control Center overview when they select the Overlap logo.
+- 205751e: Guide operators through connecting a read-only MCP agent, checking calendar health and reviewing invitation changes in the Control Center.
+
 ## 0.1.0
 
 ### Minor Changes
