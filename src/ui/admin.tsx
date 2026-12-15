@@ -1101,7 +1101,7 @@ const tabs = [
 ];
 export function Admin() {
   const [state, set] = useState<State | null>(null),
-    [auth, setAuth] = useState<boolean | null>(null),
+    [auth, setAuth] = useState(false),
     [password, setPassword] = useState(""),
     [message, setMsg, messageTone] = useNoticeMessage(),
     [pending, setPending] = useState(false),
@@ -1122,8 +1122,7 @@ export function Admin() {
     document.documentElement.lang = "en";
     document.title = "Control Center · Overlap";
     void load().catch((e) => {
-      if (e.status === 401) setAuth((current) => current ?? false);
-      else setMsg("Control Center unavailable.", "error");
+      if (e.status !== 401) setMsg("Control Center unavailable.", "error");
     });
   }, []);
   const post: Post = async (path, data) => {
@@ -1229,7 +1228,7 @@ export function Admin() {
     <>
       <header className="mast admin-mast">
         <Brand
-          href={auth === false ? "/" : "/admin"}
+          href={auth ? "/admin" : "/"}
           onClick={(event) => {
             if (
               !auth ||

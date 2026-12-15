@@ -65,6 +65,15 @@ test("the Control Center logo returns the owner to Overview and protects unsaved
   await page.getByRole("button", { name: "Create link", exact: true }).click();
   const title = page.getByLabel("Invitation title");
   await title.fill("Draft invitation");
+  const [overview] = await Promise.all([
+    page.context().waitForEvent("page"),
+    logo.click({ modifiers: ["ControlOrMeta"] }),
+  ]);
+  await expect(
+    overview.getByRole("heading", { name: "Overview" }),
+  ).toBeVisible();
+  await overview.close();
+  await expect(title).toHaveValue("Draft invitation");
   page.once("dialog", (dialog) => dialog.dismiss());
   await logo.click();
   await expect(title).toHaveValue("Draft invitation");
@@ -89,6 +98,9 @@ test("a late initial session check preserves a successful sign-in", async ({
   );
   await page.goto("/admin?tab=Links");
   await expect.poll(() => Boolean(initialCheck)).toBe(true);
+  await expect(
+    page.getByRole("link", { name: "Overlap", exact: true }),
+  ).toHaveAttribute("href", "/");
   await page
     .getByLabel("Owner password")
     .fill(process.env.OVERLAP_TEST_PASSWORD!);
