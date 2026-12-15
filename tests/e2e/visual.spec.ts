@@ -1641,16 +1641,16 @@ test("mobile guests see a choice immediately and can correct the displayed time 
   await expect(firstSlot).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   await expect(firstSlot).toBeInViewport({ ratio: 1 });
-  await page.getByRole("button", { name: /Data e filtri/ }).click();
+  await page.getByRole("button", { name: /Data e fuso/ }).click();
   const zone = page.getByLabel("Fuso orario");
   await zone.fill("Roma");
   await zone.press("Tab");
   await expect(page.getByRole("alert")).toContainText("UTC");
   await zone.fill("Europe/Rome");
-  await page.getByRole("button", { name: /Data e filtri/ }).click();
-  await expect(
-    page.getByRole("button", { name: /Data e filtri/ }),
-  ).toContainText("Europe/Rome");
+  await page.getByRole("button", { name: /Data e fuso/ }).click();
+  await expect(page.getByRole("button", { name: /Data e fuso/ })).toContainText(
+    "Rome · UTC+1",
+  );
   await page.locator(".quick-time button").click();
   await page.getByLabel("Nome", { exact: true }).fill("Demo");
   await page.getByLabel("Email", { exact: true }).fill("demo@example.invalid");
@@ -1782,4 +1782,421 @@ test("homepage time illustration matches booking controls in both display modes"
     await expect(active).toHaveCSS("border-bottom-color", swatches[0]);
     await expect(slot).toHaveCSS("background-color", swatches[1]);
   }
+});
+
+test("month checks only the chosen week and preserves filtered dates and UTC selection", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date("2027-01-04T07:00Z"));
+  const reads: string[] = [];
+  let release!: () => void;
+  const delayed = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/v1/invites/example?*", (r) =>
+    r.fulfill({
+      json: {
+        id: "example",
+        revision: 1,
+        host: "Studio Loop",
+        title: "Meeting",
+        duration: 30,
+        horizon: 35,
+      },
+    }),
+  );
+  await page.route("**/api/v1/invites/example/slots?*", async (r) => {
+    const day = new URL(r.request().url()).searchParams.get("date")!;
+    reads.push(day);
+    if (day === "2027-01-11") await delayed;
+    const start = Date.parse(day + "T09:00Z");
+    await r.fulfill({
+      json: {
+        revision: 1,
+        until: Date.parse("2027-02-08T00:00Z"),
+        slots: [start, start + 86400000, start + 86400000 + 6 * 3600000],
+      },
+    });
+  });
+  await page.goto("/b/example?lang=en");
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  const day = (d: string) => page.locator('[data-day="' + d + '"]');
+  await expect(page.locator("[data-day]")).toHaveCount(7);
+  await expect(day("2027-01-05")).toHaveAccessibleDescription(/2 starts/);
+  await button("Month").click();
+  await expect(page.locator("[data-day]")).toHaveCount(31);
+  await expect(day("2027-01-03")).toHaveAccessibleDescription(
+    /Outside booking window/,
+  );
+  await expect(day("2027-01-07")).toHaveAccessibleDescription(/No starts/);
+  await expect(day("2027-01-19")).toHaveAccessibleDescription(
+    /Check availability/,
+  );
+  expect(reads).toEqual(["2027-01-04"]);
+  await day("2027-01-12").click();
+  await expect(day("2027-01-12")).toHaveAccessibleDescription(/Checking/);
+  await expect.poll(() => reads.length).toBe(2);
+  await day("2027-01-19").click();
+  await expect(day("2027-01-19")).toHaveAccessibleDescription(/2 starts/);
+  release();
+  await expect(page.locator("[data-slot]")).toHaveCount(2);
+  await button("Afternoon").click();
+  await expect(day("2027-01-19")).toHaveAccessibleDescription(
+    /1 start.*Afternoon/,
+  );
+  await expect(day("2027-01-18")).toBeDisabled();
+  await button("Week").click();
+  await expect(day("2027-01-19")).toHaveAttribute("aria-pressed", "true");
+  const selected = page.locator("[data-slot]").first();
+  const utc = await selected.getAttribute("data-slot");
+  await selected.click();
+  await expect(page.locator(".appointment-summary")).toContainText("30 min");
+  await page.getByLabel("Name", { exact: true }).fill("Demo");
+  await page.getByRole("button", { name: /Change time/ }).click();
+  await expect(selected).toBeFocused();
+  await button("Morning").click();
+  await expect(button("Clear selection")).toBeVisible();
+  await button("Afternoon").click();
+  await expect(selected).toHaveAttribute("data-slot", utc!);
+  await selected.click();
+  await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Demo");
+  await page.getByRole("button", { name: /Change time/ }).click();
+  await button("Month").click();
+  await button("Later dates").click();
+  await expect(day("2027-02-08")).toBeDisabled();
+  await expect(button("Later dates")).toBeDisabled();
+  await expect(page.locator("[data-slot]")).toHaveCount(0);
+  expect(reads).toEqual(["2027-01-04", "2027-01-11", "2027-01-18"]);
+  await page.setViewportSize({ width: 320, height: 568 });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  expect(
+    (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+  ).toEqual([]);
+});
+
+test("calendar download follows a synthetic booking through a move and cancellation without network writes", async ({
+  page,
+}) => {
+  const calls: string[] = [];
+  page.on("request", (r) => {
+    if (new URL(r.url()).pathname.startsWith("/api/")) calls.push(r.method());
+  });
+  await page.goto("/it/demo/");
+  await page.locator(".quick-time button").click();
+  await page.getByLabel("Nome", { exact: true }).fill("Demo");
+  await page.getByLabel("Email", { exact: true }).fill("guest@example.invalid");
+  await page.getByRole("button", { name: "Conferma prenotazione" }).click();
+  const download = page.getByRole("button", {
+    name: "Aggiungi al calendario (.ics)",
+  });
+  async function file() {
+    const [item] = await Promise.all([
+      page.waitForEvent("download"),
+      download.click(),
+    ]);
+    expect(item.suggestedFilename()).toBe("overlap.ics");
+    const stream = await item.createReadStream();
+    return String(
+      await stream!.toArray().then((chunks) => Buffer.concat(chunks)),
+    );
+  }
+  const created = await file();
+  expect(created).toContain("SUMMARY:Appuntamento");
+  expect(created).not.toContain("guest@example.invalid");
+  await page.getByRole("button", { name: "Sposta", exact: true }).click();
+  await page.locator("[data-slot]").last().click();
+  await page.getByRole("button", { name: "Conferma spostamento" }).click();
+  const moved = await file();
+  expect(moved.match(/^UID:.+/m)?.[0]).toBe(created.match(/^UID:.+/m)?.[0]);
+  expect(moved.match(/^DTSTART:.+/m)?.[0]).not.toBe(
+    created.match(/^DTSTART:.+/m)?.[0],
+  );
+  await page.getByRole("button", { name: "Annulla prenotazione" }).click();
+  await page.getByRole("button", { name: "Conferma annullamento" }).click();
+  await expect(download).toHaveCount(0);
+  expect(calls).toEqual([]);
+});
+
+test("scripted path to details for earliest and a date two weeks ahead", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date("2027-01-04T07:00Z"));
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  for (const [path, expected] of [
+    ["earliest", 1],
+    ["week", 4],
+    ["month", 3],
+  ] as const) {
+    await page.goto("/demo/?lang=en");
+    await expect(page.locator("[data-slot]").first()).toBeVisible();
+    let clicks = 0;
+    async function click(locator: Locator) {
+      await locator.click();
+      clicks++;
+    }
+    if (path === "earliest") await click(page.locator(".quick-time button"));
+    else {
+      if (path === "week") {
+        await click(button("Later dates"));
+        await click(button("Later dates"));
+      } else await click(button("Month"));
+      await click(page.locator('[data-day="2027-01-19"]'));
+      await click(page.locator("[data-slot]").first());
+    }
+    await expect(
+      page.getByRole("heading", { name: "Your details" }),
+    ).toBeFocused();
+    expect(clicks).toBe(expected);
+  }
+});
+
+test("month expiry makes old zeroes checkable and keeps keyboard focus through lookup outcomes", async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date("2027-01-04T07:00Z") });
+  let mode = "first",
+    reads = 0;
+  await page.route("**/api/v1/invites/example?*", (r) =>
+    r.fulfill({
+      json: {
+        id: "example",
+        revision: 1,
+        host: "Studio Loop",
+        title: "Meeting",
+        duration: 30,
+        horizon: 30,
+      },
+    }),
+  );
+  await page.route("**/api/v1/invites/example/slots?*", async (r) => {
+    reads++;
+    if (mode === "error")
+      return r.fulfill({ status: 503, json: { error: "unavailable" } });
+    const slots =
+      mode === "empty"
+        ? []
+        : [
+            Date.parse(
+              mode === "first" ? "2027-01-04T09:00Z" : "2027-01-05T13:00Z",
+            ),
+          ];
+    await r.fulfill({
+      json: { revision: 1, slots, until: Date.parse("2027-02-01T00:00Z") },
+    });
+  });
+  await page.goto("/b/example?lang=en");
+  await page.getByRole("button", { name: "Month", exact: true }).click();
+  const day = page.locator('[data-day="2027-01-05"]');
+  await expect(day).toHaveAccessibleDescription(/No starts/);
+  for (const result of ["open", "empty", "error"]) {
+    mode = result;
+    await page.clock.fastForward(16_000);
+    await expect(day).toHaveAccessibleDescription(/Check availability/);
+    await expect(page.locator("[data-slot]")).toHaveCount(0);
+    const before = reads;
+    await day.focus();
+    await day.press("Enter");
+    await expect.poll(() => reads).toBe(before + 1);
+    if (result === "error")
+      await expect(
+        page.getByRole("button", { name: "Retry", exact: true }),
+      ).toBeVisible();
+    else
+      await expect(day).toHaveAccessibleDescription(
+        result === "open" ? /1 start/ : /No starts/,
+      );
+    await expect(day).toBeFocused();
+  }
+});
+
+test("a retained receipt rechecks the verified interval and cancellation before downloading", async ({
+  page,
+}) => {
+  const old = Date.parse("2027-11-07T05:30Z");
+  const latest = {
+    id: "original",
+    version: 2,
+    state: "confirmed",
+    duration: 30,
+    start: old,
+    revision: 1,
+    csrf: "proof",
+    conference: "ready",
+    operation: { kind: "move", phase: "failed" },
+  };
+  const calls: string[] = [];
+  await page.route("**/api/v1/status?attempt=example", (r) => {
+    calls.push(r.request().method());
+    return r.fulfill({ json: latest });
+  });
+  await page.goto("/status?attempt=example&lang=en");
+  const button = page.getByRole("button", { name: "Add to calendar (.ics)" });
+  async function download() {
+    const [item] = await Promise.all([
+      page.waitForEvent("download"),
+      button.click(),
+    ]);
+    const stream = await item.createReadStream();
+    return Buffer.concat(await stream!.toArray()).toString();
+  }
+  expect(await download()).toContain("DTSTART:20271107T053000Z");
+  latest.start += 3600000;
+  latest.version++;
+  latest.operation.phase = "done";
+  expect(await download()).toContain("DTSTART:20271107T063000Z");
+  const extra: string[] = [];
+  page.on("download", (d) => extra.push(d.suggestedFilename()));
+  latest.state = "cancelled";
+  await button.click();
+  await expect(
+    page.getByRole("heading", { name: "Booking cancelled" }),
+  ).toBeVisible();
+  await expect(button).toHaveCount(0);
+  expect(calls).toEqual(["GET", "GET", "GET", "GET"]);
+  expect(extra).toEqual([]);
+});
+
+test("compact guest timezone reflects the offset at the displayed appointment", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const [date, offset] of [
+    ["2027-01-04", "UTC+1"],
+    ["2027-07-04", "UTC+2"],
+  ]) {
+    await page.clock.setFixedTime(new Date(date + "T07:00Z"));
+    await page.goto("/it/demo/");
+    await expect(page.locator("[data-slot]").first()).toBeVisible();
+    const advanced = page.getByRole("button", { name: /Data e fuso/ });
+    await advanced.click();
+    await page.getByLabel("Fuso orario").fill("Europe/Rome");
+    await advanced.click();
+    await expect(advanced).toContainText("Rome · " + offset);
+  }
+});
+
+test("returning after month expiry rechecks once and focuses the exact time or recovery action", async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date("2027-01-04T07:00Z") });
+  const instant = Date.parse("2027-01-04T10:00Z");
+  const reads: string[] = [];
+  let available = true;
+  await page.route("**/api/v1/invites/example?*", (r) =>
+    r.fulfill({
+      json: {
+        id: "example",
+        revision: 1,
+        host: "Studio Loop",
+        title: "Meeting",
+        duration: 30,
+        horizon: 30,
+      },
+    }),
+  );
+  await page.route("**/api/v1/invites/example/slots?*", (r) => {
+    reads.push(new URL(r.request().url()).searchParams.get("date")!);
+    return r.fulfill({
+      json: {
+        revision: 1,
+        slots: available ? [instant] : [],
+        until: Date.parse("2027-02-01T00:00Z"),
+      },
+    });
+  });
+  await page.goto("/b/example?lang=en");
+  await page.getByRole("button", { name: "Month", exact: true }).click();
+  const day = page.locator('[data-day="2027-01-04"]');
+  const slot = page.locator('[data-slot="' + instant + '"]');
+  await slot.focus();
+  await page.clock.fastForward(16_000);
+  await expect(day).toBeFocused();
+  await day.press("Enter");
+  await expect(slot).toBeVisible();
+  for (const keep of [true, false]) {
+    await slot.click();
+    await page.getByLabel("Name", { exact: true }).fill("Demo");
+    await page.clock.fastForward(16_000);
+    const before = reads.length;
+    available = keep;
+    await page.getByRole("button", { name: /Change time/ }).click();
+    if (keep) {
+      await expect(slot).toBeFocused();
+      await expect(slot).toHaveAttribute("aria-pressed", "true");
+    } else {
+      await expect(
+        page.getByText("Your selected time is no longer available.", {
+          exact: false,
+        }),
+      ).toBeVisible();
+      const clear = page.getByRole("button", { name: "Clear selection" });
+      await expect(clear).toBeFocused();
+      await clear.press("Enter");
+      await expect(
+        page.getByRole("heading", { name: "Find a time" }),
+      ).toBeFocused();
+    }
+    expect(reads.slice(before)).toEqual(["2027-01-04"]);
+  }
+});
+
+test("scoped management download respects verified repair and the minimal cancellation response", async ({
+  page,
+}) => {
+  const receipt = {
+    id: "original",
+    version: 2,
+    state: "needs_review",
+    duration: 30,
+    start: Date.parse("2027-03-04T09:00Z"),
+    revision: 1,
+    csrf: "proof",
+    conference: "ready",
+    operation: { kind: "repair", phase: "review" },
+  };
+  let cancelled = false;
+  const calls: string[] = [],
+    downloads: string[] = [];
+  page.on("download", (d) => downloads.push(d.suggestedFilename()));
+  await page.route("**/api/v1/manage/status*", (r) => {
+    calls.push(r.request().method() + " " + new URL(r.request().url()).search);
+    return r.fulfill({
+      json: cancelled
+        ? { state: "cancelled", csrf: "proof", revision: 2 }
+        : receipt,
+    });
+  });
+  await page.goto("/manage?booking=original&lang=en");
+  const button = page.getByRole("button", { name: "Add to calendar (.ics)" });
+  await expect(
+    page.getByRole("heading", { name: "The host is reviewing your booking" }),
+  ).toBeVisible();
+  await expect(button).toHaveCount(0);
+  receipt.state = "confirmed";
+  receipt.operation.phase = "failed";
+  await page.getByRole("button", { name: "Refresh booking status" }).click();
+  const [file] = await Promise.all([
+    page.waitForEvent("download"),
+    button.click(),
+  ]);
+  const contents = Buffer.concat(
+    await (await file.createReadStream())!.toArray(),
+  ).toString();
+  expect(contents).toContain("DTSTART:20270304T090000Z");
+  cancelled = true;
+  await button.click();
+  await expect(
+    page.getByRole("heading", { name: "Booking cancelled" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /calendar|Reschedule|Cancel booking/ }),
+  ).toHaveCount(0);
+  expect(downloads).toEqual(["overlap.ics"]);
+  expect(calls).toEqual(Array(4).fill("GET ?booking=original"));
 });

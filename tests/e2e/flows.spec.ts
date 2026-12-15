@@ -291,8 +291,12 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
       .getByRole("link", { name: "Manage booking" })
       .getAttribute("href");
   await guest.getByRole("combobox", { name: "Language" }).selectOption("it");
+  const attempt = new URL(firstUrl).searchParams.get("attempt")!;
+  const verified = await (await ctx.request.get("/api/v1/status?attempt=" + attempt)).json();
+  const offset = Temporal.Instant.fromEpochMilliseconds(verified.start).toZonedDateTimeISO("America/New_York").offset;
   const checkItalianReceipt = async () => {
-    await expect(guest.getByText(/ · America\/New_York$/)).toBeVisible();
+    const zoneSummary = guest.locator(".appointment-summary dd").filter({hasText:"America/New_York"});
+    await expect(zoneSummary).toContainText("New York · UTC" + Number(offset.split(":")[0]));
     await expect(guest.locator(".guest-shell")).toHaveAttribute(
       "data-preset",
       "plum",
