@@ -50,18 +50,16 @@ function calendarAction(
   const sources = [...required].map((id) =>
     health.sources.find((s) => s.id === id),
   );
-  if (
-    health.nextRetry &&
-    health.nextRetry > state.agenda.asOf &&
-    health.health !== "permission_lost" &&
-    !sources.some(
+  const accessLost =
+    health.health === "permission_lost" ||
+    sources.some(
       (s) =>
-        !s ||
+        !s?.available ||
         s.health === "permission_lost" ||
         s.health === "reauth_required" ||
         (provider === "google" && s.id === calendars.destination && !s.owner),
-    )
-  ) {
+    );
+  if (!accessLost && health.nextRetry && health.nextRetry > state.agenda.asOf) {
     const retry = new Intl.DateTimeFormat("en", {
       timeZone: state.host.profile.zone,
       dateStyle: "medium",
@@ -81,15 +79,9 @@ function calendarAction(
     };
   }
   if (
-    ["permission_lost", "unavailable"].includes(health.health) ||
-    sources.some(
-      (s) =>
-        !s?.available ||
-        ["unavailable", "permission_lost", "reauth_required"].includes(
-          s.health,
-        ) ||
-        (provider === "google" && s.id === calendars.destination && !s.owner),
-    )
+    accessLost ||
+    health.health === "unavailable" ||
+    sources.some((s) => s?.health === "unavailable")
   )
     return action(
       name + " is unavailable",

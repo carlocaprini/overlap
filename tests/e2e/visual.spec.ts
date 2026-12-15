@@ -2346,9 +2346,14 @@ test("owner can consult a fresh agenda without losing drafts or changing their o
 }) => {
   const { host } = emptyConfig();
   let revision = 1;
+  let rejectNextRead = false;
   const now = Date.parse("2027-01-05T12:00Z");
-  await page.route("**/api/v1/admin/state*", (route) =>
-    route.fulfill({
+  await page.route("**/api/v1/admin/state*", (route) => {
+    if (rejectNextRead) {
+      rejectNextRead = false;
+      return route.fulfill({ status: 503, json: { error: "unavailable" } });
+    }
+    return route.fulfill({
       json: {
         host,
         revision,
@@ -2366,15 +2371,21 @@ test("owner can consult a fresh agenda without losing drafts or changing their o
           firstReview: null,
         },
       },
-    }),
-  );
+    });
+  });
   const attempts: { name: string; revision: number }[] = [];
   await page.route("**/admin/tools/*", (route) => {
     attempts.push({
       name: new URL(route.request().url()).pathname.split("/").pop()!,
       revision: route.request().postDataJSON().revision,
     });
-    return route.fulfill({ status: 409, json: { error: "revision_conflict" } });
+    const data = route.request().postDataJSON();
+    if (data.revision !== revision)
+      return route.fulfill({ status: 409, json: { error: "stale_revision" } });
+    if (data.profile) host.profile = data.profile;
+    if (data.schedule) host.schedule = data.schedule;
+    revision++;
+    return route.fulfill({ json: { revision } });
   });
   await page.goto("/admin?tab=Profile");
   const nav = page.getByRole("navigation", { name: "Control Center sections" });
@@ -2383,6 +2394,7 @@ test("owner can consult a fresh agenda without losing drafts or changing their o
   await nav.getByRole("button", { name: "Availability" }).click();
   await page.getByRole("button", { name: "Add date exception" }).click();
   revision = 2;
+  host.profile.name = "Saved elsewhere";
   const refreshed = page.waitForResponse((r) =>
     r.url().endsWith("state?refresh=passive"),
   );
@@ -2403,10 +2415,32 @@ test("owner can consult a fresh agenda without losing drafts or changing their o
       { name: "update_host_settings", revision: 1 },
       { name: "update_availability_policy", revision: 1 },
     ]);
-  await page.getByRole("button", { name: "Discard changes" }).click();
+  const reload = page.getByRole("button", { name: "Reload current revision" });
+  rejectNextRead = true;
+  await reload.click();
+  await expect(
+    page.getByText(/Could not reload the stale revision/),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Remove exception" }),
+  ).toHaveCount(1);
+  await reload.click();
+  await expect(reload).toHaveCount(0);
   await expect(
     page.getByRole("button", { name: "Remove exception" }),
   ).toHaveCount(0);
+  await nav.getByRole("button", { name: "Profile" }).click();
+  await expect(name).toHaveValue("Unsaved host");
+  await page.getByRole("button", { name: "Save profile" }).click();
+  await reload.click();
+  await expect(name).toHaveValue("Saved elsewhere");
+  await name.fill("Updated host");
+  await page.getByRole("button", { name: "Save profile" }).click();
+  await expect
+    .poll(() => attempts.at(-1))
+    .toEqual({ name: "update_host_settings", revision: 2 });
+  await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
+  await expect(name).toHaveValue("Updated host");
 });
 
 test("overview distinguishes onboarding, provider cooldown and independent loss of access", async ({
@@ -2463,6 +2497,20 @@ test("overview distinguishes onboarding, provider cooldown and independent loss 
     "1:02 PM · Europe/Rome",
   );
   await expect(issues).toHaveCount(0);
+  host.calendars.google = ["busy-source"];
+  google.sources.push({
+    id: "busy-source",
+    owner: false,
+    available: false,
+    health: "unavailable",
+  });
+  await page.reload();
+  await expect(
+    issues.getByRole("button", { name: "Review calendar access" }),
+  ).toBeVisible();
+  await expect(page.getByText(/provider permits another check/)).toHaveCount(0);
+  google.sources[1].available = true;
+  google.sources[1].health = "verified";
   google.sources[0].owner = false;
   await page.reload();
   await expect(

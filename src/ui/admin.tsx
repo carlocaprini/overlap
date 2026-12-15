@@ -1103,6 +1103,9 @@ function useOwnerDraft<T>(saved: T | undefined, revision: number | undefined) {
     discard() {
       setDraft(undefined);
     },
+    discardSubmitted() {
+      setDraft((current) => (current === draft ? undefined : current));
+    },
   };
 }
 export function Admin() {
@@ -1121,6 +1124,9 @@ export function Admin() {
   const scheduleDraft = useOwnerDraft(state?.host.schedule, state?.revision);
   const { value: profile, change: setProfile } = profileDraft;
   const schedule = scheduleDraft.value;
+  const [conflictedForm, setConflictedForm] = useState<
+    "Profile" | "Availability" | null
+  >(null);
   const lock = useRef(false);
   const received = useRef(0);
   const [refreshError, setRefreshError] = useState(false);
@@ -1230,6 +1236,14 @@ export function Admin() {
       setMsg(message, tone);
       return r;
     } catch (e) {
+      if (e instanceof ApiError && e.code === "stale_revision")
+        setConflictedForm(
+          path === "/tools/update_host_settings"
+            ? "Profile"
+            : path === "/tools/update_availability_policy"
+              ? "Availability"
+              : null,
+        );
       setMsg(
         e instanceof ApiError ? e.code.replaceAll("_", " ") : "Request failed.",
         "error",
@@ -1244,6 +1258,27 @@ export function Admin() {
       setPending(false);
     }
   };
+  async function reloadCurrentRevision() {
+    if (lock.current) return;
+    lock.current = true;
+    setPending(true);
+    try {
+      await load();
+      if (conflictedForm === "Profile") profileDraft.discardSubmitted();
+      if (conflictedForm === "Availability") scheduleDraft.discardSubmitted();
+      setConflictedForm(null);
+      setMsg("Current revision loaded.");
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) {
+        setAuth(false);
+        set(null);
+      }
+      setMsg("Could not reload the stale revision. Try again.", "error");
+    } finally {
+      lock.current = false;
+      setPending(false);
+    }
+  }
   const command: Command = async (tool, body) => {
     const read = tool === "get_integration_health";
     await post("/tools/" + tool, {
@@ -1393,9 +1428,20 @@ export function Admin() {
               <Notice tone={messageTone}>
                 {message}{" "}
                 {message.includes("stale") && (
-                  <button onClick={() => void load()}>
-                    Reload current revision
-                  </button>
+                  <>
+                    {conflictedForm && (
+                      <span>
+                        Reload to replace the edits in {conflictedForm} with the
+                        saved values.{" "}
+                      </span>
+                    )}
+                    <button
+                      disabled={pending}
+                      onClick={() => void reloadCurrentRevision()}
+                    >
+                      Reload current revision
+                    </button>
+                  </>
                 )}
               </Notice>
             )}
@@ -1442,7 +1488,7 @@ export function Admin() {
                     schedule,
                     revision: scheduleDraft.revision,
                   });
-                  scheduleDraft.discard();
+                  scheduleDraft.discardSubmitted();
                 }}
               />
             )}
@@ -1460,7 +1506,7 @@ export function Admin() {
                         profile,
                         revision: profileDraft.revision,
                       })
-                        .then(profileDraft.discard)
+                        .then(profileDraft.discardSubmitted)
                         .catch(() => {});
                   }}
                 >
