@@ -2,7 +2,13 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export function installationConfig(template, origin, name, release = {}) {
+export function installationConfig(
+  template,
+  origin,
+  name,
+  release = {},
+  zone = "",
+) {
   const url = new URL(origin);
   if (
     url.protocol !== "https:" ||
@@ -12,7 +18,7 @@ export function installationConfig(template, origin, name, release = {}) {
     throw Error(
       "Set PUBLIC_ORIGIN and WORKER_NAME to the intended HTTPS installation",
     );
-  return {
+  const config = {
     ...template,
     name,
     main: resolve(".build/worker.js"),
@@ -20,6 +26,31 @@ export function installationConfig(template, origin, name, release = {}) {
     vars: { PUBLIC_ORIGIN: origin, ...release },
     keep_vars: true,
   };
+  if (zone) {
+    const domain =
+      /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+    if (
+      url.port ||
+      !domain.test(zone) ||
+      !domain.test(url.hostname) ||
+      (zone !== url.hostname && !url.hostname.endsWith("." + zone)) ||
+      url.hostname.endsWith(".workers.dev") ||
+      url.hostname === "workers.dev"
+    )
+      throw Error("CUSTOM_DOMAIN_ZONE must contain the HTTPS origin hostname");
+    delete config.route;
+    config.routes = [
+      {
+        pattern: url.hostname,
+        custom_domain: true,
+        zone_name: zone,
+        previews_enabled: false,
+      },
+    ];
+    config.workers_dev = false;
+    config.preview_urls = false;
+  }
+  return config;
 }
 
 if (
@@ -30,6 +61,8 @@ if (
     JSON.parse(readFileSync("wrangler.json", "utf8")),
     process.env.PUBLIC_ORIGIN,
     process.env.WORKER_NAME,
+    {},
+    process.env.CUSTOM_DOMAIN_ZONE,
   );
   const html = readFileSync("dist/index.html", "utf8");
   if (
