@@ -1086,6 +1086,25 @@ const tabs = [
   "Activity",
   "Configuration",
 ];
+// Keep a draft bound to the revision that was visible on its first edit.
+function useOwnerDraft<T>(saved: T | undefined, revision: number | undefined) {
+  const [draft, setDraft] = useState<{ value: T; revision: number }>();
+  return {
+    value: draft?.value ?? saved,
+    revision: draft?.revision ?? revision,
+    change(value: T) {
+      if (revision !== undefined)
+        setDraft((current) =>
+          value === saved
+            ? undefined
+            : { value, revision: current?.revision ?? revision },
+        );
+    },
+    discard() {
+      setDraft(undefined);
+    },
+  };
+}
 export function Admin() {
   const [state, set] = useState<State | null>(null),
     [auth, setAuth] = useState(false),
@@ -1098,8 +1117,10 @@ export function Admin() {
   const [booking, setBooking] = useState(
     () => new URLSearchParams(location.search).get("booking") || "",
   );
-  const [profile, setProfile] = useState<Host["profile"]>(),
-    [schedule, setSchedule] = useState<Host["schedule"]>();
+  const profileDraft = useOwnerDraft(state?.host.profile, state?.revision);
+  const scheduleDraft = useOwnerDraft(state?.host.schedule, state?.revision);
+  const { value: profile, change: setProfile } = profileDraft;
+  const schedule = scheduleDraft.value;
   const lock = useRef(false);
   const received = useRef(0);
   const [refreshError, setRefreshError] = useState(false);
@@ -1108,8 +1129,6 @@ export function Admin() {
     received.current = Date.now();
     set(r);
     setAuth(true);
-    setProfile(r.host.profile);
-    setSchedule(r.host.schedule);
     setRefreshError(false);
   }, []);
   async function load() {
@@ -1239,6 +1258,8 @@ export function Admin() {
     setPending(true);
     try {
       await api("/login", { password });
+      profileDraft.discard();
+      scheduleDraft.discard();
       setPassword("");
       await load();
       setMsg("");
@@ -1415,8 +1436,14 @@ export function Admin() {
                 value={schedule}
                 saved={state.host.schedule}
                 zone={state.host.profile.zone}
-                set={setSchedule}
-                save={() => command("update_availability_policy", { schedule })}
+                set={scheduleDraft.change}
+                save={async () => {
+                  await command("update_availability_policy", {
+                    schedule,
+                    revision: scheduleDraft.revision,
+                  });
+                  scheduleDraft.discard();
+                }}
               />
             )}
             {tab === "Profile" && profile && (
@@ -1429,7 +1456,12 @@ export function Admin() {
                       profile.zone === state.host.profile.zone ||
                       confirm("Apply a new timezone to scheduling?")
                     )
-                      void command("update_host_settings", { profile });
+                      void command("update_host_settings", {
+                        profile,
+                        revision: profileDraft.revision,
+                      })
+                        .then(profileDraft.discard)
+                        .catch(() => {});
                   }}
                 >
                   <Field label="Public display name">
@@ -1485,7 +1517,12 @@ export function Admin() {
                       }
                     />
                   </Field>
-                  <button className="primary">Save profile</button>
+                  <div className="actions">
+                    <button className="primary">Save profile</button>
+                    <button type="button" onClick={profileDraft.discard}>
+                      Discard changes
+                    </button>
+                  </div>
                 </form>
               </section>
             )}

@@ -460,3 +460,7 @@
     margin-inline-start: 1rem;
   }
 }
+
+.overview-attention[data-setup] {
+  border-inline-start-color: var(--line);
+}

@@ -10,6 +10,8 @@ type Action = {
   tab: string;
   booking?: string;
   target?: string;
+  setup?: boolean;
+  waiting?: boolean;
 };
 type Navigate = (tab: string, booking?: string, target?: string) => void;
 
@@ -25,7 +27,13 @@ function calendarAction(
     return;
   const name = provider === "google" ? "Google Calendar" : "iCloud Calendar";
   const health = state.health.find((h) => h.provider === provider);
-  const action = (title: string, detail: string, label: string) => ({
+  const action = (
+    title: string,
+    detail: string,
+    label: string,
+    setup = false,
+  ) => ({
+    setup,
     title,
     detail,
     label,
@@ -37,16 +45,41 @@ function calendarAction(
       (health ? "Reconnect " : "Connect ") + name,
       "Overlap needs calendar access to accept new bookings.",
       (health ? "Reconnect " : "Connect ") + name,
-    );
-  if (provider === "google" && !calendars.destination)
-    return action(
-      "Choose a booking calendar",
-      "New appointments need a writable destination.",
-      "Choose calendar",
+      !health && !required.size,
     );
   const sources = [...required].map((id) =>
     health.sources.find((s) => s.id === id),
   );
+  if (
+    health.nextRetry &&
+    health.nextRetry > state.agenda.asOf &&
+    health.health !== "permission_lost" &&
+    !sources.some(
+      (s) =>
+        !s ||
+        s.health === "permission_lost" ||
+        s.health === "reauth_required" ||
+        (provider === "google" && s.id === calendars.destination && !s.owner),
+    )
+  ) {
+    const retry = new Intl.DateTimeFormat("en", {
+      timeZone: state.host.profile.zone,
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(health.nextRetry);
+    return {
+      ...action(
+        name + " is temporarily unavailable",
+        "New bookings must wait. The provider permits another check after " +
+          retry +
+          " · " +
+          state.host.profile.zone +
+          ".",
+        "",
+      ),
+      waiting: true,
+    };
+  }
   if (
     ["permission_lost", "unavailable"].includes(health.health) ||
     sources.some(
@@ -62,6 +95,13 @@ function calendarAction(
       name + " is unavailable",
       "Guests cannot book while required calendar access is unavailable.",
       "Review calendar access",
+    );
+  if (provider === "google" && !calendars.destination)
+    return action(
+      "Choose a booking calendar",
+      "New appointments need a writable destination.",
+      "Choose calendar",
+      true,
     );
   if (
     health.health !== "verified" ||
@@ -116,6 +156,7 @@ function priorities(state: State): Action[] {
     (state.host.calendars.destination || state.links.length || !actions.length)
   )
     actions.push({
+      setup: !state.links.length,
       title: "Enable a booking link",
       detail: "Guests need an enabled invitation to choose a time.",
       label: "Manage links",
@@ -167,18 +208,17 @@ export function Overview({
   const offset = formatter({ timeZoneName: "shortOffset" });
   const period = (ms: number) =>
     offset.formatToParts(ms).find((p) => p.type === "timeZoneName")?.value;
-  const actions = priorities(state);
+  const signals = priorities(state);
+  const issues = signals.filter((a) => !a.setup && !a.waiting);
+  const setup = signals.filter((a) => a.setup && !a.waiting);
+  const waiting = signals.filter((a) => a.waiting);
+  const primary = issues[0] ?? setup[0];
   const enabled = state.links.filter((l) => l.config.enabled).length;
-  const setup =
-    !state.quarantine &&
-    !agenda.review &&
-    !enabled &&
-    !host.calendars.destination &&
-    !state.health.length;
   const end = (b: AgendaItem) => b.start + b.duration * 60_000;
   const remaining = agenda.today.filter((b) => end(b) > agenda.asOf);
   const earlier = agenda.today.filter((b) => end(b) <= agenda.asOf);
   const featured = remaining[0] ?? agenda.next;
+  const nextStart = remaining.find((b) => b.start > agenda.asOf) ?? agenda.next;
   const automatic = state.recoveryCount - agenda.review;
   function row(b: AgendaItem, later = false) {
     const current = b.start <= agenda.asOf && end(b) > agenda.asOf;
@@ -197,7 +237,7 @@ export function Overview({
         <div>
           {current && b.state === "confirmed" ? (
             <strong className="agenda-marker">In progress</strong>
-          ) : main && !later && b.start > agenda.asOf ? (
+          ) : b.id === nextStart?.id ? (
             <strong className="agenda-marker">Next appointment</strong>
           ) : null}
           <p className="agenda-time">{range}</p>
@@ -208,7 +248,7 @@ export function Overview({
           </span>
         </div>
         <button
-          className={main && !actions.length ? "primary" : undefined}
+          className={main && !primary ? "primary" : undefined}
           aria-label={"View booking · " + b.title + " · " + range}
           onClick={() => navigate("Bookings", b.id)}
         >
@@ -221,37 +261,52 @@ export function Overview({
     <section className="owner-overview">
       <header>
         <h2>Overview</h2>
-        {!actions.length && !host.paused && <p>No action needed.</p>}
+        {!primary && !waiting.length && !host.paused && (
+          <p>No action needed.</p>
+        )}
         {host.paused && (
           <p className="pause-note">
             Bookings paused · New bookings and reschedules are on hold.
           </p>
         )}
       </header>
-      {actions.length > 0 && (
-        <section
-          className="overview-attention"
-          aria-label={setup ? "Getting started" : "Needs your attention"}
-        >
-          <h3>{setup ? "Getting started" : "Needs your attention"}</h3>
-          <ul>
-            {actions.map((a, i) => (
-              <li key={a.title}>
-                <div>
-                  <strong>{a.title}</strong>
-                  <p>{a.detail}</p>
-                </div>
-                <button
-                  className={i === 0 ? "primary" : undefined}
-                  onClick={() => navigate(a.tab, a.booking, a.target)}
-                >
-                  {a.label}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
+      {[
+        { label: "Needs your attention", actions: issues },
+        { label: "Getting started", actions: setup },
+      ].map(
+        ({ label, actions }) =>
+          actions.length > 0 && (
+            <section
+              className="overview-attention"
+              data-setup={actions === setup || undefined}
+              key={label}
+              aria-label={label}
+            >
+              <h3>{label}</h3>
+              <ul>
+                {actions.map((a) => (
+                  <li key={a.title}>
+                    <div>
+                      <strong>{a.title}</strong>
+                      <p>{a.detail}</p>
+                    </div>
+                    <button
+                      className={a === primary ? "primary" : undefined}
+                      onClick={() => navigate(a.tab, a.booking, a.target)}
+                    >
+                      {a.label}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ),
       )}
+      {waiting.map((a) => (
+        <p role="status" key={a.title}>
+          <strong>{a.title}.</strong> {a.detail}
+        </p>
+      ))}
       <section className="agenda-panel" aria-label="Today">
         <header>
           <h3>Today</h3>
@@ -279,8 +334,8 @@ export function Overview({
           <p>No Overlap appointments today.</p>
         )}
       </section>
-      <section className="agenda-panel" aria-label="Up next">
-        <h3>Up next</h3>
+      <section className="agenda-panel" aria-label="After today">
+        <h3>After today</h3>
         {agenda.next ? (
           <ul className="agenda-list">{row(agenda.next, true)}</ul>
         ) : (
