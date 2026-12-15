@@ -1,3 +1,5 @@
+import { GuestDates } from "./guest-dates";
+import { canExport, calendarFile } from "./calendar-file";
 import { guestDetails } from "../domain/guest";
 import { useEffect, useId, useRef, useState } from "react";
 import { Temporal } from "@js-temporal/polyfill";
@@ -11,7 +13,7 @@ import {
   type Link,
   type Locale,
 } from "../domain/config";
-import { slots, midnight } from "../domain/availability";
+import { slots, midnight, horizonEnd } from "../domain/availability";
 import {
   api,
   ApiError,
@@ -266,6 +268,7 @@ export function Guest({
     [invitationReady, setInvitationReady] = useState(demo),
     [recovering, setRecovering] = useState(false),
     [pageDate, setPageDate] = useState(date),
+    [checkingFrom, setCheckingFrom] = useState(date),
     [pageEnd, setPageEnd] = useState(0),
     [findFirst, setFindFirst] = useState(true),
     [busy, setBusy] = useState(false),
@@ -351,6 +354,31 @@ export function Guest({
   const [showFilters, setShowFilters] = useState(false);
   const [zoneProblem, setZoneProblem] = useState(false);
   const [dayKey, setDayKey] = useState("");
+  const [month, setMonth] = useState<string | null>(null);
+  const pages = useRef(
+    new Map<
+      string,
+      {
+        slots: number[];
+        revision: number;
+        until?: number;
+        checked: number;
+        counts: Map<string, { am: number; pm: number }>;
+      }
+    >(),
+  );
+  const scope = JSON.stringify([
+    base,
+    tz,
+    attempt,
+    moving,
+    moving && receipt?.id,
+    receipt?.version,
+    invite?.revision,
+  ]);
+  useEffect(() => {
+    pages.current.clear();
+  }, [scope]);
   const manualZone = useRef(false);
   useEffect(() => {
     const saved = receipt?.zone;
@@ -673,6 +701,38 @@ export function Guest({
     setLoading(true);
     setError("");
     const readWeek = async (date: string) => {
+      setCheckingFrom(date);
+      const known = pages.current.get(date);
+      if (
+        month &&
+        known &&
+        known.checked + 15_000 > Date.now() &&
+        known.revision === (invite?.revision ?? receipt?.revision) &&
+        !findFirst
+      )
+        return known;
+      const result = await fetchWeek(date);
+      if (live) {
+        if (result.revision !== (invite?.revision ?? receipt?.revision))
+          pages.current.clear();
+        const checked = Date.now();
+        for (const [key, page] of pages.current)
+          if (page.checked + 15_000 <= checked) pages.current.delete(key);
+        const counts = new Map<string, { am: number; pm: number }>();
+        for (const ms of result.slots) {
+          const local =
+            Temporal.Instant.fromEpochMilliseconds(ms).toZonedDateTimeISO(tz);
+          const day = local.toPlainDate().toString();
+          const totals = counts.get(day) ?? { am: 0, pm: 0 };
+          totals[local.hour < 12 ? "am" : "pm"]++;
+          counts.set(day, totals);
+        }
+        pages.current.delete(date);
+        pages.current.set(date, { ...result, checked, counts });
+      }
+      return result;
+    };
+    const fetchWeek = async (date: string) => {
       if (demo)
         return {
           slots: mockTimes(
@@ -682,7 +742,7 @@ export function Guest({
             moving ? receipt?.start : undefined,
           ),
           revision: 1,
-          until: undefined,
+          until: horizonEnd(Date.now(), "UTC", sample.horizon),
         };
       const route = moving ? managePath("slots") : base + "/slots";
       return api<{ slots: number[]; revision: number; until?: number }>(
@@ -734,32 +794,37 @@ export function Guest({
         date: cursor.toString(),
       };
     };
-    void run()
-      .then((r) => {
-        if (live && r) {
-          if (r.updated) {
-            setInvite(r.updated);
-            setStart(null);
-            setDetails(false);
+    const load = () =>
+      void run()
+        .then((r) => {
+          if (live && r) {
+            if (r.updated) {
+              setInvite(r.updated);
+              if (start !== null) setBookingIssue("stale_revision");
+              setStart(null);
+              setDetails(false);
+            }
+            setPageEnd(r.stop);
+            setPageDate(r.date);
+            setTimes(r.slots);
+            setRev(r.revision);
           }
-          setPageEnd(r.stop);
-          setPageDate(r.date);
-          setTimes(r.slots);
-          setRev(r.revision);
-        }
-      })
-      .catch((e) => {
-        if (live) {
-          setTimes([]);
-          if (!moving && e instanceof ApiError && e.status === 404) {
-            unavailableInvitation();
-          } else setError(e instanceof ApiError ? e.code : "unavailable");
-        }
-      })
-      .finally(() => {
-        if (live) setLoading(false);
-      });
+        })
+        .catch((e) => {
+          if (live) {
+            pages.current.clear();
+            setTimes([]);
+            if (!moving && e instanceof ApiError && e.status === 404) {
+              unavailableInvitation();
+            } else setError(e instanceof ApiError ? e.code : "unavailable");
+          }
+        })
+        .finally(() => {
+          if (live) setLoading(false);
+        });
+    const timer = setTimeout(load, findFirst ? 0 : 65);
     return () => {
+      clearTimeout(timer);
       live = false;
       controller.abort();
     };
@@ -867,6 +932,8 @@ export function Guest({
     setFresh(false);
   };
   const reset = () => {
+    setDayKey("");
+    setMonth(null);
     setDetails(false);
     setStart(null);
     setMoving(false);
@@ -949,9 +1016,10 @@ export function Guest({
     }
     if (demo) {
       setReceipt({
-        id: "demo",
+        id: (moving && receipt?.id) || crypto.randomUUID(),
+        operation: { kind: moving ? "move" : "create", phase: "done" },
         link: "demo",
-        version: 1,
+        version: (receipt?.version ?? 0) + 1,
         state: "confirmed",
         start,
         duration: i?.duration ?? 30,
@@ -1041,16 +1109,64 @@ export function Guest({
     setCancel(false);
     setFresh(false);
   }
-  const visible =
+  const passes = (ms: number) => {
+    if (filter === "all") return true;
+    const h =
+      Temporal.Instant.fromEpochMilliseconds(ms).toZonedDateTimeISO(tz).hour;
+    return filter === "am" ? h < 12 : h >= 12;
+  };
+  const visible = times.filter(passes);
+  const filterLabel =
     filter === "all"
-      ? times
-      : times.filter((ms) => {
-          const h =
-            Temporal.Instant.fromEpochMilliseconds(ms).toZonedDateTimeISO(
-              tz,
-            ).hour;
-          return filter === "am" ? h < 12 : h >= 12;
-        });
+      ? t("All", "Tutti")
+      : filter === "am"
+        ? t("Morning", "Mattina")
+        : t("Afternoon", "Pomeriggio");
+  function zoneLabel(ms: number) {
+    const offset = Temporal.Instant.fromEpochMilliseconds(ms)
+      .toZonedDateTimeISO(tz)
+      .offset.replace(/:00$/, "");
+    const city = tz.split("/").at(-1)!.replaceAll("_", " ");
+    const name = new Intl.DateTimeFormat(lang, {
+      timeZone: tz,
+      timeZoneName: "longGeneric",
+    })
+      .formatToParts(ms)
+      .find((p) => p.type === "timeZoneName")?.value;
+    return (
+      (tz === "UTC" ? "UTC" : city + " · UTC" + offset) +
+      (name && name !== city && tz !== "UTC" ? " (" + name + ")" : "")
+    );
+  }
+  function timeSummary(ms: number, duration: number) {
+    const end = ms + duration * 60_000;
+    return (
+      <dl className="appointment-summary">
+        <div>
+          <dt>{t("Date", "Data")}</dt>
+          <dd>{label(ms)}</dd>
+        </div>
+        <div>
+          <dt>{t("Time", "Orario")}</dt>
+          <dd>
+            {clock(ms)} –{" "}
+            {localDate(ms, tz).equals(localDate(end, tz))
+              ? ""
+              : label(end) + " · "}
+            {clock(end)}
+          </dd>
+        </div>
+        <div>
+          <dt>{t("Time zone", "Fuso orario")}</dt>
+          <dd>{zoneLabel(ms)}</dd>
+        </div>
+        <div>
+          <dt>{t("Duration", "Durata")}</dt>
+          <dd>{duration} min · Google Meet</dd>
+        </div>
+      </dl>
+    );
+  }
   const groups = new Map<string, number[]>();
   for (const ms of visible) {
     const d = localDate(ms, tz).toString();
@@ -1086,7 +1202,16 @@ export function Guest({
             const nextZone = e.target.value;
             if (zone.safeParse(nextZone).success) {
               manualZone.current = true;
-              if (findFirst)
+              if (
+                start !== null &&
+                (details || dayKey === localDate(start, tz).toString())
+              ) {
+                const selected = localDate(start, nextZone).toString();
+                setFindFirst(false);
+                setDate(selected);
+                setDayKey(selected);
+                if (month) setMonth(selected.slice(0, 7));
+              } else if (findFirst)
                 setDate(localDate(Date.now(), nextZone).toString());
               setZone(nextZone);
             }
@@ -1098,6 +1223,9 @@ export function Guest({
           ))}
         </datalist>
       </Field>
+      {zoneEdit === tz && tz !== "UTC" && (
+        <small>{zoneLabel(start ?? times[0] ?? Date.now())}</small>
+      )}
       {zoneProblem && (
         <p className="field-error" role="alert" id={fieldPrefix + "zone-error"}>
           {t(
@@ -1109,9 +1237,9 @@ export function Guest({
       )}
     </div>
   );
-  const active = groups.has(dayKey) ? dayKey : groups.keys().next().value;
+  const active = dayKey || groups.keys().next().value;
   const timeCounts = new Map<string, number>();
-  const daySlots = (active ? groups.get(active)! : []).map((ms) => {
+  const daySlots = (groups.get(active ?? "") ?? []).map((ms) => {
     const time = fmt(ms, { hour: "2-digit", minute: "2-digit" });
     timeCounts.set(time, (timeCounts.get(time) ?? 0) + 1);
     return { ms, time };
@@ -1121,7 +1249,7 @@ export function Guest({
   const earlierDisabled =
     loading || pageDate <= localDate(Date.now(), tz).toString();
   const laterDisabled = loading || !hasLaterPage;
-  const firstDay = Temporal.PlainDate.from(loading ? date : pageDate);
+  const firstDay = Temporal.PlainDate.from(loading ? checkingFrom : pageDate);
   const rangeStart = midnight(firstDay, tz);
   const rangeEnd = midnight(firstDay.add({ days: 7 }), tz) - 1;
   const weekRange = new Intl.DateTimeFormat(lang, {
@@ -1132,6 +1260,84 @@ export function Guest({
     rangeStart,
     Math.max(rangeStart, Math.min(rangeEnd, pageEnd ? pageEnd - 1 : rangeEnd)),
   );
+  const today = localDate(Date.now(), tz).toString();
+  const shown = month ? Temporal.PlainDate.from(month + "-01") : firstDay;
+  const lastDay = pageEnd ? localDate(pageEnd - 1, tz).toString() : today;
+  const inPage = (day: string, from: string) =>
+    day >= from &&
+    day < Temporal.PlainDate.from(from).add({ days: 7 }).toString();
+  function coverage(day: string) {
+    for (const [from, result] of [...pages.current].reverse()) {
+      if (
+        result.revision === revision &&
+        result.checked + 15_000 > Date.now() &&
+        inPage(day, from)
+      )
+        return { from, counts: result.counts };
+    }
+  }
+  function count(day: string) {
+    if (!error && !loading && inPage(day, pageDate))
+      return groups.get(day)?.length ?? 0;
+    const known = coverage(day);
+    if (!known) return undefined;
+    const counts = known.counts.get(day) ?? { am: 0, pm: 0 };
+    return filter === "am"
+      ? counts.am
+      : filter === "pm"
+        ? counts.pm
+        : counts.am + counts.pm;
+  }
+  function openRange(from: string, day = "") {
+    setDayKey(day);
+    if (date !== from || findFirst) {
+      setCheckingFrom(from);
+      setLoading(true);
+    }
+    setFindFirst(false);
+    setDate(from);
+  }
+  function navigate(step: number) {
+    if (month) {
+      setMonth(shown.add({ months: step }).toString().slice(0, 7));
+      return;
+    }
+    openRange([today, firstDay.add({ days: 7 * step }).toString()].sort()[1]);
+  }
+  const inShownMonth =
+    !month ||
+    (active
+      ? active.startsWith(month)
+      : pageDate.slice(0, 7) <= month &&
+        firstDay.add({ days: 6 }).toString().slice(0, 7) >= month);
+  function pickDay(day: string) {
+    if (!loading && !error && inPage(day, pageDate)) setDayKey(day);
+    else {
+      if (error) setAttempt((value) => value + 1);
+      const delta = Temporal.PlainDate.from(today).until(
+        Temporal.PlainDate.from(day),
+      ).days;
+      openRange(
+        coverage(day)?.from ??
+          Temporal.PlainDate.from(today)
+            .add({ days: 7 * Math.floor(delta / 7) })
+            .toString(),
+        day,
+      );
+    }
+  }
+  function exportFile(r: Receipt) {
+    const file = calendarFile(r, lang, Date.now());
+    if (!file) return;
+    const url = URL.createObjectURL(
+      new Blob([file], { type: "text/calendar;charset=utf-8" }),
+    );
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "overlap.ics";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
   const demoNotice = t(
     "Synthetic appointments. No calendar events or emails are sent.",
     "Appuntamenti simulati. Nessun evento o email viene inviato.",
@@ -1300,10 +1506,14 @@ export function Guest({
                             "Prenotazione non disponibile",
                           )}
               </h2>
-              {receipt.start && (
-                <p>
-                  {label(receipt.start)} · {clock(receipt.start)} · {tz}
-                </p>
+              {receipt.start > 0 && (
+                <>
+                  <p>
+                    <strong>{title}</strong>
+                    {presentation?.name && " · " + presentation.name}
+                  </p>
+                  {timeSummary(receipt.start, receipt.duration)}
+                </>
               )}
               {receipt.operation && receipt.operation.phase !== "done" && (
                 <Notice
@@ -1378,6 +1588,22 @@ export function Guest({
                             )}
                     </p>
                   )}
+                  {canExport(receipt) && !busy && !error && (
+                    <>
+                      <button onClick={() => exportFile(receipt)}>
+                        {t(
+                          "Add to calendar (.ics)",
+                          "Aggiungi al calendario (.ics)",
+                        )}
+                      </button>
+                      <p className="small">
+                        {t(
+                          "If you receive a Google Calendar invitation, accept it there. Importing this file too may add a duplicate.",
+                          "Se ricevi un invito Google Calendar, accettalo lì. Importare anche questo file potrebbe duplicare l’appuntamento.",
+                        )}
+                      </p>
+                    </>
+                  )}
                   {receipt.management && !manage && (
                     <div className="actions">
                       <a
@@ -1412,6 +1638,8 @@ export function Guest({
                       <div className="actions">
                         <button
                           onClick={() => {
+                            setMonth(null);
+                            setDayKey("");
                             setMoving(true);
                             setFindFirst(true);
                             setDate(localDate(Date.now(), tz).toString());
@@ -1506,12 +1734,8 @@ export function Guest({
                   {label(receipt.start)} · {clock(receipt.start)} · {tz}
                 </p>
               )}
-              <p>
-                {moving && (
-                  <strong>{t("Proposed time", "Nuovo orario")} · </strong>
-                )}
-                {label(start)} · {clock(start)} · {tz}
-              </p>
+              {moving && <strong>{t("Proposed time", "Nuovo orario")}</strong>}
+              {timeSummary(start, receipt?.duration ?? invite?.duration ?? 30)}
               {zoneField}
               {!moving && !preview && (
                 <>
@@ -1590,54 +1814,20 @@ export function Guest({
                   {bookingIssueMessage(bookingIssue)}
                 </Notice>
               )}
-              {!loading && visible.length > 0 && (
-                <div className="quick-time">
-                  <button onClick={() => choose(visible[0])}>
-                    {t("Pick earliest time", "Scegli il primo orario")} ·{" "}
-                    {label(visible[0])} · {clock(visible[0])}
-                  </button>
-                </div>
-              )}
-              <button
-                type="button"
-                className="filter-disclosure"
-                aria-controls={fieldPrefix + "filters"}
-                aria-expanded={showFilters}
-                onClick={() => setShowFilters(!showFilters)}
-              >
-                {t("Date and filters", "Data e filtri")} · {tz}
-                {filter === "am"
-                  ? t(" · Morning", " · Mattina")
-                  : filter === "pm"
-                    ? t(" · Afternoon", " · Pomeriggio")
-                    : ""}
-              </button>
-              <div
-                id={fieldPrefix + "filters"}
-                className="time-filters"
-                data-open={showFilters}
-              >
-                <div className="controls">
-                  {zoneField}
-                  <Field label={t("Starting date", "Data iniziale")}>
-                    <input
-                      type="date"
-                      value={loading ? date : pageDate}
-                      max={
-                        pageEnd
-                          ? localDate(pageEnd - 1, tz).toString()
-                          : undefined
-                      }
-                      min={localDate(Date.now(), tz).toString()}
-                      onChange={(e) => {
-                        if (e.target.value && e.target.validity.valid) {
-                          setFindFirst(false);
-                          setDate(e.target.value);
-                        }
-                      }}
-                    />
-                  </Field>
-                </div>
+              {!loading &&
+                !error &&
+                (!month ||
+                  (visible[0] &&
+                    localDate(visible[0], tz).toString().startsWith(month))) &&
+                visible.length > 0 && (
+                  <div className="quick-time">
+                    <button onClick={() => choose(visible[0])}>
+                      {t("Pick earliest time", "Scegli il primo orario")} ·{" "}
+                      {label(visible[0])} · {clock(visible[0])}
+                    </button>
+                  </div>
+                )}
+              <div className="day-period">
                 <span className="period-label" id={fieldPrefix + "period"}>
                   {t("Time of day", "Momento della giornata")}
                 </span>
@@ -1654,7 +1844,10 @@ export function Guest({
                     <button
                       key={v}
                       aria-pressed={filter === v}
-                      onClick={() => setFilter(v)}
+                      onClick={() => {
+                        setDayKey(active ?? "");
+                        setFilter(v);
+                      }}
                     >
                       {t(en, it)}
                     </button>
@@ -1664,24 +1857,39 @@ export function Guest({
               <div className="week-picker">
                 <div className="week-bar">
                   <span className="week-range" aria-live="polite">
-                    {weekRange}
+                    {month
+                      ? fmt(midnight(shown, tz), {
+                          month: "long",
+                          year: "numeric",
+                        })
+                      : weekRange}
                   </span>
                   <div className="week-controls">
                     <button
+                      className="view-switch"
+                      disabled={!pageEnd}
+                      aria-pressed={Boolean(month)}
+                      onClick={() =>
+                        setMonth(
+                          month ? null : (active || pageDate).slice(0, 7),
+                        )
+                      }
+                    >
+                      {month ? t("Week", "Settimana") : t("Month", "Mese")}
+                    </button>
+                    <button
                       aria-label={t("Earlier dates", "Date precedenti")}
                       title={t("Earlier dates", "Date precedenti")}
-                      aria-disabled={earlierDisabled}
+                      aria-disabled={
+                        month ? month <= today.slice(0, 7) : earlierDisabled
+                      }
                       onClick={() => {
-                        if (earlierDisabled) return;
-                        setFindFirst(false);
-                        setDate(
-                          [
-                            Temporal.PlainDate.from(pageDate)
-                              .subtract({ days: 7 })
-                              .toString(),
-                            localDate(Date.now(), tz).toString(),
-                          ].sort()[1],
-                        );
+                        if (
+                          !(month
+                            ? month <= today.slice(0, 7)
+                            : earlierDisabled)
+                        )
+                          navigate(-1);
                       }}
                     >
                       <span aria-hidden="true">‹</span>
@@ -1689,41 +1897,60 @@ export function Guest({
                     <button
                       aria-label={t("Later dates", "Date successive")}
                       title={t("Later dates", "Date successive")}
-                      aria-disabled={laterDisabled}
+                      aria-disabled={
+                        month ? month >= lastDay.slice(0, 7) : laterDisabled
+                      }
                       onClick={() => {
-                        if (laterDisabled) return;
-                        setFindFirst(false);
-                        setDate(
-                          Temporal.PlainDate.from(pageDate)
-                            .add({ days: 7 })
-                            .toString(),
-                        );
+                        if (
+                          !(month
+                            ? month >= lastDay.slice(0, 7)
+                            : laterDisabled)
+                        )
+                          navigate(1);
                       }}
                     >
                       <span aria-hidden="true">›</span>
                     </button>
                   </div>
                 </div>
-                {!loading && !error && visible.length > 0 && (
-                  <div
-                    className="date-tabs"
-                    role="group"
-                    aria-label={t("Available days", "Giorni disponibili")}
-                  >
-                    {[...groups].map(([d, values]) => (
-                      <button
-                        aria-pressed={active === d}
-                        aria-description={label(values[0])}
-                        key={d}
-                        onClick={() => setDayKey(d)}
-                      >
-                        {fmt(values[0], { weekday: "short" })}
-                        <strong>{fmt(values[0], { day: "numeric" })}</strong>
-                      </button>
-                    ))}
-                  </div>
+                <GuestDates
+                  first={shown}
+                  month={Boolean(month)}
+                  lang={lang}
+                  tz={tz}
+                  today={today}
+                  until={pageEnd}
+                  active={active}
+                  count={count}
+                  checking={(day) => loading && inPage(day, checkingFrom)}
+                  onPick={pickDay}
+                  filterLabel={filterLabel}
+                />
+                {month && (
+                  <p className="small">
+                    {t(
+                      "Numbers show matching start times. Choose ? to check a date. × is outside the booking window.",
+                      "I numeri indicano gli orari che corrispondono al filtro. Scegli ? per verificare una data. × indica una data fuori intervallo.",
+                    )}
+                  </p>
                 )}
               </div>
+              {start !== null &&
+                !details &&
+                !loading &&
+                (!visible.includes(start) ||
+                  active !== localDate(start, tz).toString() ||
+                  !inShownMonth) && (
+                  <Notice>
+                    {t(
+                      "Your selected time is outside this view.",
+                      "L’orario selezionato è fuori da questa vista.",
+                    )}{" "}
+                    <button onClick={() => setStart(null)}>
+                      {t("Clear selection", "Cancella selezione")}
+                    </button>
+                  </Notice>
+                )}
               {loading ? (
                 <Notice>
                   {t("Checking calendars…", "Verifica dei calendari…")}
@@ -1731,7 +1958,14 @@ export function Guest({
               ) : (
                 !error && (
                   <>
-                    {visible.length ? (
+                    {!inShownMonth && month ? (
+                      <p>
+                        {t(
+                          "Choose a date in this month.",
+                          "Scegli una data in questo mese.",
+                        )}
+                      </p>
+                    ) : daySlots.length ? (
                       <>
                         <h3
                           className="slot-heading"
@@ -1768,25 +2002,81 @@ export function Guest({
                       </>
                     ) : (
                       <Notice>
-                        {times.length
+                        {visible.length && active
                           ? t(
-                              "No times match this filter. Select All to see other times.",
-                              "Nessun orario corrisponde al filtro. Seleziona Tutti per vedere gli altri orari.",
+                              "No matching times on this date. Choose another date or filter.",
+                              "Nessun orario per questa data. Scegli un’altra data o filtro.",
                             )
-                          : hasLaterPage
+                          : times.length
                             ? t(
-                                "No times available in these seven days. Try later dates.",
-                                "Nessun orario disponibile in questi sette giorni. Prova con le date successive.",
+                                "No times match this filter. Select All to see other times.",
+                                "Nessun orario corrisponde al filtro. Seleziona Tutti per vedere gli altri orari.",
                               )
-                            : t(
-                                "No more times are available from this date. Ask the person who shared the invitation about another time.",
-                                "Non ci sono altri orari disponibili da questa data. Chiedi a chi ti ha inviato l’invito di concordare un altro orario.",
-                              )}
+                            : hasLaterPage
+                              ? t(
+                                  "No times available in these seven days. Try later dates.",
+                                  "Nessun orario disponibile in questi sette giorni. Prova con le date successive.",
+                                )
+                              : t(
+                                  "No more times are available from this date. Ask the person who shared the invitation about another time.",
+                                  "Non ci sono altri orari disponibili da questa data. Chiedi a chi ti ha inviato l’invito di concordare un altro orario.",
+                                )}
+                        {filter !== "all" && (
+                          <button onClick={() => setFilter("all")}>
+                            {t("Clear filter", "Rimuovi filtro")}
+                          </button>
+                        )}
+                        {!times.length && hasLaterPage && (
+                          <button
+                            onClick={() => {
+                              setMonth(null);
+                              openRange(firstDay.add({ days: 7 }).toString());
+                            }}
+                          >
+                            {t("Next seven days", "Sette giorni successivi")}
+                          </button>
+                        )}
                       </Notice>
                     )}
                   </>
                 )
               )}
+              <button
+                type="button"
+                className="filter-disclosure"
+                aria-controls={fieldPrefix + "filters"}
+                aria-expanded={showFilters}
+                onClick={() => setShowFilters(!showFilters)}
+              >
+                {t("Date and time zone", "Data e fuso")} · {tz}
+              </button>
+              <div
+                id={fieldPrefix + "filters"}
+                className="time-filters"
+                data-open={showFilters}
+              >
+                <div className="controls">
+                  {zoneField}
+                  <Field label={t("Starting date", "Data iniziale")}>
+                    <input
+                      type="date"
+                      value={loading ? date : pageDate}
+                      max={
+                        pageEnd
+                          ? localDate(pageEnd - 1, tz).toString()
+                          : undefined
+                      }
+                      min={localDate(Date.now(), tz).toString()}
+                      onChange={(e) => {
+                        if (e.target.value && e.target.validity.valid) {
+                          openRange(e.target.value, e.target.value);
+                          if (month) setMonth(e.target.value.slice(0, 7));
+                        }
+                      }}
+                    />
+                  </Field>
+                </div>
+              </div>
               {moving && (
                 <button onClick={() => setMoving(false)}>
                   {t("Keep original time", "Mantieni l’orario originale")}
