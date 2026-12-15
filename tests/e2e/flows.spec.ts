@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Route } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { defaultLink } from "../../src/domain/config";
 
@@ -51,6 +51,59 @@ test("localized public demo works without API traffic and supports reduced motio
     ),
   ).toBe(true);
 });
+test("the Control Center logo returns the owner to Overview and protects unsaved invitations", async ({
+  page,
+}) => {
+  await page.goto("/admin?tab=Links");
+  const logo = page.getByRole("link", { name: "Overlap", exact: true });
+  await expect(logo).toHaveAttribute("href", "/");
+  await page
+    .getByLabel("Owner password")
+    .fill(process.env.OVERLAP_TEST_PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(logo).toHaveAttribute("href", "/admin");
+  await page.getByRole("button", { name: "Create link", exact: true }).click();
+  const title = page.getByLabel("Invitation title");
+  await title.fill("Draft invitation");
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await logo.click();
+  await expect(title).toHaveValue("Draft invitation");
+  await expect(page).toHaveURL(/\/admin\?tab=Links$/);
+  page.once("dialog", (dialog) => dialog.accept());
+  await logo.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+  await expect(page).toHaveURL(/\/admin\?tab=Overview$/);
+});
+
+test("a late initial session check preserves a successful sign-in", async ({
+  page,
+}) => {
+  let initialCheck: Route;
+  await page.route(
+    "**/api/v1/admin/state",
+    (route) => {
+      initialCheck = route;
+    },
+    { times: 1 },
+  );
+  await page.goto("/admin?tab=Links");
+  await expect.poll(() => Boolean(initialCheck)).toBe(true);
+  await page
+    .getByLabel("Owner password")
+    .fill(process.env.OVERLAP_TEST_PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+  const initialResponse = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/admin/state") && response.status() === 401,
+  );
+  await initialCheck!.fulfill({ status: 401, json: { error: "unauthorized" } });
+  await (await initialResponse).finished();
+  await page.getByRole("link", { name: "Overlap", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+});
+
 test("owner setup, crawler previews, real Worker booking, MCP scope, move and cancel", async ({
   page,
   browser,
