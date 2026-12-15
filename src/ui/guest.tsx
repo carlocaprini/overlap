@@ -391,11 +391,30 @@ export function Guest({
       .filter((end) => end > now);
     if (!deadlines.length) return;
     const timer = setTimeout(
-      () => setExpiry((value) => value + 1),
+      () => {
+        const panel = choicesHeading.current?.closest(".guest-work");
+        const focused = document.activeElement;
+        const ms =
+          focused instanceof HTMLElement &&
+          (focused.dataset.slot ?? focused.dataset.earliest);
+        if (
+          ms &&
+          panel?.contains(focused) &&
+          (pages.current.get(pageDate)?.checked ?? 0) + weekFreshness <=
+            Date.now()
+        ) {
+          panel
+            .querySelector<HTMLButtonElement>(
+              '[data-day="' + localDate(Number(ms), tz).toString() + '"]',
+            )
+            ?.focus();
+        }
+        setExpiry((value) => value + 1);
+      },
       Math.min(...deadlines) - now,
     );
     return () => clearTimeout(timer);
-  }, [month, loading, expiry, scope]);
+  }, [month, loading, expiry, scope, pageDate, tz]);
   const manualZone = useRef(false);
   useEffect(() => {
     const saved = receipt?.zone;
@@ -423,7 +442,10 @@ export function Guest({
         choicesHeading.current
           ?.closest(".guest-work")
           ?.querySelector<HTMLButtonElement>('[data-slot="' + start + '"]');
-      (selected || choicesHeading.current)?.focus();
+      const recovery = choicesHeading.current
+        ?.closest(".guest-work")
+        ?.querySelector<HTMLButtonElement>("[data-selection-recovery]");
+      (selected || recovery || choicesHeading.current)?.focus();
     }
   }, [details, start, loading, dayKey]);
   function unavailableInvitation() {
@@ -1313,10 +1335,11 @@ export function Guest({
         ? counts.pm
         : counts.am + counts.pm;
   }
-  function openRange(from: string, day = "") {
+  function openRange(from: string, day = "", refresh = false) {
     returnFocus.current = false;
     setDayKey(day);
-    if (date !== from || findFirst) {
+    if (refresh && date === from && !findFirst) setLookup((value) => value + 1);
+    if (date !== from || findFirst || refresh) {
       setCheckingFrom(from);
       setLoading(true);
     }
@@ -1354,12 +1377,7 @@ export function Guest({
         Temporal.PlainDate.from(today)
           .add({ days: 7 * Math.floor(delta / 7) })
           .toString();
-      if (!error && !findFirst && from === date && !loading) {
-        setLoading(true);
-        setCheckingFrom(from);
-        setLookup((value) => value + 1);
-      }
-      openRange(from, day);
+      openRange(from, day, !error && !loading);
     }
   }
   const monthPageFresh =
@@ -1369,10 +1387,15 @@ export function Guest({
     if (!demo) {
       const epoch = ++receiptEpoch.current;
       const latest = await api<Receipt>(
-        manage ? managePath("status") : receiptPath(),
+        manage
+          ? "/manage/status?" + new URLSearchParams({ booking: r.id })
+          : receiptPath(),
       );
       if (epoch !== receiptEpoch.current || pendingChange.current) return;
-      if (latest.id !== r.id) throw new ApiError("unauthorized", 401);
+      // The scoped management route deliberately omits identity and booking details after cancellation.
+      const cancelled = manage && latest.state === "cancelled" && !latest.id;
+      if (!cancelled && latest.id !== r.id)
+        throw new ApiError("unauthorized", 401);
       setReceipt(latest);
       setRev(latest.revision);
       csrf.current = latest.csrf;
@@ -1757,21 +1780,15 @@ export function Guest({
               <button
                 type="button"
                 onClick={() => {
-                  returnFocus.current = true;
                   const selectedDay = localDate(start, tz).toString();
-                  setDayKey(selectedDay);
                   if (!visible.includes(start)) setFilter("all");
-                  if (
-                    selectedDay < pageDate ||
-                    selectedDay >=
-                      Temporal.PlainDate.from(pageDate)
-                        .add({ days: 7 })
-                        .toString()
-                  ) {
-                    setLoading(true);
-                    setFindFirst(false);
-                    setDate(selectedDay);
-                  }
+                  if (!inPage(selectedDay, pageDate))
+                    openRange(selectedDay, selectedDay);
+                  else if (month && !monthPageFresh)
+                    openRange(pageDate, selectedDay, true);
+                  else setDayKey(selectedDay);
+                  if (month) setMonth(selectedDay.slice(0, 7));
+                  returnFocus.current = true;
                   setDetails(false);
                 }}
               >
@@ -1878,7 +1895,10 @@ export function Guest({
                     localDate(visible[0], tz).toString().startsWith(month))) &&
                 visible.length > 0 && (
                   <div className="quick-time">
-                    <button onClick={() => choose(visible[0])}>
+                    <button
+                      data-earliest={visible[0]}
+                      onClick={() => choose(visible[0])}
+                    >
                       {t("Pick earliest time", "Scegli il primo orario")} ·{" "}
                       {label(visible[0])} · {clock(visible[0])}
                     </button>
@@ -1997,13 +2017,29 @@ export function Guest({
                 !loading &&
                 (!visible.includes(start) ||
                   active !== localDate(start, tz).toString() ||
-                  !inShownMonth) && (
+                  !inShownMonth ||
+                  !monthPageFresh) && (
                   <Notice>
-                    {t(
-                      "Your selected time is outside this view.",
-                      "L’orario selezionato è fuori da questa vista.",
-                    )}{" "}
-                    <button onClick={() => setStart(null)}>
+                    {!loading &&
+                    !error &&
+                    monthPageFresh &&
+                    inPage(localDate(start, tz).toString(), pageDate) &&
+                    !times.includes(start)
+                      ? t(
+                          "Your selected time is no longer available.",
+                          "L’orario selezionato non è più disponibile.",
+                        )
+                      : t(
+                          "Your selected time is outside this view.",
+                          "L’orario selezionato è fuori da questa vista.",
+                        )}{" "}
+                    <button
+                      data-selection-recovery
+                      onClick={() => {
+                        setStart(null);
+                        choicesHeading.current?.focus();
+                      }}
+                    >
                       {t("Clear selection", "Cancella selezione")}
                     </button>
                   </Notice>

@@ -2080,3 +2080,123 @@ test("compact guest timezone reflects the offset at the displayed appointment", 
     await expect(advanced).toContainText("Rome · " + offset);
   }
 });
+
+test("returning after month expiry rechecks once and focuses the exact time or recovery action", async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date("2027-01-04T07:00Z") });
+  const instant = Date.parse("2027-01-04T10:00Z");
+  const reads: string[] = [];
+  let available = true;
+  await page.route("**/api/v1/invites/example?*", (r) =>
+    r.fulfill({
+      json: {
+        id: "example",
+        revision: 1,
+        host: "Studio Loop",
+        title: "Meeting",
+        duration: 30,
+        horizon: 30,
+      },
+    }),
+  );
+  await page.route("**/api/v1/invites/example/slots?*", (r) => {
+    reads.push(new URL(r.request().url()).searchParams.get("date")!);
+    return r.fulfill({
+      json: {
+        revision: 1,
+        slots: available ? [instant] : [],
+        until: Date.parse("2027-02-01T00:00Z"),
+      },
+    });
+  });
+  await page.goto("/b/example?lang=en");
+  await page.getByRole("button", { name: "Month", exact: true }).click();
+  const day = page.locator('[data-day="2027-01-04"]');
+  const slot = page.locator('[data-slot="' + instant + '"]');
+  await slot.focus();
+  await page.clock.fastForward(16_000);
+  await expect(day).toBeFocused();
+  await day.press("Enter");
+  await expect(slot).toBeVisible();
+  for (const keep of [true, false]) {
+    await slot.click();
+    await page.getByLabel("Name", { exact: true }).fill("Demo");
+    await page.clock.fastForward(16_000);
+    const before = reads.length;
+    available = keep;
+    await page.getByRole("button", { name: /Change time/ }).click();
+    if (keep) {
+      await expect(slot).toBeFocused();
+      await expect(slot).toHaveAttribute("aria-pressed", "true");
+    } else {
+      await expect(
+        page.getByText("Your selected time is no longer available.", {
+          exact: false,
+        }),
+      ).toBeVisible();
+      const clear = page.getByRole("button", { name: "Clear selection" });
+      await expect(clear).toBeFocused();
+      await clear.press("Enter");
+      await expect(
+        page.getByRole("heading", { name: "Find a time" }),
+      ).toBeFocused();
+    }
+    expect(reads.slice(before)).toEqual(["2027-01-04"]);
+  }
+});
+
+test("scoped management download respects verified repair and the minimal cancellation response", async ({
+  page,
+}) => {
+  const receipt = {
+    id: "original",
+    version: 2,
+    state: "needs_review",
+    duration: 30,
+    start: Date.parse("2027-03-04T09:00Z"),
+    revision: 1,
+    csrf: "proof",
+    conference: "ready",
+    operation: { kind: "repair", phase: "review" },
+  };
+  let cancelled = false;
+  const calls: string[] = [],
+    downloads: string[] = [];
+  page.on("download", (d) => downloads.push(d.suggestedFilename()));
+  await page.route("**/api/v1/manage/status*", (r) => {
+    calls.push(r.request().method() + " " + new URL(r.request().url()).search);
+    return r.fulfill({
+      json: cancelled
+        ? { state: "cancelled", csrf: "proof", revision: 2 }
+        : receipt,
+    });
+  });
+  await page.goto("/manage?booking=original&lang=en");
+  const button = page.getByRole("button", { name: "Add to calendar (.ics)" });
+  await expect(
+    page.getByRole("heading", { name: "The host is reviewing your booking" }),
+  ).toBeVisible();
+  await expect(button).toHaveCount(0);
+  receipt.state = "confirmed";
+  receipt.operation.phase = "failed";
+  await page.getByRole("button", { name: "Refresh booking status" }).click();
+  const [file] = await Promise.all([
+    page.waitForEvent("download"),
+    button.click(),
+  ]);
+  const contents = Buffer.concat(
+    await (await file.createReadStream())!.toArray(),
+  ).toString();
+  expect(contents).toContain("DTSTART:20270304T090000Z");
+  cancelled = true;
+  await button.click();
+  await expect(
+    page.getByRole("heading", { name: "Booking cancelled" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /calendar|Reschedule|Cancel booking/ }),
+  ).toHaveCount(0);
+  expect(downloads).toEqual(["overlap.ics"]);
+  expect(calls).toEqual(Array(4).fill("GET ?booking=original"));
+});

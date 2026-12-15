@@ -15,7 +15,9 @@ export function canExport(appointment: Appointment) {
     appointment.state === "confirmed" &&
     (appointment.operation?.phase === "done" ||
       (appointment.operation?.phase === "failed" &&
-        ["move", "cancel"].includes(appointment.operation.kind ?? "")))
+        ["move", "cancel", "repair"].includes(
+          appointment.operation.kind ?? "",
+        )))
   );
 }
 
