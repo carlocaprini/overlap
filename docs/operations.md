@@ -45,3 +45,5 @@ Activity records the affected resource and request reference for link edits. Boo
 The restored activity history includes the importing owner’s successful restore and its local configuration revision. Repeating guest-data removal on an already-redacted appointment leaves the booking version and activity history intact.
 
 An isolated restore discards guest replay fingerprints and actor identifiers together with contact and capability data. It preserves operation IDs, holds and review state for investigation.
+
+The Overview groups appointments by the host's local day. Today includes meetings that cross midnight and keeps completed appointments under Earlier today. After today shows the first appointment after today. Opening a row reads that specific booking, including past appointments. Needs your attention links to the affected booking or setting. Overlap reports automatic processing separately. A paused installation keeps its existing agenda. Expand Booking settings for the recorded calendar checks, capacity limits and pause control. While visible, the Overview refreshes its local summary at appointment boundaries, midnight and at least once per minute.

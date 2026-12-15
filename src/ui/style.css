@@ -313,7 +313,6 @@ footer {
 .home-footer .brand { margin-right: 0; }
 .home-footer .preferences { margin-left: auto; }
 .feature-grid,
-.summary-grid,
 .scope-grid {
   display: grid;
   gap: 1.5rem;
@@ -448,17 +447,6 @@ fieldset {
 .row-card {
   padding: 1.35rem;
 }
-.summary-grid > div {
-  background: var(--tint);
-  border-radius: 0.75rem;
-  padding: 1rem;
-  display: grid;
-}
-.summary-grid strong {
-  font:
-    600 1.9rem "Space Grotesk Variable",
-    sans-serif;
-}
 .section-title,
 .weekday {
   display: flex;
@@ -565,9 +553,6 @@ fieldset {
   }
   .admin > aside nav button {
     white-space: nowrap;
-  }
-  .summary-grid {
-    gap: 0.5rem;
   }
   .guest-shell {
     padding: 1rem;

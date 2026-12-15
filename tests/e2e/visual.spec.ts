@@ -667,7 +667,7 @@ test("owner health and booking status baselines", async ({ page }) => {
   host.profile.name = "Studio Loop";
   await page.setViewportSize({ width: 950, height: 900 });
   await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
-  await page.route("**/api/v1/admin/state", (r) =>
+  await page.route("**/api/v1/admin/state*", (r) =>
     r.fulfill({
       json: {
         host,
@@ -683,6 +683,14 @@ test("owner health and booking status baselines", async ({ page }) => {
         ],
         csrf: "test",
         usage: { day: null, week: null },
+        agenda: {
+          asOf: Date.UTC(2027, 0, 5, 12),
+          until: Date.UTC(2027, 0, 6),
+          today: [],
+          next: null,
+          review: 1,
+          firstReview: "sample",
+        },
         upcoming: [],
         recoveryCount: 1,
         recovery: [{ id: "sample", kind: "move", phase: "review", attempt: 1 }],
@@ -692,11 +700,13 @@ test("owner health and booking status baselines", async ({ page }) => {
   );
   await page.goto("/admin");
   await expect(
-    page.getByText("Google Calendar · Reconnect required"),
+    page.getByRole("button", { name: "Reconnect Google Calendar" }),
   ).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   await expect(page.locator(".admin-content")).toHaveScreenshot(
-    "owner-overview-dark.png",
+    process.platform === "darwin"
+      ? "owner-overview-dark-macos.png"
+      : "owner-overview-dark.png",
   );
   await page.getByRole("button", { name: "Calendars", exact: true }).click();
   await expect(page.getByText(/Reconnect this account/)).toBeVisible();
@@ -1624,11 +1634,15 @@ test("Control Center navigation and form rows fit narrow screens", async ({
       .getByRole("navigation", { name: "Control Center sections" })
       .getByRole("button", { name: "Overview" }),
   ).toHaveAttribute("aria-current", "page");
-  const stats = await page.locator(".summary-grid").boundingBox(),
-    policy = await page.locator(".policy-status").boundingBox(),
-    upcoming = await page.locator(".upcoming").boundingBox();
-  expect(policy!.y - (stats!.y + stats!.height)).toBeGreaterThanOrEqual(16);
-  expect(upcoming!.y - (policy!.y + policy!.height)).toBeGreaterThanOrEqual(16);
+  const today = await page
+      .getByRole("region", { name: "Today", exact: true })
+      .boundingBox(),
+    next = await page
+      .getByRole("region", { name: "After today", exact: true })
+      .boundingBox(),
+    settings = await page.locator(".overview-settings").boundingBox();
+  expect(next!.y - (today!.y + today!.height)).toBeGreaterThanOrEqual(16);
+  expect(settings!.y - (next!.y + next!.height)).toBeGreaterThanOrEqual(16);
 });
 
 test("mobile guests see a choice immediately and can correct the displayed time zone", async ({
@@ -1680,7 +1694,7 @@ test("owner can resolve a schedule conflict, protect a draft and share in the sa
   const config = defaultLink();
   config.enabled = true;
   config.shareLocale = "it";
-  await page.route("**/api/v1/admin/state", (r) =>
+  await page.route("**/api/v1/admin/state*", (r) =>
     r.fulfill({
       json: {
         host,
@@ -1695,6 +1709,14 @@ test("owner can resolve a schedule conflict, protect a draft and share in the sa
         ],
         csrf: "test",
         usage: { day: null, week: null },
+        agenda: {
+          asOf: Date.UTC(2027, 0, 5, 12),
+          until: Date.UTC(2027, 0, 6),
+          today: [],
+          next: null,
+          review: 1,
+          firstReview: "sample",
+        },
         upcoming: [],
         recoveryCount: 1,
         recovery: [],
@@ -1703,13 +1725,14 @@ test("owner can resolve a schedule conflict, protect a draft and share in the sa
     }),
   );
   await page.goto("/admin");
-  await expect(page.locator(".summary-grid")).toContainText(
-    "Calendar unavailable",
+  await expect(
+    page.getByRole("region", { name: "Needs your attention" }),
+  ).toContainText("Reconnect Google Calendar");
+  await page.getByText("Booking settings", { exact: false }).first().click();
+  await expect(page.locator(".overview-settings")).toContainText(
+    "last checked",
   );
-  await expect(page.locator(".policy-details")).toContainText("last checked");
-  await page
-    .getByRole("button", { name: "Review calendar connection" })
-    .click();
+  await page.getByRole("button", { name: "Reconnect Google Calendar" }).click();
   await expect(
     page.getByRole("heading", { name: "Calendar connections" }),
   ).toBeVisible();
@@ -2199,4 +2222,301 @@ test("scoped management download respects verified repair and the minimal cancel
   ).toHaveCount(0);
   expect(downloads).toEqual(["overlap.ics"]);
   expect(calls).toEqual(Array(4).fill("GET ?booking=original"));
+});
+
+test("owner can read today's agenda and open the exact booking from a phone", async ({
+  page,
+}) => {
+  const { host } = emptyConfig();
+  host.profile.zone = "Europe/Rome";
+  host.paused = false;
+  host.calendars.destination = "dest";
+  host.schedule.weekly = Array.from({ length: 7 }, () => [[540, 1020]]);
+  const now = Date.parse("2027-01-05T08:15Z");
+  const meeting = {
+    id: "meeting",
+    title: "Project discussion",
+    start: now - 15 * 60000,
+    duration: 60,
+    state: "confirmed",
+  };
+  const next = {
+    ...meeting,
+    id: "next-day",
+    title: "Design review",
+    start: now + 86400000,
+  };
+  const snapshot = {
+    host,
+    links: [{ config: { ...defaultLink(), enabled: true } }],
+    usage: { day: null, week: null },
+    health: [
+      {
+        provider: "google",
+        health: "verified",
+        checked: now,
+        sources: [
+          { id: "dest", available: true, owner: true, health: "verified" },
+        ],
+      },
+    ],
+    recoveryCount: 1,
+    recovery: [],
+    csrf: "test",
+    agenda: {
+      asOf: now,
+      until: Date.parse("2027-01-05T23:00Z"),
+      today: [
+        meeting,
+        {
+          ...meeting,
+          id: "later-today",
+          title: "Planning session",
+          start: now + 2 * 3600000,
+        },
+      ],
+      next,
+      review: 0,
+      firstReview: null,
+    },
+  };
+  const calls: string[] = [];
+  await page.route("**/api/v1/**", async (route) => {
+    const url = new URL(route.request().url());
+    calls.push(url.pathname);
+    if (url.pathname.endsWith("/admin/state"))
+      return route.fulfill({ json: snapshot });
+    expect(url.pathname).toBe("/api/v1/admin/tools/get_booking");
+    expect(route.request().postDataJSON()).toEqual({ id: "meeting" });
+    return route.fulfill({
+      json: {
+        ...meeting,
+        guest: {},
+        presentation: { title: meeting.title },
+        destination: "dest",
+        version: 1,
+        conference: "ready",
+      },
+    });
+  });
+  await page.setViewportSize({ width: 320, height: 760 });
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+  await page.goto("/admin");
+  const agenda = page.getByRole("region", { name: "Today", exact: true });
+  await expect(agenda).toContainText("09:00 – 10:00");
+  await expect(
+    agenda.getByRole("listitem").filter({ hasText: "Project discussion" }),
+  ).toContainText("In progress");
+  await expect(
+    agenda.getByRole("listitem").filter({ hasText: "Planning session" }),
+  ).toContainText("Next appointment");
+  await expect(page.getByText("Design review", { exact: true })).toHaveCount(1);
+  await expect(
+    page.getByRole("region", { name: "Needs your attention" }),
+  ).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "After today" })).toContainText(
+    "Design review",
+  );
+  await expect(page.getByText(/processing 1 booking change/)).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  expect(
+    (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+  ).toEqual([]);
+  const view = agenda.getByRole("button", {
+    name: /View booking · Project discussion/,
+  });
+  await view.focus();
+  await view.press("Enter");
+  await expect(
+    page.getByRole("heading", { name: "Booking details" }),
+  ).toBeFocused();
+  await expect(
+    page.getByRole("heading", { name: /Project discussion/ }),
+  ).toBeVisible();
+  expect(calls).toEqual([
+    "/api/v1/admin/state",
+    "/api/v1/admin/tools/get_booking",
+  ]);
+});
+
+test("owner can consult a fresh agenda without losing drafts or changing their original revision", async ({
+  page,
+}) => {
+  const { host } = emptyConfig();
+  let revision = 1;
+  let rejectNextRead = false;
+  const now = Date.parse("2027-01-05T12:00Z");
+  await page.route("**/api/v1/admin/state*", (route) => {
+    if (rejectNextRead) {
+      rejectNextRead = false;
+      return route.fulfill({ status: 503, json: { error: "unavailable" } });
+    }
+    return route.fulfill({
+      json: {
+        host,
+        revision,
+        csrf: "test",
+        links: [],
+        health: [],
+        usage: { day: null, week: null },
+        recoveryCount: 0,
+        agenda: {
+          asOf: now,
+          until: now + 12 * 3600000,
+          today: [],
+          next: null,
+          review: 0,
+          firstReview: null,
+        },
+      },
+    });
+  });
+  const attempts: { name: string; revision: number }[] = [];
+  await page.route("**/admin/tools/*", (route) => {
+    attempts.push({
+      name: new URL(route.request().url()).pathname.split("/").pop()!,
+      revision: route.request().postDataJSON().revision,
+    });
+    const data = route.request().postDataJSON();
+    if (data.revision !== revision)
+      return route.fulfill({ status: 409, json: { error: "stale_revision" } });
+    if (data.profile) host.profile = data.profile;
+    if (data.schedule) host.schedule = data.schedule;
+    revision++;
+    return route.fulfill({ json: { revision } });
+  });
+  await page.goto("/admin?tab=Profile");
+  const nav = page.getByRole("navigation", { name: "Control Center sections" });
+  const name = page.getByLabel("Public display name");
+  await name.fill("Unsaved host");
+  await nav.getByRole("button", { name: "Availability" }).click();
+  await page.getByRole("button", { name: "Add date exception" }).click();
+  revision = 2;
+  host.profile.name = "Saved elsewhere";
+  const refreshed = page.waitForResponse((r) =>
+    r.url().endsWith("state?refresh=passive"),
+  );
+  await nav.getByRole("button", { name: "Overview" }).click();
+  await refreshed;
+  await nav.getByRole("button", { name: "Profile" }).click();
+  await expect(name).toHaveValue("Unsaved host");
+  await page.getByRole("button", { name: "Save profile" }).click();
+  await expect.poll(() => attempts.length).toBe(1);
+  await nav.getByRole("button", { name: "Availability" }).click();
+  await expect(
+    page.getByRole("button", { name: "Remove exception" }),
+  ).toHaveCount(1);
+  await page.getByRole("button", { name: "Save availability" }).click();
+  await expect
+    .poll(() => attempts)
+    .toEqual([
+      { name: "update_host_settings", revision: 1 },
+      { name: "update_availability_policy", revision: 1 },
+    ]);
+  const reload = page.getByRole("button", { name: "Reload current revision" });
+  rejectNextRead = true;
+  await reload.click();
+  await expect(
+    page.getByText(/Could not reload the stale revision/),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Remove exception" }),
+  ).toHaveCount(1);
+  await reload.click();
+  await expect(reload).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Remove exception" }),
+  ).toHaveCount(0);
+  await nav.getByRole("button", { name: "Profile" }).click();
+  await expect(name).toHaveValue("Unsaved host");
+  await page.getByRole("button", { name: "Save profile" }).click();
+  await reload.click();
+  await expect(name).toHaveValue("Saved elsewhere");
+  await name.fill("Updated host");
+  await page.getByRole("button", { name: "Save profile" }).click();
+  await expect
+    .poll(() => attempts.at(-1))
+    .toEqual({ name: "update_host_settings", revision: 2 });
+  await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
+  await expect(name).toHaveValue("Updated host");
+});
+
+test("overview distinguishes onboarding, provider cooldown and independent loss of access", async ({
+  page,
+}) => {
+  const { host } = emptyConfig();
+  host.profile.zone = "Europe/Rome";
+  const now = Date.parse("2027-01-05T12:00Z");
+  const google = {
+    provider: "google",
+    health: "verified",
+    nextRetry: null as number | null,
+    sources: [{ id: "dest", available: true, owner: true, health: "verified" }],
+  };
+  const health: (typeof google)[] = [];
+  await page.route("**/api/v1/admin/state*", (route) =>
+    route.fulfill({
+      json: {
+        host,
+        health,
+        links: [],
+        usage: { day: null, week: null },
+        recoveryCount: 0,
+        csrf: "test",
+        revision: 1,
+        agenda: {
+          asOf: now,
+          until: now + 11 * 3600000,
+          today: [],
+          next: null,
+          review: 0,
+          firstReview: null,
+        },
+      },
+    }),
+  );
+  await page.goto("/admin");
+  const setup = page.getByRole("region", { name: "Getting started" }),
+    issues = page.getByRole("region", { name: "Needs your attention" });
+  await expect(
+    setup.getByRole("button", { name: "Connect Google Calendar" }),
+  ).toBeVisible();
+  health.push(google);
+  await page.reload();
+  await expect(
+    setup.getByRole("button", { name: "Choose calendar" }),
+  ).toBeVisible();
+  await expect(issues).toHaveCount(0);
+  host.calendars.destination = "dest";
+  google.health = "unavailable";
+  google.nextRetry = now + 120000;
+  await page.reload();
+  await expect(page.getByText(/provider permits another check/)).toContainText(
+    "1:02 PM · Europe/Rome",
+  );
+  await expect(issues).toHaveCount(0);
+  host.calendars.google = ["busy-source"];
+  google.sources.push({
+    id: "busy-source",
+    owner: false,
+    available: false,
+    health: "unavailable",
+  });
+  await page.reload();
+  await expect(
+    issues.getByRole("button", { name: "Review calendar access" }),
+  ).toBeVisible();
+  await expect(page.getByText(/provider permits another check/)).toHaveCount(0);
+  google.sources[1].available = true;
+  google.sources[1].health = "verified";
+  google.sources[0].owner = false;
+  await page.reload();
+  await expect(
+    issues.getByRole("button", { name: "Review calendar access" }),
+  ).toBeVisible();
+  await expect(page.getByText(/provider permits another check/)).toHaveCount(0);
 });
