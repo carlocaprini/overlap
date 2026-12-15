@@ -1,5 +1,17 @@
 # overlap-scheduler
 
+## 0.2.0
+
+### Minor Changes
+
+- c43b1c0: Browse guest availability by week or month with filtered start counts, review the complete appointment interval and download a confirmed appointment for a calendar.
+
+### Patch Changes
+
+- 9bbe860: Return signed-in owners to the Control Center overview when they select the Overlap logo.
+- 205751e: Guide operators through connecting a read-only MCP agent, checking calendar health and reviewing invitation changes in the Control Center.
+- 22566ac: Show saved guest availability in the Control Center preview and let owners inspect times without booking.
+
 ## 0.1.0
 
 ### Minor Changes
