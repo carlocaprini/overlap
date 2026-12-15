@@ -195,6 +195,22 @@ test("owner idle and absolute deadlines, verifier rotation and MCP expiry reject
     401,
   );
   assert.equal(await logSize(), beforeUnknown);
+  await db.exec("UPDATE sessions SET idle=? WHERE kind='owner'", now + 1);
+  assert.equal(
+    (await send("/api/v1/admin/state?refresh=passive", undefined, owner))
+      .status,
+    200,
+  );
+  assert.equal(
+    (await db.exec("SELECT idle FROM sessions WHERE kind='owner'"))[0].idle,
+    now + 1,
+  );
+  await db.exec("UPDATE sessions SET idle=? WHERE kind='owner'", now);
+  assert.equal(
+    (await send("/api/v1/admin/state?refresh=passive", undefined, owner))
+      .status,
+    401,
+  );
   for (const field of ["idle", "expires"]) {
     await db.exec(
       "UPDATE sessions SET idle=?,expires=? WHERE kind='owner'",

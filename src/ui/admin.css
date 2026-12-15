@@ -178,71 +178,15 @@
   overflow-wrap: anywhere;
 }
 
-.admin .summary-grid {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.75rem;
-}
-.admin .summary-grid > div {
-  padding: clamp(0.85rem, 1.8vw, 1.35rem);
-  align-content: start;
-  gap: 0.35rem;
-  font-size: 0.9rem;
-}
-.admin .summary-grid strong {
-  font-size: clamp(1.5rem, 3vw, 2.2rem);
-  line-height: 1.1;
-}
-.policy-status,
-.upcoming {
-  border: 1px solid var(--line);
-  background: var(--surface);
-  border-radius: var(--panel-radius);
-  padding: clamp(1rem, 2vw, 1.5rem);
-}
-.policy-status {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-}
-.policy-details {
-  display: grid;
-  gap: 0.4rem;
-  min-width: 0;
-}
-.policy-details p,
-.upcoming p {
-  margin: 0;
-}
-.policy-details p:first-child {
-  font-weight: 650;
-}
-.upcoming h3 {
-  margin: 0 0 1rem;
-}
-.appointment-list,
 .activity-list {
   list-style: none;
   padding: 0;
   margin: 0;
 }
-.appointment-list li,
 .activity-list li {
   border-top: 1px solid var(--line);
   padding: 0.85rem 0;
 }
-.appointment-list li {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: 0.5rem 1rem;
-}
-.appointment-list li:last-child {
-  padding-bottom: 0;
-}
-.appointment-list time,
 .activity-list small {
   display: block;
   color: var(--muted);
@@ -251,15 +195,19 @@
 .appointment-state {
   --state-color: var(--muted);
   display: inline-block;
-  padding: .15rem .55rem;
-  border-radius: .5rem;
+  padding: 0.15rem 0.55rem;
+  border-radius: 0.5rem;
   background: color-mix(in srgb, var(--state-color) 10%, var(--surface));
   color: var(--state-color);
-  font-size: .85rem;
+  font-size: 0.85rem;
   font-weight: 650;
 }
-.appointment-state[data-state="confirmed"] { --state-color: var(--success); }
-.appointment-state:is([data-state="pending"], [data-state="needs_review"]) { --state-color: var(--warning); }
+.appointment-state[data-state="confirmed"] {
+  --state-color: var(--success);
+}
+.appointment-state:is([data-state="pending"], [data-state="needs_review"]) {
+  --state-color: var(--warning);
+}
 
 .admin-content .policy {
   display: grid;
@@ -350,19 +298,6 @@
   .admin-content .section-title {
     align-items: center;
   }
-  .admin .summary-grid {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0.4rem;
-  }
-  .admin .summary-grid > div {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 1rem;
-  }
-  .admin .summary-grid strong {
-    font-size: 1.35rem;
-  }
   .admin-content .weekday {
     grid-template-columns: minmax(0, 1fr);
     gap: 0.5rem;
@@ -389,11 +324,14 @@
   }
 }
 
-.admin-content .scope-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); align-items: start; }
-.policy-details > small { display: block; color: var(--muted); }
+.admin-content .scope-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  align-items: start;
+}
 
-.admin-content .section-title > div h2, .policy-details > .actions { margin: 0; }
-
+.admin-content .section-title > div h2 {
+  margin: 0;
+}
 
 .admin-content .scope-grid label:has(> input[type="checkbox"]) {
   align-self: stretch;
@@ -401,17 +339,124 @@
   border: 1px solid var(--line);
   border-radius: var(--control-radius);
   background: var(--surface);
-  padding: .65rem .75rem;
+  padding: 0.65rem 0.75rem;
   cursor: pointer;
 }
-.admin-content .scope-grid input { margin-top: .2rem; }
+.admin-content .scope-grid input {
+  margin-top: 0.2rem;
+}
 .admin-content .scope-grid label:has(:checked) {
   border-color: var(--primary);
   background: var(--tint);
 }
 .admin-content .scope-grid code {
   display: block;
-  margin-top: .2rem;
+  margin-top: 0.2rem;
   color: var(--muted);
-  font-size: .8rem;
+  font-size: 0.8rem;
+}
+
+.owner-overview header h2,
+.owner-overview h3,
+.owner-overview p {
+  margin: 0;
+}
+.owner-overview header > p,
+.agenda-panel header > span,
+.overview-footnote,
+.overview-settings summary span {
+  color: var(--muted);
+}
+.owner-overview header > p {
+  margin-top: 0.35rem;
+}
+.agenda-panel,
+.overview-attention,
+.overview-settings {
+  padding: clamp(0.85rem, 2vw, 1.4rem);
+  border: 1px solid var(--line);
+  border-radius: var(--panel-radius);
+  background: var(--surface);
+}
+.overview-attention {
+  border-inline-start: 0.25rem solid var(--warning);
+}
+.agenda-panel header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.3rem 0.8rem;
+}
+.agenda-panel > p,
+.agenda-panel > details {
+  margin-top: 0.65rem;
+}
+.agenda-list,
+.overview-attention ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.agenda-list li,
+.overview-attention li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  padding: 0.75rem 0;
+}
+.agenda-list li + li,
+.overview-attention li + li {
+  border-top: 1px solid var(--line);
+}
+.agenda-list li > div,
+.overview-attention li > div {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+.agenda-list li:last-child,
+.overview-attention li:last-child {
+  padding-bottom: 0;
+}
+.agenda-list .agenda-time {
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+.agenda-list .featured .agenda-time {
+  font-size: 1.25rem;
+}
+.agenda-marker {
+  display: block;
+  font-size: 0.9rem;
+  color: var(--primary);
+}
+.overview-attention li p {
+  margin-top: 0.25rem;
+  color: var(--muted);
+}
+.overview-settings summary,
+.agenda-panel summary {
+  cursor: pointer;
+  padding-block: 0.25rem;
+  font-weight: 650;
+}
+.overview-settings summary span {
+  margin-inline-start: 0.5rem;
+  font-size: 0.9rem;
+  font-weight: 450;
+}
+.overview-settings > div {
+  display: grid;
+  gap: 0.45rem;
+  margin-top: 0.85rem;
+}
+.all-bookings {
+  justify-self: start;
+}
+@media (max-width: 600px) {
+  .overview-settings summary span {
+    display: block;
+    margin-inline-start: 1rem;
+  }
 }

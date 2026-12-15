@@ -12,6 +12,7 @@ import {
 import { midnight } from "../domain/availability";
 import { linkCard } from "../brand/card";
 import { catalog, scopes, type Actor } from "../mcp/tools";
+import { overviewAgenda } from "./overview";
 import { mcp } from "../mcp/transport";
 import { Store, type SQL } from "./db";
 import {
@@ -210,7 +211,7 @@ export class HostObject extends DurableObject<Env> {
         Math.floor((expires - now) / 1000),
     };
   }
-  async session(req: Request, kind: string, unsafe: boolean) {
+  async session(req: Request, kind: string, unsafe: boolean, touch = true) {
     const raw = (req.headers.get("Cookie") ?? "")
       .split(/;\s*/)
       .find((x) => x.startsWith(cookieName(kind) + "="))
@@ -237,7 +238,7 @@ export class HostObject extends DurableObject<Env> {
       return s;
     };
     const s = validate();
-    if (s.idle < Date.now() + day - 3600000)
+    if (touch && s.idle < Date.now() + day - 3600000)
       this.db.run(
         "UPDATE sessions SET idle=min(expires,?) WHERE hash=?",
         Date.now() + day,
@@ -421,7 +422,11 @@ export class HostObject extends DurableObject<Env> {
       });
     }
     if (p.startsWith("/admin/")) {
-      const { s, validate } = await this.session(req, "owner", !get);
+      const passive =
+        get &&
+        p === "/admin/state" &&
+        url.searchParams.get("refresh") === "passive";
+      const { s, validate } = await this.session(req, "owner", !get, !passive);
       const { file, revision } = this.db.config();
       const tools = catalog(
         this.db,
@@ -439,7 +444,8 @@ export class HostObject extends DurableObject<Env> {
               l.id,
             )!.key,
           }));
-        const today = localDate(Date.now(), file.host.profile.zone),
+        const now = Date.now();
+        const today = localDate(now, file.host.profile.zone),
           week = today.subtract({ days: today.dayOfWeek - 1 });
         const capacity = (period: typeof today, days: number) => {
           const a = midnight(period, file.host.profile.zone),
@@ -468,6 +474,7 @@ export class HostObject extends DurableObject<Env> {
           links,
           health,
           csrf: s.csrf,
+          agenda: overviewAgenda(this.db, now, file.host.profile.zone),
           upcoming: this.db.rows(
             "SELECT id,start,duration,state,snapshot FROM bookings WHERE start>=? AND state IN ('confirmed','pending','needs_review') ORDER BY start,id LIMIT 8",
             Date.now(),

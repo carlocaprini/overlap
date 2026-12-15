@@ -1,7 +1,14 @@
 import "./admin.css";
 import { discardExport, exportBackup } from "./archive";
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { hasUpcomingHostHours } from "../domain/availability";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
+import { Overview, healthText as healthLabel } from "./overview";
+import type { overviewAgenda } from "../runtime/overview";
 import { type Host, type Config } from "../domain/config";
 import { scopes, type Scope } from "../domain/scopes";
 import {
@@ -31,14 +38,8 @@ type Health = {
     lastSuccess: number | null;
   }[];
 };
-type Brief = {
-  id: string;
-  start: number;
-  duration: number;
-  state: string;
-  snapshot: string;
-};
-interface State {
+export interface State {
+  agenda: ReturnType<typeof overviewAgenda>;
   usage: {
     day: { count: number; minutes: number } | null;
     week: { count: number; minutes: number } | null;
@@ -49,7 +50,6 @@ interface State {
   links: Saved[];
   health: Health[];
   csrf: string;
-  upcoming: Brief[];
   recoveryCount: number;
   recovery: {
     id: string;
@@ -75,60 +75,7 @@ type B = {
   conference: string;
   operation?: { id: string; kind: string; phase: string; error?: string };
 };
-function healthLabel(value: string) {
-  const labels: Record<string, string> = {
-    verified: "Available",
-    unknown: "Not checked",
-    unavailable: "Temporarily unavailable",
-    reauth_required: "Reconnect required",
-    permission_lost: "Permission lost",
-  };
-  return labels[value] ?? "Not checked";
-}
-function bookingReadiness(state: State) {
-  const { host, health, links } = state;
-  if (state.quarantine) return "Read-only recovery";
-  if (host.paused) return "Bookings paused";
-  if (!host.calendars.destination) return "Destination needed";
-  let unchecked = false;
-  for (const provider of ["google", "icloud"] as const) {
-    const required = new Set(host.calendars[provider]);
-    if (provider === "google") required.add(host.calendars.destination);
-    if (!required.size) continue;
-    const connection = health.find((h) => h.provider === provider);
-    if (
-      !connection ||
-      ["reauth_required", "permission_lost", "unavailable"].includes(
-        connection.health,
-      )
-    )
-      return "Calendar unavailable";
-    if (connection.health !== "verified") unchecked = true;
-    for (const id of required) {
-      const source = connection.sources.find((s) => s.id === id);
-      if (
-        !source?.available ||
-        (provider === "google" &&
-          id === host.calendars.destination &&
-          !source.owner) ||
-        ["reauth_required", "permission_lost", "unavailable"].includes(
-          source.health,
-        )
-      )
-        return "Calendar unavailable";
-      if (source.health !== "verified") unchecked = true;
-    }
-  }
-  const horizons = links
-    .filter((l) => l.config.enabled)
-    .map((l) => l.config.horizon);
-  if (!horizons.length) return "No enabled links";
-  if (!hasUpcomingHostHours(host, Date.now(), Math.max(...horizons)))
-    return "Hours needed";
-  return unchecked ? "Calendar check needed" : "Ready for slot checks";
-}
-
-function Connections({
+export function Connections({
   state,
   command,
   post,
@@ -156,7 +103,7 @@ function Connections({
         const h = state.health.find((h) => h.provider === provider);
         return (
           <article className="row-card" key={provider}>
-            <h3>
+            <h3 id={provider + "-calendar"} tabIndex={-1}>
               {provider === "google" ? "Google Calendar" : "iCloud Calendar"}
             </h3>
             <p>
@@ -360,7 +307,21 @@ function Connections({
     </section>
   );
 }
-function Bookings({ state, post }: { state: State; post: Post }) {
+function Bookings({
+  state,
+  post,
+  booking,
+  clearBooking,
+}: {
+  state: State;
+  post: Post;
+  booking: string;
+  clearBooking: () => void;
+}) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (booking) heading.current?.focus();
+  }, [booking]);
   const [listState, setListState] = useState("loading"),
     [retry, setRetry] = useState(0);
   const [rows, set] = useState<B[]>([]),
@@ -371,11 +332,16 @@ function Bookings({ state, post }: { state: State; post: Post }) {
   useEffect(() => {
     let active = true;
     setListState("loading");
-    void api<B[]>(
-      "/admin/tools/list_bookings",
-      { offset, limit: 20, history, ...(filter ? { state: filter } : {}) },
-      state.csrf,
-    )
+    const read = booking
+      ? api<B>("/admin/tools/get_booking", { id: booking }, state.csrf).then(
+          (b) => [b],
+        )
+      : api<B[]>(
+          "/admin/tools/list_bookings",
+          { offset, limit: 20, history, ...(filter ? { state: filter } : {}) },
+          state.csrf,
+        );
+    void read
       .then((r) => {
         if (active) {
           set(r);
@@ -393,45 +359,53 @@ function Bookings({ state, post }: { state: State; post: Post }) {
     return () => {
       active = false;
     };
-  }, [state, history, filter, offset, retry]);
+  }, [state, history, filter, offset, retry, booking]);
   return (
     <section>
-      <h2>Bookings</h2>
-      <div className="controls">
-        <label>
-          <input
-            type="checkbox"
-            checked={history}
-            onChange={(e) => {
-              setHist(e.target.checked);
-              setOffset(0);
-            }}
-          />{" "}
-          Include history
-        </label>
-        <Field label="Booking state">
-          <select
-            value={filter}
-            onChange={(e) => {
-              setFilter(e.target.value);
-              setOffset(0);
-            }}
-          >
-            {[
-              "",
-              "pending",
-              "confirmed",
-              "cancelled",
-              "failed",
-              "needs_review",
-            ].map((v) => (
-              <option key={v} value={v}>
-                {v || "All states"}
-              </option>
-            ))}
-          </select>
-        </Field>
-      </div>
+      <h2 tabIndex={-1} ref={heading}>
+        {booking ? "Booking details" : "Bookings"}
+      </h2>
+      {booking ? (
+        <button className="all-bookings" onClick={clearBooking}>
+          All bookings
+        </button>
+      ) : (
+        <div className="controls">
+          <label>
+            <input
+              type="checkbox"
+              checked={history}
+              onChange={(e) => {
+                setHist(e.target.checked);
+                setOffset(0);
+              }}
+            />{" "}
+            Include history
+          </label>
+          <Field label="Booking state">
+            <select
+              value={filter}
+              onChange={(e) => {
+                setFilter(e.target.value);
+                setOffset(0);
+              }}
+            >
+              {[
+                "",
+                "pending",
+                "confirmed",
+                "cancelled",
+                "failed",
+                "needs_review",
+              ].map((v) => (
+                <option key={v} value={v}>
+                  {v || "All states"}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+      )}
       {listState === "loading" && <Notice>Loading bookings…</Notice>}
       {listState === "failed" && (
         <Notice tone="error">
@@ -449,19 +423,28 @@ function Bookings({ state, post }: { state: State; post: Post }) {
       )}
       {rows.map((b) => (
         <article className="row-card" key={b.id}>
-          <button onClick={() => setSelected(selected === b.id ? "" : b.id)}>
-            {b.presentation.title} ·{" "}
-            {new Date(b.start).toLocaleString("en", {
-              timeZone: state.host.profile.zone,
-            })}
-          </button>
+          {booking ? (
+            <h3>
+              {b.presentation.title} ·{" "}
+              {new Date(b.start).toLocaleString("en", {
+                timeZone: state.host.profile.zone,
+              })}
+            </h3>
+          ) : (
+            <button onClick={() => setSelected(selected === b.id ? "" : b.id)}>
+              {b.presentation.title} ·{" "}
+              {new Date(b.start).toLocaleString("en", {
+                timeZone: state.host.profile.zone,
+              })}
+            </button>
+          )}
           <p>
             <span className="appointment-state" data-state={b.state}>
               {b.state.replaceAll("_", " ")}
             </span>{" "}
             · {b.duration} min
           </p>
-          {selected === b.id && (
+          {(booking === b.id || selected === b.id) && (
             <>
               {b.guest.email ? (
                 <p>
@@ -546,29 +529,33 @@ function Bookings({ state, post }: { state: State; post: Post }) {
           )}
         </article>
       ))}
-      <div className="actions">
-        <button disabled={!offset} onClick={() => setOffset(offset - 20)}>
-          Previous
-        </button>
-        <button
-          disabled={rows.length < 20}
-          onClick={() => setOffset(offset + 20)}
-        >
-          Next
-        </button>
-      </div>
-      <h3>Recovery</h3>
-      {state.recovery.length === 0 ? (
-        <p>No unresolved operations.</p>
-      ) : (
-        state.recovery.map((r) => (
-          <p key={r.id}>
-            {r.kind} · {r.phase} · {r.attempt} attempts{" "}
-            <button onClick={() => void post("/reconcile", { id: r.id })}>
-              Verify provider state
+      {!booking && (
+        <>
+          <div className="actions">
+            <button disabled={!offset} onClick={() => setOffset(offset - 20)}>
+              Previous
             </button>
-          </p>
-        ))
+            <button
+              disabled={rows.length < 20}
+              onClick={() => setOffset(offset + 20)}
+            >
+              Next
+            </button>
+          </div>
+          <h3>Recovery</h3>
+          {state.recovery.length === 0 ? (
+            <p>No unresolved operations.</p>
+          ) : (
+            state.recovery.map((r) => (
+              <p key={r.id}>
+                {r.kind} · {r.phase} · {r.attempt} attempts{" "}
+                <button onClick={() => void post("/reconcile", { id: r.id })}>
+                  Verify provider state
+                </button>
+              </p>
+            ))
+          )}
+        </>
       )}
     </section>
   );
@@ -1108,16 +1095,73 @@ export function Admin() {
     [tab, setTab] = useState(
       new URLSearchParams(location.search).get("tab") || "Overview",
     );
+  const [booking, setBooking] = useState(
+    () => new URLSearchParams(location.search).get("booking") || "",
+  );
   const [profile, setProfile] = useState<Host["profile"]>(),
     [schedule, setSchedule] = useState<Host["schedule"]>();
   const lock = useRef(false);
-  async function load() {
-    const r = await api<State>("/admin/state");
+  const received = useRef(0);
+  const [refreshError, setRefreshError] = useState(false);
+  const [refreshAttempt, retryRefresh] = useState(0);
+  const acceptState = useCallback((r: State) => {
+    received.current = Date.now();
     set(r);
     setAuth(true);
     setProfile(r.host.profile);
     setSchedule(r.host.schedule);
+    setRefreshError(false);
+  }, []);
+  async function load() {
+    acceptState(await api<State>("/admin/state"));
   }
+  useEffect(() => {
+    if (!auth || tab !== "Overview" || !state || pending) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let reading = false;
+    async function refresh() {
+      if (reading || document.hidden || controller.signal.aborted) return;
+      reading = true;
+      clearTimeout(timer);
+      try {
+        const next = await api<State>(
+          "/admin/state?refresh=passive",
+          undefined,
+          undefined,
+          controller.signal,
+        );
+        if (!controller.signal.aborted) acceptState(next);
+      } catch (e) {
+        if (controller.signal.aborted) return;
+        if (e instanceof ApiError && e.status === 401) {
+          setAuth(false);
+          set(null);
+          return;
+        }
+        setRefreshError(true);
+        timer = setTimeout(refresh, 60_000);
+      } finally {
+        reading = false;
+      }
+    }
+    const { asOf, today, until } = state.agenda;
+    let boundary = Math.min(until, asOf + 60_000);
+    for (const b of today) {
+      for (const t of [b.start, b.start + b.duration * 60_000])
+        if (t > asOf) boundary = Math.min(boundary, t);
+    }
+    timer = setTimeout(
+      refresh,
+      Math.max(0, boundary - asOf - (Date.now() - received.current)),
+    );
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [state, tab, pending, auth, acceptState, refreshAttempt]);
   useEffect(() => {
     document.documentElement.lang = "en";
     document.title = "Control Center · Overlap";
@@ -1214,16 +1258,28 @@ export function Admin() {
     confirm(
       "Discard unsaved invitation changes? Choose Cancel to keep editing.",
     );
-  const navigate = (v: string) => {
-    if (v === tab || !allowLeave()) return;
+  useEffect(() => {
+    if (tab === "Calendars" && auth) {
+      const target = location.hash.slice(1);
+      if (target === "google-calendar" || target === "icloud-calendar")
+        document.getElementById(target)?.focus();
+    }
+  }, [tab, auth]);
+  const navigate = (v: string, id = "", target = "") => {
+    if ((v === tab && id === booking) || !allowLeave()) return;
+    if (v === "Overview") received.current = 0;
+    setBooking(id);
     setDirtyLink(false);
     setTab(v);
     setMsg("");
     const u = new URL(location.href);
     u.searchParams.set("tab", v);
+    u.hash = target;
+    if (id) u.searchParams.set("booking", id);
+    else u.searchParams.delete("booking");
     history.replaceState(null, "", u);
   };
-  const readiness = tab === "Overview" && state ? bookingReadiness(state) : "";
+
   return (
     <>
       <header className="mast admin-mast">
@@ -1306,7 +1362,7 @@ export function Admin() {
             </nav>
           </aside>
           <div className="admin-content" aria-busy={pending}>
-            {state.quarantine && (
+            {state.quarantine && tab !== "Overview" && (
               <Notice tone="warning">
                 Restored in read-only quarantine. Review the ledger and current
                 external state before recovery.
@@ -1322,144 +1378,26 @@ export function Admin() {
                 )}
               </Notice>
             )}
+            {tab === "Overview" && refreshError && (
+              <Notice tone="warning">
+                Showing the last loaded overview.{" "}
+                <button
+                  onClick={() => {
+                    received.current = 0;
+                    retryRefresh((v) => v + 1);
+                  }}
+                >
+                  Retry refresh
+                </button>
+              </Notice>
+            )}
             {tab === "Overview" && (
-              <section>
-                <h2>Overview</h2>
-                <div className="summary-grid">
-                  <div>
-                    <strong>
-                      {state.links.filter((l) => l.config.enabled).length}
-                    </strong>
-                    Enabled links
-                  </div>
-                  <div>
-                    <strong>{readiness}</strong>
-                    Guest booking availability
-                  </div>
-                  <div>
-                    <strong>{state.recoveryCount}</strong>Unresolved operations
-                  </div>
-                </div>
-                <div className="policy-status">
-                  <div className="policy-details">
-                    <p>
-                      {state.host.profile.name} · {state.host.profile.zone}
-                    </p>
-                    <p>
-                      {state.health
-                        .map(
-                          (h) =>
-                            (h.provider === "google"
-                              ? "Google Calendar"
-                              : "iCloud Calendar") +
-                            " · " +
-                            healthLabel(h.health),
-                        )
-                        .join(" · ") || "Calendar connection required"}
-                    </p>
-                    <p>
-                      Booking policy: {state.host.paused ? "Paused" : "Enabled"}
-                    </p>
-                    {state.health.map(
-                      (h) =>
-                        h.checked !== null &&
-                        h.checked > 0 && (
-                          <small key={h.provider}>
-                            {h.provider === "google" ? "Google" : "iCloud"} last
-                            checked{" "}
-                            {new Date(h.checked).toLocaleString("en", {
-                              timeZone: state.host.profile.zone,
-                            })}{" "}
-                            · {state.host.profile.zone}
-                          </small>
-                        ),
-                    )}
-                    <div className="actions">
-                      <button onClick={() => navigate("Calendars")}>
-                        {state.health.some(
-                          (h) => h.health === "reauth_required",
-                        )
-                          ? "Review calendar connection"
-                          : "Check calendars"}
-                      </button>
-                      {state.recoveryCount > 0 && (
-                        <button onClick={() => navigate("Bookings")}>
-                          Review operations
-                        </button>
-                      )}
-                      {!state.links.some((l) => l.config.enabled) && (
-                        <button onClick={() => navigate("Links")}>
-                          Manage links
-                        </button>
-                      )}
-                      {readiness === "Hours needed" && (
-                        <button onClick={() => navigate("Availability")}>
-                          Set available hours
-                        </button>
-                      )}
-                    </div>
-                    {(["day", "week"] as const).map(
-                      (period) =>
-                        state.usage[period] && (
-                          <p key={period}>
-                            This {period}: {state.usage[period]!.count} meetings
-                            /{" "}
-                            {state.host.schedule.limits[
-                              period === "day" ? "dayCount" : "weekCount"
-                            ] ?? "unlimited"}
-                            , {state.usage[period]!.minutes} minutes /{" "}
-                            {state.host.schedule.limits[
-                              period === "day" ? "dayMinutes" : "weekMinutes"
-                            ] ?? "unlimited"}
-                            .
-                          </p>
-                        ),
-                    )}
-                  </div>
-                  <button
-                    onClick={() => {
-                      if (
-                        confirm(
-                          "Change availability for all new bookings and reschedules?",
-                        )
-                      )
-                        void command("set_booking_pause", {
-                          paused: !state.host.paused,
-                          confirmed: true,
-                        });
-                    }}
-                  >
-                    {state.host.paused ? "Resume bookings" : "Pause bookings"}
-                  </button>
-                </div>
-                <section className="upcoming">
-                  <h3>Upcoming appointments</h3>
-                  {state.upcoming.length ? (
-                    <ul className="appointment-list">
-                      {state.upcoming.map((b) => (
-                        <li key={b.id}>
-                          <div>
-                            <strong>{JSON.parse(b.snapshot).title}</strong>
-                            <time dateTime={new Date(b.start).toISOString()}>
-                              {new Date(b.start).toLocaleString("en", {
-                                timeZone: state.host.profile.zone,
-                              })}
-                            </time>
-                          </div>
-                          <span
-                            className="appointment-state"
-                            data-state={b.state}
-                          >
-                            {b.state.replaceAll("_", " ")}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p>No upcoming appointments.</p>
-                  )}
-                </section>
-              </section>
+              <Overview
+                state={state}
+                navigate={navigate}
+                command={command}
+                pending={pending}
+              />
             )}
             {tab === "Links" && (
               <Links
@@ -1554,7 +1492,15 @@ export function Admin() {
             {tab === "Calendars" && (
               <Connections state={state} command={command} post={post} />
             )}
-            {tab === "Bookings" && <Bookings state={state} post={post} />}
+            {tab === "Bookings" && (
+              <Bookings
+                key={booking}
+                state={state}
+                post={post}
+                booking={booking}
+                clearBooking={() => navigate("Bookings")}
+              />
+            )}
             {tab === "Agent access" && <Access state={state} post={post} />}
             {tab === "Activity" && <Activity />}
             {tab === "Configuration" && (
