@@ -1227,7 +1227,22 @@ export function Admin() {
   return (
     <>
       <header className="mast admin-mast">
-        <Brand />
+        <Brand
+          href={auth ? "/admin" : "/"}
+          onClick={(event) => {
+            if (
+              !auth ||
+              event.button !== 0 ||
+              event.metaKey ||
+              event.ctrlKey ||
+              event.shiftKey ||
+              event.altKey
+            )
+              return;
+            event.preventDefault();
+            navigate("Overview");
+          }}
+        />
         <nav>
           <Theme />
           {auth && (

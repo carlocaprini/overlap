@@ -1,4 +1,9 @@
-import { useEffect, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useState,
+  type MouseEventHandler,
+  type ReactNode,
+} from "react";
 import type { Locale } from "../domain/config";
 export const repo = "https://github.com/carlocaprini/overlap";
 export const language = (): Locale => {
@@ -78,9 +83,15 @@ export async function api<T>(
   }
   return data;
 }
-export function Brand({ href = "/" }: { href?: string } = {}) {
+export function Brand({
+  href = "/",
+  onClick,
+}: {
+  href?: string;
+  onClick?: MouseEventHandler<HTMLAnchorElement>;
+}) {
   return (
-    <a className="brand" href={href} aria-label="Overlap">
+    <a className="brand" href={href} onClick={onClick} aria-label="Overlap">
       <img src="/mark.svg" alt="" />
       overlap<span>.</span>
     </a>
