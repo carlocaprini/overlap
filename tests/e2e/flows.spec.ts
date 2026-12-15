@@ -1,6 +1,8 @@
 import { test, expect, type Route } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
-import { defaultLink } from "../../src/domain/config";
+import { Temporal } from "@js-temporal/polyfill";
+import { midnight, slots } from "../../src/domain/availability";
+import { defaultLink, emptyConfig } from "../../src/domain/config";
 
 test("localized public demo works without API traffic and supports reduced motion", async ({
   page,
@@ -493,4 +495,179 @@ test("owner cancellation reports confirmed, rejected and pending outcomes", asyn
   await remove.click();
   await expect(page.getByText("Guest data removed.")).toBeVisible();
   await expect(remove).toHaveCount(0);
+});
+
+test("the saved invitation preview reads the guest slots and never books", async ({
+  page,
+  context,
+}) => {
+  const now = Date.UTC(2027, 0, 4, 7);
+  const hour = 3600000;
+  const { host } = emptyConfig();
+  host.profile.zone = "UTC";
+  host.paused = false;
+  host.schedule.weekly = Array.from({ length: 7 }, () => [[540, 780]]);
+  const link = defaultLink();
+  Object.assign(link, {
+    enabled: true,
+    duration: 60,
+    step: 60,
+    notice: 0,
+    horizon: 18,
+  });
+  const busy = now + 3 * hour;
+  const reserved = now + 4 * hour;
+  const calls: string[] = [];
+  let mode = "open";
+  await context.route("**/api/v1/**", async (route) => {
+    const req = route.request(),
+      u = new URL(req.url());
+    calls.push(req.method() + " " + u.pathname);
+    if (u.pathname.endsWith("/admin/state"))
+      return route.fulfill({
+        json: {
+          host,
+          revision: 1,
+          links: [{ id: "saved", key: "example", config: link }],
+          usage: { day: null, week: null },
+          health: [],
+          upcoming: [],
+          recoveryCount: 0,
+          recovery: [],
+          csrf: "test",
+        },
+      });
+    if (u.pathname.endsWith("/invites/example") && mode !== "disabled")
+      return route.fulfill({
+        json: {
+          id: "saved",
+          revision: 1,
+          lang: "en",
+          duration: 60,
+          host: "Example",
+          title: "Saved invitation",
+          horizon: 18,
+          paused: mode === "paused",
+        },
+      });
+    if (u.pathname.endsWith("/invites/example/slots")) {
+      if (mode === "paused" || mode === "error")
+        return route.fulfill({
+          status: mode === "paused" ? 409 : 503,
+          json: { error: mode === "paused" ? "paused" : "unavailable" },
+        });
+      const date = Temporal.PlainDate.from(u.searchParams.get("date")!),
+        zone = u.searchParams.get("zone")!;
+      const range: [number, number] = [
+        midnight(date, zone),
+        midnight(date.add({ days: 7 }), zone),
+      ];
+      const starts = slots(
+        host,
+        link,
+        "saved",
+        now,
+        range,
+        [[busy, busy + hour]],
+        [
+          {
+            booking: "reserved",
+            link: "saved",
+            start: reserved,
+            duration: 60,
+            before: 0,
+            after: 0,
+          },
+        ],
+      );
+      return route.fulfill({
+        json: {
+          revision: 1,
+          slots: mode === "empty" ? [] : starts,
+          until: Date.UTC(2027, 0, 22),
+        },
+      });
+    }
+    return route.fulfill({ status: 404, json: { error: "unavailable" } });
+  });
+  const guest = await context.newPage();
+  for (const p of [page, guest]) await p.clock.setFixedTime(new Date(now));
+  await page.goto("/admin?tab=Links");
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByLabel("Invitation title").fill("Unsaved text");
+  const toggle = page.getByRole("button", {
+    name: /Preview guest experience|Close guest preview/,
+  });
+  await toggle.click();
+  const preview = page.locator(".preview");
+  await expect(
+    preview.getByRole("heading", { name: "Unsaved text" }),
+  ).toBeVisible();
+  await expect(preview).toContainText("Unsaved edits");
+  await guest.goto("/b/example?lang=en");
+  async function parity() {
+    const publicTimes = guest.locator("[data-slot]"),
+      previewTimes = preview.locator("[data-slot]");
+    await expect(publicTimes.first()).toBeVisible();
+    await expect(previewTimes.first()).toBeVisible();
+    const starts = (buttons: typeof publicTimes) =>
+      buttons.evaluateAll((nodes) =>
+        nodes.map((el) => Number(el.getAttribute("data-slot"))),
+      );
+    await expect
+      .poll(() => starts(previewTimes))
+      .toEqual(await starts(publicTimes));
+    return starts(publicTimes);
+  }
+  expect(await parity()).toEqual([now + 2 * hour, now + 5 * hour]);
+  await preview.locator("[data-slot]").first().click();
+  await expect(
+    preview.getByRole("heading", { name: "Selected time" }),
+  ).toBeVisible();
+  await expect(
+    preview.getByRole("button", { name: "Confirm booking" }),
+  ).toHaveCount(0);
+  await preview.getByRole("button", { name: /Change time/ }).click();
+  for (const [view, picker] of [
+    [guest, guest],
+    [page, preview],
+  ] as const) {
+    await picker.getByRole("button", { name: "Later dates" }).click();
+    await Promise.all([
+      view.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return (
+          url.pathname === "/api/v1/invites/example/slots" &&
+          url.searchParams.get("zone") === "Europe/Rome" &&
+          url.searchParams.get("date") === "2027-01-11"
+        );
+      }),
+      picker
+        .getByRole("combobox", { name: "Time zone", exact: true })
+        .fill("Europe/Rome"),
+    ]);
+    await expect(picker.getByLabel("Starting date")).toHaveValue("2027-01-11");
+  }
+  expect((await parity())[0]).toBe(now + 7 * 24 * hour + 2 * hour);
+  for (const [state, message] of [
+    ["paused", "Booking is paused."],
+    ["error", "We cannot verify availability"],
+    ["disabled", "This invitation is no longer available"],
+    ["empty", "No more times are available"],
+  ]) {
+    mode = state;
+    await toggle.click();
+    await toggle.click();
+    await expect(preview).toContainText(message);
+    await expect(preview.locator("[data-slot]")).toHaveCount(0);
+  }
+  expect(
+    calls.every((path) =>
+      [
+        "GET /api/v1/admin/state",
+        "GET /api/v1/invites/example",
+        "GET /api/v1/invites/example/slots",
+      ].includes(path),
+    ),
+  ).toBe(true);
 });

@@ -125,7 +125,15 @@ test("every link field survives editor, configuration file and scoped MCP round 
     .getByRole("button", { name: "Add window" })
     .click();
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
+  const previewRequests: string[] = [];
+  page.on("request", r => {
+    if (r.url().includes("/api/v1/invites/")) previewRequests.push(r.url());
+  });
   await button("Preview guest experience").click();
+  await expect(page.locator(".preview")).toContainText(
+    /Save the invitation to see live availability|Salva l’invito per vedere/,
+  );
+  await expect(page.locator(".preview [data-slot]")).toHaveCount(0);
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
   await page.getByLabel("Start interval (min)").fill("-1");
   await expect(
@@ -150,6 +158,7 @@ test("every link field survives editor, configuration file and scoped MCP round 
   expect(work!.y).toBeGreaterThanOrEqual(summary!.y + summary!.height);
   await page.setViewportSize(editorViewport);
   await button("Close guest preview").click();
+  expect(previewRequests).toEqual([]);
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
   await button("Save invitation").click();
   await expect(

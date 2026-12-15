@@ -602,12 +602,25 @@ export function Links({
               {narrow ? "Wide preview" : "Mobile preview"}
             </button>
           </div>
+          {edit !== "new" && (
+            <p>
+              Availability uses the saved invitation and calendars.{" "}
+              {dirty && "Unsaved edits affect preview text and styling only. "}
+              Selecting a time does not create a booking.
+            </p>
+          )}
           <div
             className="preview-viewport"
             style={{ maxWidth: narrow ? 390 : undefined }}
           >
             {linkSchema.safeParse(draft).success ? (
-              <Guest preview={draft} previewLang={lang} previewHost={host} />
+              <Guest
+                key={edit}
+                preview={draft}
+                previewKey={links.find((link) => link.id === edit)?.key}
+                previewLang={lang}
+                previewHost={host}
+              />
             ) : (
               <p role="status">
                 Check the invitation fields to preview this draft.
