@@ -1,5 +1,11 @@
 # overlap-scheduler
 
+## 0.1.1
+
+### Patch Changes
+
+- 205751e: Guide operators through connecting a read-only MCP agent, checking calendar health and reviewing invitation changes in the Control Center.
+
 ## 0.1.0
 
 ### Minor Changes
