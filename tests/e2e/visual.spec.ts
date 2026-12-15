@@ -1,0 +1,1783 @@
+import { test, expect, type Locator } from "@playwright/test";
+import { defaultLink, emptyConfig } from "../../src/domain/config";
+import AxeBuilder from "@axe-core/playwright";
+async function controlContrast(control: Locator, outline = false) {
+  return control.evaluate((el, outline) => {
+    const luminance = (rgb: string) => {
+      const [r, g, b] = rgb
+        .match(/\d+/g)!
+        .slice(0, 3)
+        .map((v) => Number(v) / 255)
+        .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const css = getComputedStyle(el),
+      a = luminance(
+        outline
+          ? getComputedStyle(el.closest(".invite-panel")!).backgroundColor
+          : css.backgroundColor,
+      ),
+      b = luminance(outline ? css.outlineColor : css.borderTopColor);
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  }, outline);
+}
+for (const config of [
+  { width: 1280, lang: "en", mode: "light" },
+  { width: 390, lang: "it", mode: "dark" },
+  { width: 768, lang: "it", mode: "light" },
+  { width: 320, lang: "en", mode: "dark" },
+] as const) {
+  test(
+    "guest layout " + config.width + " " + config.lang + " " + config.mode,
+    async ({ page }) => {
+      await page.setViewportSize({ width: config.width, height: 840 });
+      await page.emulateMedia({
+        colorScheme: config.mode,
+        reducedMotion: "reduce",
+      });
+      await page.clock.setFixedTime(new Date("2027-02-02T08:00:00Z"));
+      await page.goto("/demo/?lang=" + config.lang);
+      await expect(
+        page.getByRole("button", {
+          name: config.lang === "it" ? /Scegli il primo/ : /Pick earliest/,
+        }),
+      ).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      if (config.width < 400)
+        await expect(
+          page.getByRole("button", { name: /Pick earliest|Scegli il primo/ }),
+        ).toBeInViewport({ ratio: 1 });
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      ).toBe(true);
+      expect(
+        (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+      ).toEqual([]);
+      await expect(page).toHaveScreenshot(
+        "guest-" +
+          config.width +
+          "-" +
+          config.lang +
+          "-" +
+          config.mode +
+          ".png",
+      );
+    },
+  );
+}
+test("owner sign-in supports narrow view, keyboard and zoom", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/admin");
+  expect(
+    await controlContrast(page.getByLabel("Owner password")),
+  ).toBeGreaterThanOrEqual(3);
+  await page.getByLabel("Owner password").focus();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Sign in" })).toBeFocused();
+  expect(
+    (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+  ).toEqual([]);
+  await page.route("**/api/v1/login", (route) =>
+    route.fulfill({ status: 401, json: { error: "unauthorized" } }),
+  );
+  await page.getByLabel("Owner password").fill("invalid");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("status")).toHaveAttribute("data-tone", "error");
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "200%";
+  });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+});
+for (const [state, phase, conference] of [
+  ["pending", "intent", "pending"],
+  ["confirmed", "done", "failed"],
+  ["confirmed", "done", "pending"],
+  ["confirmed", "done", "ready"],
+  ["cancelled", "done", "not_applicable"],
+]) {
+  test("persisted status " + state + " / " + conference, async ({ page }) => {
+    const colorScheme =
+      conference === "ready" || state === "pending" ? "dark" : "light";
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    await page.setViewportSize({ width: 820, height: 920 });
+    await page.route("**/api/v1/status", (route) =>
+      route.fulfill({
+        json: {
+          id: "example",
+          link: "example",
+          version: 2,
+          state,
+          start: Date.UTC(2027, 1, 2, 14),
+          duration: 30,
+          meet:
+            conference === "ready"
+              ? "https://meet.google.com/aaa-bbbb-ccc"
+              : "",
+          conference,
+          csrf: "",
+          revision: 1,
+          operation: { kind: "create", phase },
+          presentation: { name: "Studio Loop", title: "Consultation" },
+        },
+      }),
+    );
+    await page.goto("/status?lang=it");
+    await expect(
+      page.getByRole("heading", {
+        name:
+          state === "pending"
+            ? "Verifica in corso"
+            : state === "confirmed"
+              ? "Prenotazione confermata"
+              : "Prenotazione annullata",
+      }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Consultation", exact: true }),
+    ).toBeVisible();
+    await expect(page.locator(".receipt-heading")).toHaveAttribute(
+      "data-state",
+      state,
+    );
+    await expect(page.locator(".confirmed-mark")).toHaveCount(
+      state === "confirmed" ? 1 : 0,
+    );
+    expect(await page.locator(".converge").count()).toBe(0);
+    if (conference === "failed")
+      await expect(
+        page.getByText("L’organizzatore deve verificare Meet."),
+      ).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    expect(
+      (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+    ).toEqual([]);
+    await expect(page.locator("main")).toHaveScreenshot(
+      "receipt-" + state + "-" + conference + "-" + colorScheme + ".png",
+    );
+  });
+}
+test("phone invitation keeps a long welcome accessible and renews a consumed challenge", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 760 });
+  const time = Date.now() + 86400000,
+    tokens: string[] = [];
+  let drafts = 0,
+    staleSession = false;
+  let scriptLoads = 0,
+    finishFirst!: () => void;
+  const first = new Promise<void>((r) => (finishFirst = r));
+  await page.route("https://challenges.cloudflare.com/**", async (r) => {
+    const n = ++scriptLoads;
+    if (n === 1) {
+      await first;
+      return r.abort("failed");
+    }
+    if (n === 2) return r.abort("failed");
+    return r.fulfill({
+      contentType: "application/javascript",
+      body:
+        'let count=0;window.turnstile={render(el,opt){el.dataset.widgetLanguage=opt.language;opt.callback("proof"+' +
+        n +
+        '+"-"+(++count));return String(count)},remove(){}}',
+    });
+  });
+  await page.route("**/api/v1/invites/example?*", (r) =>
+    r.fulfill({
+      json: {
+        id: "example",
+        lang: "en",
+        host: "Studio Loop",
+        title:
+          "A long invitation for a conversation about the next design research and planning session",
+        welcome: "Welcome to our scheduling page. ".repeat(24),
+        duration: 30,
+        note: true,
+        theme: "indigo",
+        siteKey: "sample",
+        paused: false,
+        revision: 1,
+        horizon: 14,
+      },
+    }),
+  );
+  await page.route("**/api/v1/invites/example/slots?*", (r) =>
+    r.fulfill({ json: { slots: [time], revision: 1 } }),
+  );
+  await page.route("**/api/v1/draft", (r) => {
+    drafts++;
+    staleSession = false;
+    return r.fulfill({ json: { csrf: "test" } });
+  });
+  await page.route("**/api/v1/invites/example/book", (r) => {
+    const token = r.request().postDataJSON().challenge;
+    expect(tokens).not.toContain(token);
+    tokens.push(token);
+    return tokens.length === 1
+      ? r.fulfill({ status: 503, json: { error: "booking_unavailable" } })
+      : tokens.length === 2
+        ? r.fulfill({ status: 403, json: { error: "challenge_failed" } })
+        : r.fulfill({ json: { phase: "done" } });
+  });
+  await page.route("**/api/v1/status?*", (r) =>
+    staleSession
+      ? r.fulfill({ status: 401, json: { error: "unauthorized" } })
+      : r.fulfill({
+          json: {
+            state: "confirmed",
+            link: "example",
+            id: "booking",
+            start: time,
+            version: 1,
+            duration: 30,
+            csrf: "test",
+            revision: 1,
+            operation: { kind: "create", phase: "done" },
+          },
+        }),
+  );
+  await page.goto("/b/example?lang=en");
+  const earliest = page.getByRole("button", { name: /Pick earliest/ });
+  await expect(earliest).toBeInViewport({ ratio: 1 });
+  await page.getByText("Invitation details", { exact: true }).click();
+  await expect(page.locator("details p")).toBeVisible();
+  await page.getByText("Invitation details", { exact: true }).click();
+  await earliest.click();
+  await expect.poll(() => scriptLoads).toBe(1);
+  await page.getByRole("button", { name: /Change time/ }).click();
+  finishFirst();
+  await earliest.click();
+
+  expect(
+    await controlContrast(page.locator("textarea")),
+  ).toBeGreaterThanOrEqual(3);
+  await page.getByLabel("Name", { exact: true }).fill("Synthetic Guest");
+  await page.getByLabel("Email", { exact: true }).fill("guest@example.invalid");
+  const confirm = page.getByRole("button", { name: "Confirm booking" });
+  await expect(confirm).toBeDisabled();
+  await page.getByRole("button", { name: "Retry verification" }).click();
+  await expect(page.locator("[data-widget-language]")).toHaveAttribute(
+    "data-widget-language",
+    "en",
+  );
+  await page.getByRole("combobox", { name: "Language" }).selectOption("it");
+  await expect(page.locator("[data-widget-language]")).toHaveAttribute(
+    "data-widget-language",
+    "it",
+  );
+  await expect(page.getByRole("link", { name: "Con Overlap" })).toBeVisible();
+  await page.getByRole("combobox", { name: "Lingua" }).selectOption("en");
+  await expect(page.locator("[data-widget-language]")).toHaveAttribute(
+    "data-widget-language",
+    "en",
+  );
+  await confirm.click();
+  await expect(page.getByText(/cannot verify availability/)).toBeVisible();
+  await confirm.click();
+  await expect(page.getByText(/Complete the verification/)).toBeVisible();
+  staleSession = true;
+  await page.reload();
+  await earliest.click();
+  await page.getByLabel("Name", { exact: true }).fill("Synthetic Guest");
+  await page.getByLabel("Email", { exact: true }).fill("guest@example.invalid");
+  await confirm.click();
+  await expect(
+    page.getByRole("heading", { name: "Booking confirmed" }),
+  ).toBeVisible();
+  expect(new Set(tokens).size).toBe(3);
+  expect(drafts).toBeGreaterThanOrEqual(2);
+});
+for (const scope of ["manage", "status"]) {
+  test(
+    scope + " shows private receipt loading and recovers after retry",
+    async ({ page }) => {
+      let release!: () => void;
+      const waiting = new Promise<void>((r) => {
+        release = r;
+      });
+      let calls = 0;
+      await page.route(
+        "**/api/v1/" + (scope === "manage" ? "manage/status" : "status"),
+        async (r) => {
+          if (!calls++) {
+            await waiting;
+            return r.fulfill({ status: 503, json: { error: "unavailable" } });
+          }
+          return r.fulfill({
+            json: {
+              id: "test",
+              link: "example",
+              state: "cancelled",
+              start: Date.now(),
+              version: 2,
+              duration: 30,
+              csrf: "test",
+              revision: 1,
+              operation: { kind: "cancel", phase: "done" },
+            },
+          });
+        },
+      );
+      await page.goto("/" + scope + "?lang=en");
+      await expect(page.getByText("Checking your booking…")).toBeVisible();
+      await expect(page.getByText("Find a time")).toHaveCount(0);
+      release();
+      await page.getByRole("button", { name: "Retry" }).click();
+      await expect(page.getByText("Booking cancelled")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+    },
+  );
+}
+
+test("an interrupted confirmation recovers its original receipt before offering more slots", async ({
+  page,
+}) => {
+  const time = Date.now() + 86400000;
+  let request = "",
+    books = 0,
+    statusAvailable = false;
+  await page.route("**/api/v1/invites/example?*", (r) =>
+    r.fulfill({
+      json: {
+        id: "example",
+        title: "Consultation",
+        host: "Studio Loop",
+        lang: "en",
+        duration: 30,
+        horizon: 21,
+        revision: 1,
+      },
+    }),
+  );
+  await page.route("**/api/v1/invites/example/slots?*", (r) =>
+    r.fulfill({ json: { slots: [time], revision: 1 } }),
+  );
+  await page.route("**/api/v1/draft", (r) =>
+    r.fulfill({ json: { csrf: "test" } }),
+  );
+  await page.route("**/api/v1/invites/example/book", (r) => {
+    request = r.request().postDataJSON().request;
+    books++;
+    return r.abort("connectionreset");
+  });
+  await page.route("**/api/v1/status?*", (r) => {
+    expect(new URL(r.request().url()).searchParams.get("attempt")).toBe(
+      request,
+    );
+    if (!statusAvailable)
+      return r.fulfill({ status: 503, json: { error: "unavailable" } });
+    return r.fulfill({
+      json: {
+        state: "confirmed",
+        link: "example",
+        id: "original",
+        start: time,
+        version: 1,
+        duration: 30,
+        csrf: "test",
+        revision: 1,
+        operation: { kind: "create", phase: "done" },
+      },
+    });
+  });
+  await page.goto("/b/example?lang=en");
+  await page.getByRole("button", { name: /Pick earliest/ }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Synthetic Guest");
+  await page.getByLabel("Email", { exact: true }).fill("guest@example.invalid");
+  await page.getByRole("button", { name: "Confirm booking" }).click();
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  await expect(retry).toBeVisible();
+  await page.reload();
+  await expect(retry).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /Pick earliest|Confirm booking/ }),
+  ).toHaveCount(0);
+  statusAvailable = true;
+  await retry.click();
+  await expect(
+    page.getByRole("heading", { name: "Booking confirmed" }),
+  ).toBeVisible();
+  expect(new URL(page.url()).searchParams.get("attempt")).toBe(request);
+  expect(books).toBe(1);
+});
+
+test("invitation metadata and earliest search remain distinct from empty weeks and manual browsing", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date("2027-02-02T08:00:00Z"));
+  let release!: () => void;
+  const waiting = new Promise<void>((r) => {
+      release = r;
+    }),
+    days: string[] = [];
+  await page.route("**/api/v1/invites/example?*", async (r) => {
+    await waiting;
+    await r.fulfill({
+      json: {
+        id: "example",
+        title: "Consultation",
+        host: "Studio Loop",
+        duration: 30,
+        horizon: 30,
+        revision: 1,
+      },
+    });
+  });
+  await page.route("**/api/v1/invites/example/slots?*", (r) => {
+    const d = new URL(r.request().url()).searchParams.get("date")!;
+    days.push(d);
+    return r.fulfill({
+      json: {
+        slots: d === "2027-02-16" ? [Date.parse("2027-02-17T10:00:00Z")] : [],
+        revision: 1,
+      },
+    });
+  });
+  await page.goto("/b/example?lang=en");
+  await expect(page.getByText("Loading your invitation…")).toBeVisible();
+  await expect(page.getByText(/No times available/)).toHaveCount(0);
+  release();
+  const earliest = page.getByRole("button", { name: /Pick earliest/ });
+  await expect(earliest).toBeVisible();
+  expect(days).toEqual(["2027-02-02", "2027-02-09", "2027-02-16"]);
+  await expect(page.getByLabel("Starting date")).toHaveValue("2027-02-16");
+  const zone = page.getByLabel("Time zone");
+  await zone.fill("Invalid/Zone");
+  await zone.press("Tab");
+  await expect(zone).toHaveValue("Invalid/Zone");
+  await expect(page.getByRole("alert")).toContainText(
+    "Times are still shown in UTC",
+  );
+  await zone.fill("UTC");
+  await page.getByRole("button", { name: "Afternoon", exact: true }).click();
+  await expect(page.getByText(/Select All to see other times/)).toBeVisible();
+  await expect(earliest).toHaveCount(0);
+  await page.getByRole("button", { name: "All", exact: true }).click();
+  await earliest.click();
+  await zone.fill("Invalid/Zone");
+  await zone.press("Tab");
+  await expect(zone).toHaveValue("Invalid/Zone");
+  await expect(page.getByRole("alert")).toContainText(
+    "Times are still shown in UTC",
+  );
+  await zone.fill("UTC");
+  await page.getByRole("button", { name: /Change time/ }).click();
+  const earlier = page.getByRole("button", { name: /Earlier/ });
+  await earlier.focus();
+  await earlier.press("Enter");
+  await expect(page.getByText(/Try later dates/)).toBeVisible();
+  await expect(page.getByRole("button", { name: /Later/ })).toBeEnabled();
+  await expect(earlier).toBeFocused();
+  expect(days.at(-1)).toBe("2027-02-09");
+});
+
+test.describe("guest-local dates and language preference", () => {
+  test.use({ timezoneId: "Europe/Rome", locale: "it-IT" });
+  test("explicit English persists into the demo and after reload", async ({
+    page,
+  }) => {
+    await page.goto("/it/");
+    await page.getByLabel("Lingua").selectOption("en");
+    await page.reload();
+    await page.getByRole("link", { name: /Try the demo/ }).click();
+    await expect(
+      page.getByRole("button", { name: /Pick earliest time/ }),
+    ).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("lang", "en");
+  });
+  test("final partial week and changed invitation terms stay selectable at their common revision", async ({
+    page,
+  }) => {
+    await page.clock.setFixedTime(new Date("2027-01-01T12:00Z"));
+    let revision = 1;
+    const until = Date.parse("2027-01-08T08:00Z");
+    await page.route("**/api/v1/invites/example?*", (r) =>
+      r.fulfill({
+        json: {
+          id: "example",
+          title: "Meeting",
+          host: "Studio Loop",
+          revision,
+          duration: revision === 1 ? 30 : 60,
+          horizon: 7,
+        },
+      }),
+    );
+    await page.route("**/api/v1/invites/example/slots?*", (r) => {
+      const first =
+        new URL(r.request().url()).searchParams.get("date") === "2027-01-01";
+      revision = first ? 1 : 2;
+      return r.fulfill({
+        json: {
+          slots: [
+            Date.parse(first ? "2027-01-02T18:00Z" : "2027-01-08T04:00Z"),
+          ],
+          revision,
+          until,
+        },
+      });
+    });
+    await page.goto("/b/example?lang=en");
+    await expect(
+      page.getByRole("button", { name: /Pick earliest/ }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: /Later/ }).click();
+    await expect(page.getByLabel("Starting date")).toHaveValue("2027-01-08");
+    await expect(page.getByLabel("Starting date")).toHaveAttribute(
+      "max",
+      "2027-01-08",
+    );
+    await expect(page.getByRole("button", { name: /Later/ })).toBeDisabled();
+    await page.getByRole("button", { name: /Pick earliest/ }).click();
+    await expect(page.locator("main")).toContainText("60 min");
+    await expect(
+      page.getByRole("button", { name: "Confirm booking" }),
+    ).toBeVisible();
+  });
+});
+test("a dropped create with an absent receipt retries under its original UUID", async ({
+  page,
+}) => {
+  const time = Date.now() + 86400000,
+    keys: string[] = [];
+  await page.route("**/api/v1/invites/example?*", (r) =>
+    r.fulfill({
+      json: {
+        id: "example",
+        title: "Meeting",
+        host: "Studio Loop",
+        duration: 30,
+        revision: 1,
+        horizon: 7,
+      },
+    }),
+  );
+  await page.route("**/api/v1/invites/example/slots?*", (r) =>
+    r.fulfill({ json: { slots: [time], revision: 1 } }),
+  );
+  await page.route("**/api/v1/draft", (r) =>
+    r.fulfill({ json: { csrf: "test" } }),
+  );
+  await page.route("**/api/v1/invites/example/book", (r) => {
+    keys.push(r.request().postDataJSON().request);
+    return keys.length === 1
+      ? r.abort("connectionreset")
+      : r.fulfill({ json: { phase: "done" } });
+  });
+  await page.route("**/api/v1/status?*", (r) =>
+    keys.length === 1
+      ? r.fulfill({ status: 404, json: { error: "status_unavailable" } })
+      : r.fulfill({
+          json: {
+            id: "booking",
+            link: "example",
+            state: "confirmed",
+            version: 1,
+            duration: 30,
+            start: time,
+            csrf: "test",
+            operation: { kind: "create", phase: "done" },
+          },
+        }),
+  );
+  await page.goto("/b/example?lang=en");
+  await page.getByRole("button", { name: /Pick earliest/ }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Synthetic Guest");
+  await page.getByLabel("Email", { exact: true }).fill("guest@example.invalid");
+  const confirm = page.getByRole("button", { name: "Confirm booking" });
+  await confirm.click();
+  await expect.poll(() => keys.length).toBe(1);
+  await page.reload();
+  await page.getByRole("button", { name: /Pick earliest/ }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Synthetic Guest");
+  await page.getByLabel("Email", { exact: true }).fill("guest@example.invalid");
+  await confirm.click();
+  await expect(
+    page.getByRole("heading", { name: "Booking confirmed" }),
+  ).toBeVisible();
+  expect(keys.length).toBe(2);
+  expect(keys[0]).toBe(keys[1]);
+});
+
+for (const mode of ["loading", "empty", "error", "paused"] as const) {
+  test("invitation state baseline " + mode, async ({ page }) => {
+    const it = mode === "empty" || mode === "error",
+      lang = it ? "it" : "en",
+      colorScheme = it ? "dark" : "light";
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    await page.setViewportSize({ width: 700, height: 900 });
+    await page.clock.setFixedTime(new Date("2027-01-05T12:00Z"));
+    await page.route("**/api/v1/invites/example?*", (r) =>
+      r.fulfill({
+        json: {
+          id: "example",
+          host: "Studio Loop",
+          title: "Consultation",
+          duration: 30,
+          revision: 1,
+          horizon: 5,
+        },
+      }),
+    );
+    let finish!: () => void;
+    const pending = new Promise<void>((r) => (finish = r));
+    await page.route("**/api/v1/invites/example/slots?*", async (r) => {
+      if (mode === "loading") await pending;
+      if (mode === "error" || mode === "paused")
+        return r.fulfill({
+          status: mode === "paused" ? 409 : 503,
+          json: { error: mode === "paused" ? "paused" : "unavailable" },
+        });
+      return r.fulfill({
+        json: { slots: [], revision: 1, until: Date.UTC(2027, 0, 10) },
+      });
+    });
+    try {
+      await page.goto("/b/example?lang=" + lang);
+      const message = {
+        loading: "Checking calendars…",
+        empty: /Chiedi a chi ti ha inviato l’invito/,
+        error: /Al momento non possiamo verificare la disponibilità/,
+        paused: /Booking is paused/,
+      }[mode];
+      await expect(page.getByText(message)).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      expect(
+        (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+      ).toEqual([]);
+      await expect(page.locator("main")).toHaveScreenshot(
+        "invitation-" + mode + "-" + colorScheme + ".png",
+      );
+    } finally {
+      finish();
+    }
+  });
+}
+test("owner health and booking status baselines", async ({ page }) => {
+  let lastSuccess: number | null = null;
+  const host = emptyConfig().host;
+  host.profile.name = "Studio Loop";
+  await page.setViewportSize({ width: 950, height: 900 });
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  await page.route("**/api/v1/admin/state", (r) =>
+    r.fulfill({
+      json: {
+        host,
+        links: [],
+        health: [
+          {
+            provider: "google",
+            health: "reauth_required",
+            checked: Date.UTC(2027, 0, 5),
+            lastSuccess,
+            sources: [],
+          },
+        ],
+        csrf: "test",
+        usage: { day: null, week: null },
+        upcoming: [],
+        recoveryCount: 1,
+        recovery: [{ id: "sample", kind: "move", phase: "review", attempt: 1 }],
+        revision: 1,
+      },
+    }),
+  );
+  await page.goto("/admin");
+  await expect(
+    page.getByText("Google Calendar · Reconnect required"),
+  ).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  await expect(page.locator(".admin-content")).toHaveScreenshot(
+    "owner-overview-dark.png",
+  );
+  await page.getByRole("button", { name: "Calendars", exact: true }).click();
+  await expect(page.getByText(/Reconnect this account/)).toBeVisible();
+  await expect(page.locator(".admin-content")).toHaveScreenshot(
+    process.platform === "darwin"
+      ? "owner-health-dark-macos.png"
+      : "owner-health-dark.png",
+  );
+  lastSuccess = Date.UTC(2027, 0, 4);
+  await page.reload();
+  await page.getByRole("button", { name: "Calendars", exact: true }).click();
+  await expect(
+    page.getByText(/1\/5\/2027.*Last success 1\/4\/2027/),
+  ).toBeVisible();
+});
+
+test("disabling a previously completed note submits only fields in the current invitation", async ({
+  page,
+}) => {
+  const time = Date.now() + 86400000;
+  let revision = 1,
+    writes = 0;
+  await page.route("**/api/v1/invites/example?*", (r) =>
+    r.fulfill({
+      json: {
+        id: "example",
+        title: "Meeting",
+        host: "Studio Loop",
+        duration: 30,
+        revision,
+        note: revision === 1,
+        horizon: 7,
+      },
+    }),
+  );
+  await page.route("**/api/v1/invites/example/slots?*", (r) =>
+    r.fulfill({ json: { slots: [time], revision } }),
+  );
+  await page.route("**/api/v1/draft", (r) =>
+    r.fulfill({ json: { csrf: "test" } }),
+  );
+  await page.route("**/api/v1/invites/example/book", (r) => {
+    const { guest } = r.request().postDataJSON();
+    if (revision === 1) {
+      expect(guest.note).toBe("A draft note");
+      revision = 2;
+      return r.fulfill({ status: 409, json: { error: "stale_revision" } });
+    }
+    expect(guest.note).toBe("");
+    writes++;
+    return r.fulfill({ json: { phase: "done" } });
+  });
+  await page.route("**/api/v1/status?*", (r) =>
+    r.fulfill({
+      json: {
+        id: "receipt",
+        link: "example",
+        state: "confirmed",
+        start: time,
+        version: 1,
+        duration: 30,
+        operation: { kind: "create", phase: "done" },
+      },
+    }),
+  );
+  await page.goto("/b/example?lang=en");
+  const earliest = page.getByRole("button", { name: /Pick earliest/ });
+  await earliest.click();
+  await page.getByLabel("Name", { exact: true }).fill("Synthetic Guest");
+  await page.getByLabel("Email", { exact: true }).fill("guest@example.invalid");
+  await page.locator("textarea").fill("A draft note");
+  const confirm = page.getByRole("button", { name: "Confirm booking" });
+  await confirm.click();
+  await earliest.click();
+  await expect(page.locator("textarea")).toHaveCount(0);
+  await expect(page.getByLabel("Name", { exact: true })).toHaveValue(
+    "Synthetic Guest",
+  );
+  await confirm.click();
+  await expect(
+    page.getByRole("heading", { name: "Booking confirmed" }),
+  ).toBeVisible();
+  expect(writes).toBe(1);
+});
+
+test("a superseded conference read cannot reopen a cancelled booking", async ({
+  page,
+}) => {
+  const original = {
+    id: "synthetic",
+    link: "example",
+    version: 1,
+    duration: 30,
+    start: Date.now() + 86400000,
+    revision: 1,
+    csrf: "proof",
+    state: "confirmed",
+    conference: "pending",
+    operation: { id: "initial", phase: "done", kind: "create" },
+  };
+  let announceStart!: () => void, releaseResponse!: () => void;
+  const started = new Promise<void>((resolve) => (announceStart = resolve)),
+    finish = new Promise<void>((resolve) => (releaseResponse = resolve));
+  let reads = 0,
+    cancelled = false;
+  await page.route("**/api/v1/manage/status*", async (r) => {
+    if (++reads === 2) {
+      announceStart();
+      await finish;
+      return r.fulfill({ json: original });
+    }
+    return r.fulfill({
+      json: cancelled
+        ? { ...original, state: "cancelled", conference: "not_applicable" }
+        : original,
+    });
+  });
+  await page.route("**/api/v1/manage/mutate*", (r) => {
+    cancelled = true;
+    return r.fulfill({ json: { phase: "done", state: "cancelled" } });
+  });
+  await page.goto("/manage?booking=synthetic");
+  await started;
+  await page.getByRole("button", { name: "Cancel booking" }).click();
+  await page.getByRole("button", { name: "Confirm cancellation" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Booking cancelled" }),
+  ).toBeVisible();
+  const arrival = page.waitForResponse((r) =>
+    r.url().includes("/manage/status"),
+  );
+  releaseResponse();
+  await (await arrival).finished();
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  await expect(
+    page.getByRole("heading", { name: "Booking cancelled" }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Reschedule" })).toHaveCount(0);
+});
+
+test("an interrupted exchange never falls back to another managed appointment", async ({
+  page,
+}) => {
+  const old = {
+    id: "appointment-a",
+    state: "confirmed",
+    csrf: "a",
+    presentation: { title: "Appointment A" },
+    duration: 30,
+    revision: 1,
+    version: 1,
+    start: Date.now() + 86400000,
+  };
+  const reads: string[] = [];
+  await page.route("**/api/v1/manage/status*", (r) => {
+    const id = new URL(r.request().url()).searchParams.get("booking");
+    reads.push(id ?? "");
+    return r.fulfill({
+      json:
+        id === "appointment-b"
+          ? { ...old, id, csrf: "b", presentation: { title: "Appointment B" } }
+          : old,
+    });
+  });
+  let attempts = 0;
+  await page.route("**/api/v1/manage/exchange", (r) =>
+    ++attempts === 1
+      ? r.abort("failed")
+      : r.fulfill({ json: { booking: "appointment-b", csrf: "b" } }),
+  );
+  await page.goto("/manage?booking=appointment-a");
+  await expect(
+    page.getByRole("heading", { name: "Appointment A" }),
+  ).toBeVisible();
+  await page.goto("/manage#synthetic-second-link");
+  await expect(
+    page.getByRole("button", { name: "Retry", exact: true }),
+  ).toBeVisible();
+  expect(new URL(page.url()).hash).toBe("");
+  await page.reload();
+  await expect(page.getByText(/Open the management link/)).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Retry", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Cancel booking" }),
+  ).toHaveCount(0);
+  expect(reads).toEqual(["appointment-a"]);
+  await page.goto("/manage#synthetic-second-link");
+  await expect(
+    page.getByRole("heading", { name: "Appointment B" }),
+  ).toBeVisible();
+  expect(reads).toEqual(["appointment-a", "appointment-b"]);
+});
+
+test("earliest search follows local midnight and both invitation texts remain available", async ({
+  page,
+}) => {
+  const now = Date.UTC(2027, 0, 2, 0, 30),
+    slot = now + 1800000;
+  await page.clock.setFixedTime(new Date(now));
+  await page.route("**/api/v1/invites/example?*", (r) =>
+    r.fulfill({
+      json: {
+        id: "example",
+        title: "Consultation",
+        host: "Studio Loop",
+        welcome: "Welcome to the studio",
+        description: "Review the revised plan",
+        note: false,
+        duration: 30,
+        revision: 1,
+        horizon: 1,
+        paused: false,
+      },
+    }),
+  );
+  const requests: string[] = [];
+  await page.route("**/api/v1/invites/example/slots?*", (r) => {
+    const query = new URL(r.request().url()).searchParams;
+    const date = query.get("date"),
+      zone = query.get("zone");
+    requests.push(zone + ":" + date);
+    return r.fulfill({
+      json: {
+        slots:
+          zone === "America/Los_Angeles" && date !== "2027-01-01" ? [] : [slot],
+        until: now + 86400000,
+        revision: 1,
+      },
+    });
+  });
+  await page.goto("/b/example?lang=en");
+  await expect(
+    page
+      .getByText("Review the revised plan", { exact: true })
+      .filter({ visible: true }),
+  ).toBeVisible();
+  await expect(
+    page
+      .getByText("Welcome to the studio", { exact: true })
+      .filter({ visible: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("combobox", { name: "Time zone", exact: true })
+    .fill("America/Los_Angeles");
+  await expect
+    .poll(() => requests.at(-1))
+    .toBe("America/Los_Angeles:2027-01-01");
+  await page.getByRole("button", { name: /Pick earliest/ }).click();
+  await expect(
+    page.getByRole("heading", { name: "Your details" }),
+  ).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 780 });
+  await page.getByText("Invitation details", { exact: true }).click();
+  await expect(
+    page.locator("details").getByText("Review the revised plan"),
+  ).toBeVisible();
+  await expect(
+    page.locator("details").getByText("Welcome to the studio"),
+  ).toBeVisible();
+});
+
+test("host review with a ready conference allows a guest to refresh the same appointment", async ({
+  page,
+}) => {
+  const receipt = {
+    id: "original",
+    link: "example",
+    version: 1,
+    duration: 30,
+    start: Date.now() + 86400000,
+    revision: 1,
+    csrf: "proof",
+    conference: "ready",
+    state: "needs_review",
+    operation: { id: "move", phase: "review", kind: "move" },
+  };
+  let resolved = false,
+    writes = 0;
+  await page.route("**/api/v1/manage/**", async (route) => {
+    const req = route.request();
+    if (req.method() !== "GET") writes++;
+    expect(new URL(req.url()).search).toBe("?booking=original");
+    return route.fulfill({
+      json: resolved
+        ? {
+            ...receipt,
+            version: 2,
+            state: "confirmed",
+            operation: { ...receipt.operation, phase: "failed" },
+          }
+        : receipt,
+    });
+  });
+  await page.goto("/manage?booking=original&lang=it");
+  await expect(
+    page.getByRole("heading", { name: /in verifica con l'organizzatore/ }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /gestisci|annulla/i }),
+  ).toHaveCount(0);
+  resolved = true;
+  await page
+    .getByRole("button", { name: "Aggiorna lo stato della prenotazione" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Prenotazione confermata" }),
+  ).toBeVisible();
+  expect(writes).toBe(0);
+});
+
+for (const lang of ["en", "it"]) {
+  test(
+    "withdrawn invitations and provider outages have distinct recovery in " +
+      lang,
+    async ({ page }) => {
+      const route = "**/api/v1/invites/withdrawn?*";
+      let unavailable = false,
+        lookups = 0;
+      await page.route(route, (r) => {
+        lookups++;
+        return r.fulfill({
+          status: unavailable ? 404 : 503,
+          json: { error: "unavailable" },
+        });
+      });
+      await page.goto("/b/withdrawn?lang=" + lang);
+      const retry = page.getByRole("button", {
+        name: lang === "en" ? "Retry" : "Riprova",
+        exact: true,
+      });
+      await expect(retry).toBeVisible();
+      unavailable = true;
+      await retry.click();
+      await expect(
+        page.getByText(
+          lang === "en"
+            ? /invitation is no longer available/
+            : /invito non è più disponibile/,
+        ),
+      ).toBeVisible();
+      await expect(retry).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: /earliest|primo orario/i }),
+      ).toHaveCount(0);
+      expect(lookups).toBe(2);
+    },
+  );
+}
+
+test.describe("guest-local DST fold", () => {
+  test.use({ timezoneId: "America/New_York" });
+  test("the second repeated hour and guest draft survive a language change and submit once", async ({
+    page,
+  }) => {
+    const now = Date.parse("2027-11-06T16:00:00Z");
+    const slots = [
+      Date.parse("2027-11-07T05:30:00Z"),
+      Date.parse("2027-11-07T06:30:00Z"),
+    ];
+    await page.clock.setFixedTime(new Date(now));
+    const requests: {
+      start: number;
+      guest: {
+        name: string;
+        email: string;
+        note: string;
+        locale: string;
+        zone: string;
+      };
+    }[] = [];
+    const locales: string[] = [];
+    await page.route("**/api/v1/invites/fold?*", (r) => {
+      const lang = new URL(r.request().url()).searchParams.get("lang")!;
+      locales.push(lang);
+      return r.fulfill({
+        json: {
+          id: "example",
+          title: lang === "en" ? "Studio visit" : "Visita in studio",
+          host: "Studio Loop",
+          note: true,
+          duration: 30,
+          revision: 1,
+          horizon: 7,
+          paused: false,
+        },
+      });
+    });
+    await page.route("**/api/v1/invites/fold/slots?*", (r) =>
+      r.fulfill({ json: { slots, until: now + 7 * 86400000, revision: 1 } }),
+    );
+    await page.route("**/api/v1/draft", (r) =>
+      r.fulfill({ json: { csrf: "test" } }),
+    );
+    await page.route("**/api/v1/invites/fold/book", (r) => {
+      requests.push(r.request().postDataJSON());
+      return r.fulfill({
+        status: 201,
+        json: { id: "appointment", phase: "done" },
+      });
+    });
+    await page.route("**/api/v1/status?*", (r) =>
+      r.fulfill({
+        json: {
+          id: "appointment",
+          state: "confirmed",
+          start: slots[1],
+          duration: 30,
+          version: 2,
+          csrf: "test",
+          revision: 1,
+          conference: "ready",
+          operation: { kind: "create", phase: "done" },
+        },
+      }),
+    );
+    await page.goto("/b/fold?lang=en");
+    const first = page.getByRole("button", { name: /^01:30.*GMT-4/ });
+    const second = page.getByRole("button", { name: /^01:30.*GMT-5/ });
+    await expect(first).toHaveText(/GMT-4/);
+    await expect(second).toHaveText(/GMT-5/);
+    await second.click();
+    await page.getByLabel("Name", { exact: true }).fill("Studio Guest");
+    await page
+      .getByLabel("Email", { exact: true })
+      .fill("sample@example.invalid");
+    await page
+      .getByLabel("Optional note", { exact: true })
+      .fill("Studio visit");
+    await page.getByRole("combobox", { name: "Language" }).selectOption("it");
+    await expect.poll(() => locales.at(-1)).toBe("it");
+    await expect(
+      page.getByRole("heading", { name: "I tuoi dati" }),
+    ).toBeVisible();
+    await expect(page.getByLabel("Nome", { exact: true })).toHaveValue(
+      "Studio Guest",
+    );
+    await expect(page.getByLabel("Email", { exact: true })).toHaveValue(
+      "sample@example.invalid",
+    );
+    await expect(
+      page.getByRole("textbox", { name: "Nota facoltativa", exact: true }),
+    ).toHaveValue("Studio visit");
+    await expect(page.locator("form")).toContainText(/01:30.*GMT-5/);
+    await page.getByRole("button", { name: /Conferma prenotazione/ }).click();
+    await expect(
+      page.getByRole("heading", { name: "Prenotazione confermata" }),
+    ).toBeVisible();
+    expect(requests).toHaveLength(1);
+    expect(requests[0].start).toBe(slots[1]);
+    expect(requests[0].guest).toEqual({
+      name: "Studio Guest",
+      email: "sample@example.invalid",
+      note: "Studio visit",
+      zone: "America/New_York",
+      locale: "it",
+    });
+  });
+});
+
+for (const lang of ["en", "it"]) {
+  test(
+    "a one-day empty invitation gives guests a next step in " + lang,
+    async ({ page }) => {
+      await page.clock.setFixedTime(new Date("2027-01-05T12:00Z"));
+      await page.route("**/api/v1/invites/short?*", (r) =>
+        r.fulfill({
+          json: {
+            id: "example",
+            title: "Studio",
+            host: "Studio Loop",
+            duration: 30,
+            revision: 1,
+            horizon: 1,
+          },
+        }),
+      );
+      await page.route("**/api/v1/invites/short/slots?*", (r) =>
+        r.fulfill({
+          json: {
+            slots: [],
+            revision: 1,
+            until: Date.UTC(2027, 0, 6),
+          },
+        }),
+      );
+      await page.goto("/b/short?lang=" + lang);
+      await expect(
+        page.getByText(
+          lang === "en"
+            ? /Ask the person who shared the invitation/
+            : /Chiedi a chi ti ha inviato l’invito/,
+        ),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: /Earlier|Date precedenti/ }),
+      ).toBeDisabled();
+      await expect(
+        page.getByRole("button", { name: /Later|Date successive/ }),
+      ).toBeDisabled();
+    },
+  );
+}
+
+for (const error of ["booking_unavailable", "slot_changed"]) {
+  test(
+    "a lost create response recovers the guest-safe reason " + error,
+    async ({ page }) => {
+      const start = Date.UTC(2027, 0, 6, 12);
+      await page.clock.setFixedTime(new Date("2027-01-05T12:00Z"));
+      await page.route("**/api/v1/invites/restore?*", (r) =>
+        r.fulfill({
+          json: {
+            id: "example",
+            title: "Studio",
+            host: "Studio Loop",
+            duration: 30,
+            revision: 1,
+            horizon: 7,
+          },
+        }),
+      );
+      await page.route("**/api/v1/invites/restore/slots?*", (r) =>
+        r.fulfill({ json: { slots: [start], revision: 1 } }),
+      );
+      await page.route("**/api/v1/draft", (r) =>
+        r.fulfill({ json: { csrf: "test" } }),
+      );
+      const keys: string[] = [];
+      await page.route("**/api/v1/invites/restore/book", (r) => {
+        keys.push(r.request().postDataJSON().request);
+        return r.abort("connectionreset");
+      });
+      let receipts = 0;
+      await page.route("**/api/v1/status?*", (r) => {
+        expect(new URL(r.request().url()).searchParams.get("attempt")).toBe(
+          keys[0],
+        );
+        receipts++;
+        return r.fulfill({
+          json: {
+            id: "booking",
+            link: "example",
+            state: "failed",
+            version: 1,
+            duration: 30,
+            start,
+            csrf: "test",
+            revision: 1,
+            operation: { kind: "create", phase: "failed", error },
+          },
+        });
+      });
+      await page.goto("/b/restore?lang=en");
+      const earliest = page.getByRole("button", { name: /Pick earliest/ });
+      await earliest.click();
+      await page.getByLabel("Name", { exact: true }).fill("Synthetic Guest");
+      await page
+        .getByLabel("Email", { exact: true })
+        .fill("guest@example.invalid");
+      await page.getByRole("button", { name: "Confirm booking" }).click();
+      await expect(earliest).toBeVisible();
+      const unavailable = /cannot verify availability right now/;
+      const stale = /That time changed/;
+      await expect(
+        page.getByText(error === "slot_changed" ? stale : unavailable),
+      ).toBeVisible();
+      await expect(
+        page.getByText(error === "slot_changed" ? unavailable : stale),
+      ).toHaveCount(0);
+      await page.getByRole("combobox", { name: "Language" }).selectOption("it");
+      await expect(
+        page.getByText(
+          error === "slot_changed"
+            ? /La disponibilità è cambiata/
+            : /non possiamo verificare la disponibilità/,
+        ),
+      ).toBeVisible();
+      expect(receipts).toBeGreaterThan(0);
+      expect(keys).toHaveLength(1);
+    },
+  );
+}
+
+test("the keyboard disclosure has a visible contrasting outline on every invitation preset", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 840 });
+  let theme = "indigo";
+  await page.route("**/api/v1/invites/focus?*", (r) =>
+    r.fulfill({
+      json: {
+        id: "example",
+        title: "Studio",
+        host: "Studio Loop",
+        welcome: "Welcome to the studio",
+        duration: 30,
+        revision: 1,
+        horizon: 1,
+        theme,
+      },
+    }),
+  );
+  await page.route("**/api/v1/invites/focus/slots?*", (r) =>
+    r.fulfill({ json: { slots: [], revision: 1 } }),
+  );
+  for (const mode of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: mode });
+    for (theme of ["indigo", "plum", "apricot", "raspberry"]) {
+      await page.goto("/b/focus?lang=en");
+      const summary = page.locator(".compact-welcome summary");
+      await expect(summary).toBeVisible();
+      await page.getByRole("combobox", { name: "Theme" }).focus();
+      await page.keyboard.press("Tab");
+      await expect(summary).toBeFocused();
+      await expect(summary).toHaveCSS("outline-style", "solid");
+      expect(
+        await controlContrast(summary, true),
+        theme + " " + mode,
+      ).toBeGreaterThanOrEqual(3);
+    }
+  }
+});
+
+test("returning from earliest selection restores its date, exact slot and keyboard focus", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date("2027-01-04T08:00Z"));
+  const monday = Date.UTC(2027, 0, 4, 10),
+    tuesday = Date.UTC(2027, 0, 5, 14);
+  await page.route("**/api/v1/invites/weekday?*", (r) =>
+    r.fulfill({
+      json: {
+        id: "example",
+        title: "Studio",
+        host: "Studio Loop",
+        duration: 30,
+        revision: 1,
+        horizon: 7,
+      },
+    }),
+  );
+  await page.route("**/api/v1/invites/weekday/slots?*", (r) =>
+    r.fulfill({ json: { slots: [monday, tuesday], revision: 1 } }),
+  );
+  await page.goto("/b/weekday?lang=en");
+  await page.getByRole("button", { name: /Tue/ }).click();
+  await page.getByRole("button", { name: /Pick earliest/ }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Synthetic Guest");
+  await page.getByRole("button", { name: /Change time/ }).press("Enter");
+  await expect(
+    page.getByRole("button", { name: /Mon/, pressed: true }),
+  ).toBeVisible();
+  const first = page.locator('[data-slot="' + monday + '"]');
+  await expect(first).toBeFocused();
+  await expect(first).toHaveAttribute("aria-pressed", "true");
+  await expect(first).toContainText("Selected");
+  await page.getByRole("button", { name: /Tue/ }).click();
+  const later = page.locator('[data-slot="' + tuesday + '"]');
+  await expect(later).toHaveAttribute("aria-pressed", "false");
+  await later.click();
+  await expect(page.getByLabel("Name", { exact: true })).toHaveValue(
+    "Synthetic Guest",
+  );
+  await page.getByRole("combobox", { name: "Language" }).selectOption("it");
+  await page.getByRole("button", { name: /Cambia orario/ }).press("Enter");
+  await expect(later).toBeFocused();
+  await expect(later).toContainText("Selezionato");
+  await expect(page.locator('[data-slot][aria-pressed="true"]')).toHaveCount(1);
+});
+
+for (const demo of [false, true]) {
+  test(
+    "guest contact validation is localized and recoverable in the " +
+      (demo ? "demo" : "booking form"),
+    async ({ page }) => {
+      const time = Date.UTC(2027, 0, 6, 12);
+      await page.clock.setFixedTime(new Date("2027-01-05T12:00Z"));
+      let drafts = 0;
+      const submitted: {
+        request: string;
+        guest: { name: string; email: string };
+      }[] = [];
+      await page.route("**/api/v1/invites/contact?*", (r) =>
+        r.fulfill({
+          json: {
+            id: "example",
+            title: "Studio",
+            host: "Studio Loop",
+            duration: 30,
+            revision: 1,
+            horizon: 7,
+          },
+        }),
+      );
+      await page.route("**/api/v1/invites/contact/slots?*", (r) =>
+        r.fulfill({ json: { slots: [time], revision: 1 } }),
+      );
+      await page.route("**/api/v1/draft", (r) => {
+        drafts++;
+        return r.fulfill({ json: { csrf: "test" } });
+      });
+      await page.route("**/api/v1/invites/contact/book", (r) => {
+        submitted.push(r.request().postDataJSON());
+        return submitted.length === 1
+          ? r.fulfill({
+              status: 422,
+              json: { error: "invalid_input", fields: ["guest.email"] },
+            })
+          : r.fulfill({ status: 201, json: { id: "booking", phase: "done" } });
+      });
+      await page.route("**/api/v1/status?*", (r) =>
+        r.fulfill({
+          json: {
+            id: "booking",
+            state: "confirmed",
+            start: time,
+            version: 1,
+            duration: 30,
+            operation: { kind: "create", phase: "done" },
+          },
+        }),
+      );
+      await page.goto(demo ? "/demo/?lang=en" : "/b/contact?lang=en");
+      await page.getByRole("button", { name: /Pick earliest/ }).click();
+      const name = page.getByRole("textbox", { name: "Name", exact: true });
+      const email = page.getByRole("textbox", { name: "Email", exact: true });
+      await name.fill("   ");
+      await email.fill("guest@example");
+      await page.getByRole("button", { name: "Confirm booking" }).click();
+      await expect(name).toBeFocused();
+      await expect(name).toHaveAttribute("aria-invalid", "true");
+      await expect(name).toHaveAccessibleDescription(/Enter a name/);
+      await expect(email).toHaveAccessibleDescription(/complete email address/);
+      await page.getByRole("combobox", { name: "Language" }).selectOption("it");
+      const nome = page.getByRole("textbox", { name: "Nome", exact: true });
+      await expect(nome).toHaveAccessibleDescription(/Inserisci un nome/);
+      await expect(email).toHaveAccessibleDescription(
+        /indirizzo email completo/,
+      );
+      expect(drafts).toBe(0);
+      expect(submitted).toHaveLength(0);
+      await nome.fill("  Studio Guest  ");
+      await email.fill("GUEST@example.invalid");
+      const confirm = page.getByRole("button", {
+        name: "Conferma prenotazione",
+      });
+      await confirm.click();
+      if (!demo) {
+        await expect(email).toBeFocused();
+        await expect(email).toHaveAccessibleDescription(
+          /indirizzo email completo/,
+        );
+        await expect(nome).toHaveValue("  Studio Guest  ");
+        await expect(page.getByRole("button", { name: "Riprova" })).toHaveCount(
+          0,
+        );
+        await email.fill("CONTACT@example.invalid");
+        await confirm.click();
+      }
+      await expect(
+        page.getByRole("heading", { name: "Prenotazione confermata" }),
+      ).toBeVisible();
+      if (demo) {
+        expect(drafts).toBe(0);
+        expect(submitted).toHaveLength(0);
+      } else {
+        expect(submitted).toHaveLength(2);
+        expect(submitted[0].request).not.toBe(submitted[1].request);
+        expect(submitted[1].guest).toMatchObject({
+          name: "Studio Guest",
+          email: "contact@example.invalid",
+        });
+      }
+    },
+  );
+}
+
+test("homepage preferences, booking guide and poster work across viewport sizes", async ({
+  page,
+}) => {
+  await page.goto("/it/");
+  const footer = page.getByRole("contentinfo");
+  const header = page.getByRole("banner");
+  await expect(header.getByRole("combobox")).toHaveCount(0);
+  await expect(
+    header.getByRole("link", { name: "GitHub", exact: true }),
+  ).toHaveAttribute("href", /github\.com\/[^/]+\/overlap$/);
+  for (const width of [320, 390, 768, 1280]) {
+    await page.setViewportSize({ width, height: 840 });
+    await page.evaluate(() => document.fonts.ready);
+    const geometry = await page.locator("svg.poster").evaluate((poster) => {
+      const frame = poster.getBoundingClientRect();
+      return {
+        fullPage: document.documentElement.scrollWidth <= innerWidth,
+        withinHero:
+          frame.left >= 0 &&
+          frame.right <= innerWidth &&
+          frame.width > 0 &&
+          frame.height > 0,
+        artwork: [...poster.querySelectorAll("image,text")].every((el) => {
+          const box = el.getBoundingClientRect();
+          return (
+            box.width > 0 &&
+            box.height > 0 &&
+            box.left > frame.left &&
+            box.top > frame.top &&
+            box.right < frame.right &&
+            box.bottom < frame.bottom
+          );
+        }),
+      };
+    });
+    expect(geometry).toEqual({
+      fullPage: true,
+      withinHero: true,
+      artwork: true,
+    });
+  }
+  await page.getByRole("link", { name: "Come funziona", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Come funziona Overlap" }),
+  ).toBeInViewport();
+  await expect(
+    page
+      .locator("#how-it-works")
+      .getByRole("heading", { name: "Gestisci Overlap dal tuo agente" }),
+  ).toBeVisible();
+  await expect(
+    footer.getByRole("link", { name: "Carlo Caprini" }),
+  ).toHaveAttribute("href", "https://carlocaprini.com/");
+  await footer.getByRole("combobox", { name: "Tema" }).selectOption("dark");
+  await expect(page.locator("html")).toHaveAttribute("data-mode", "dark");
+  await footer.getByRole("combobox", { name: "Lingua" }).selectOption("en");
+  await expect(
+    page.getByRole("heading", { name: "How Overlap works" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Try the demo", exact: true }),
+  ).toHaveAttribute("href", "/demo/?lang=en");
+  await expect(page).toHaveTitle("Where our time meets · Overlap");
+  await page.reload();
+  await expect(footer.getByLabel("Theme")).toHaveValue("dark");
+  for (const [url, heading] of [
+    ["/", "How Overlap works"],
+    ["/it/", "Come funziona Overlap"],
+  ]) {
+    const response = await page.request.get(url);
+    expect(await response.text()).toContain(heading);
+  }
+  const agentGuide = page
+    .locator("#how-it-works")
+    .getByRole("link", { name: "Connect your agent" });
+  await agentGuide.click();
+  await expect(
+    page.getByRole("heading", { name: "Delegated MCP access" }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Theme")).toHaveValue("dark");
+  await expect(page.locator("html")).toHaveAttribute("data-mode", "dark");
+  await expect(
+    page.getByRole("navigation", { name: "Related guides" }),
+  ).toBeVisible();
+  expect(
+    (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+  ).toEqual([]);
+  const guide = await page.request.get("/guides/install/");
+  expect(guide.ok()).toBe(true);
+  expect(await guide.text()).toContain("<h2>Manual installation</h2>");
+  const privateShell = await page.request.get("/admin");
+  expect(await privateShell.text()).not.toContain('class="home-footer"');
+});
+
+test("Control Center navigation and form rows fit narrow screens", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 760 });
+  await page.goto("/admin");
+  await page
+    .getByLabel("Owner password")
+    .fill(process.env.OVERLAP_TEST_PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  const chooser = page.getByRole("combobox", {
+    name: "Control Center section",
+  });
+  await expect(chooser).toBeVisible();
+  for (const tab of [
+    "Overview",
+    "Links",
+    "Availability",
+    "Bookings",
+    "Calendars",
+    "Profile",
+    "Agent access",
+    "Activity",
+    "Configuration",
+  ]) {
+    await chooser.selectOption(tab);
+    await expect(page.locator(".admin-content h2")).toBeVisible();
+    if (tab === "Availability") {
+      const row = page.locator(".weekday").first();
+      await row.getByRole("button", { name: "Add window" }).click();
+      const bounds = await row.locator(".window-row").first().boundingBox();
+      expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(320);
+    }
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+      tab,
+    ).toBe(true);
+  }
+  await chooser.selectOption("Overview");
+  await page.setViewportSize({ width: 1200, height: 850 });
+  await expect(chooser).toBeHidden();
+  await expect(
+    page
+      .getByRole("navigation", { name: "Control Center sections" })
+      .getByRole("button", { name: "Overview" }),
+  ).toHaveAttribute("aria-current", "page");
+  const stats = await page.locator(".summary-grid").boundingBox(),
+    policy = await page.locator(".policy-status").boundingBox(),
+    upcoming = await page.locator(".upcoming").boundingBox();
+  expect(policy!.y - (stats!.y + stats!.height)).toBeGreaterThanOrEqual(16);
+  expect(upcoming!.y - (policy!.y + policy!.height)).toBeGreaterThanOrEqual(16);
+});
+
+test("mobile guests see a choice immediately and can correct the displayed time zone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.clock.setFixedTime(new Date("2027-01-05T07:00Z"));
+  await page.goto("/it/demo/");
+  const firstSlot = page.locator("[data-slot]").first();
+  await expect(firstSlot).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  await expect(firstSlot).toBeInViewport({ ratio: 1 });
+  await page.getByRole("button", { name: /Data e filtri/ }).click();
+  const zone = page.getByLabel("Fuso orario");
+  await zone.fill("Roma");
+  await zone.press("Tab");
+  await expect(page.getByRole("alert")).toContainText("UTC");
+  await zone.fill("Europe/Rome");
+  await page.getByRole("button", { name: /Data e filtri/ }).click();
+  await expect(
+    page.getByRole("button", { name: /Data e filtri/ }),
+  ).toContainText("Europe/Rome");
+  await page.locator(".quick-time button").click();
+  await page.getByLabel("Nome", { exact: true }).fill("Demo");
+  await page.getByLabel("Email", { exact: true }).fill("demo@example.invalid");
+  await zone.fill("Invalid/Zone");
+  await page.getByRole("button", { name: "Conferma prenotazione" }).click();
+  await expect(zone).toBeFocused();
+  await expect(page.getByRole("alert")).toContainText("Europe/Rome");
+  await zone.fill("Europe/Rome");
+  await page.getByRole("button", { name: "Conferma prenotazione" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Prenotazione confermata" }),
+  ).toBeFocused();
+  await page.getByRole("button", { name: "Annulla prenotazione" }).click();
+  await page.getByRole("button", { name: "Conferma annullamento" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Prenotazione annullata" }),
+  ).toBeFocused();
+});
+
+test("owner can resolve a schedule conflict, protect a draft and share in the saved language", async ({
+  page,
+  context,
+}) => {
+  const { host } = emptyConfig();
+  host.paused = false;
+  host.calendars.destination = "primary";
+  const config = defaultLink();
+  config.enabled = true;
+  config.shareLocale = "it";
+  await page.route("**/api/v1/admin/state", (r) =>
+    r.fulfill({
+      json: {
+        host,
+        links: [{ id: "sample", key: "example", config }],
+        health: [
+          {
+            provider: "google",
+            health: "reauth_required",
+            checked: Date.UTC(2027, 0, 1),
+            sources: [],
+          },
+        ],
+        csrf: "test",
+        usage: { day: null, week: null },
+        upcoming: [],
+        recoveryCount: 1,
+        recovery: [],
+        revision: 1,
+      },
+    }),
+  );
+  await page.goto("/admin");
+  await expect(page.locator(".summary-grid")).toContainText(
+    "Calendar unavailable",
+  );
+  await expect(page.locator(".policy-details")).toContainText("last checked");
+  await page
+    .getByRole("button", { name: "Review calendar connection" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Calendar connections" }),
+  ).toBeVisible();
+  const nav = page.getByRole("navigation", { name: "Control Center sections" });
+  await nav.getByRole("button", { name: "Availability" }).click();
+  const add = page.getByRole("button", { name: "Add date exception" });
+  await add.click();
+  await add.click();
+  await page.getByRole("button", { name: "Save availability" }).click();
+  await expect(page.getByRole("alert")).toContainText(
+    /Exception 1 .*overlaps exception 2/,
+  );
+  await expect(page.getByLabel("From", { exact: true }).first()).toBeFocused();
+  await expect(page.getByLabel("From", { exact: true }).last()).toHaveAttribute(
+    "aria-invalid",
+    "true",
+  );
+  await page.getByRole("button", { name: "Remove exception" }).last().click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Add window for Monday" }),
+  ).toBeVisible();
+  await nav.getByRole("button", { name: "Links" }).click();
+  await expect(page.getByLabel("Share language")).toHaveValue("it");
+  await expect(
+    page.getByRole("link", { name: "Open invitation" }),
+  ).toHaveAttribute("href", /lang=it$/);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.getByRole("button", { name: "Copy URL" }).click();
+  await expect(page.getByRole("status")).toHaveText("URL copied.");
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByLabel("Invitation title").fill("Unsaved title");
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await nav.getByRole("button", { name: "Calendars" }).click();
+  await expect(page.getByLabel("Invitation title")).toHaveValue(
+    "Unsaved title",
+  );
+  page.once("dialog", (dialog) => dialog.accept());
+  await nav.getByRole("button", { name: "Agent access" }).click();
+  await expect(
+    page.getByRole("checkbox", { name: /guest contact details/ }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: /agent connection guide/ }),
+  ).toHaveAttribute("href", "/guides/mcp/");
+});
+
+test("homepage time illustration matches booking controls in both display modes", async ({
+  page,
+}) => {
+  for (const mode of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: mode });
+    await page.goto("/it/");
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.evaluate(() => document.fonts.ready);
+    await expect(
+      page.getByRole("link", { name: "Prova la demo" }),
+    ).toBeInViewport({ ratio: 1 });
+    await expect(
+      page.getByRole("link", { name: "Installa Overlap", exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+    const swatches = await page
+      .locator(".poster g[transform] rect")
+      .evaluateAll((nodes) =>
+        nodes.slice(0, 2).map((node) => getComputedStyle(node).fill),
+      );
+    await page.getByRole("link", { name: "Prova la demo" }).click();
+    const active = page.locator(".date-tabs button[aria-pressed=true]").first();
+    const slot = page.locator("[data-slot]").first();
+    await expect(active).toHaveCSS("border-bottom-color", swatches[0]);
+    await expect(slot).toHaveCSS("background-color", swatches[1]);
+  }
+});

@@ -1,0 +1,28 @@
+# Configuration and API v1
+
+The host object owns one revision and a validated configuration document. The Control Center, configuration files and MCP use the same link schema. An owner export contains schema version 1, the host and a bounded list of links identified by stable UUID. Calendar references are installation-local identifiers. Credentials, guest data, session tokens, management secrets and public share keys are excluded. Copy settings to another installation only after mapping its calendars.
+
+The editor loads a revision, validates the complete change and saves once. A stale revision yields HTTP 409. Reload and compare before reapplying. **Configuration** supports export, read-only validation and explicit atomic apply. Omitted links cannot be deleted from an existing installation. Disable them to preserve history. Duplicating copies settings into a disabled link with a fresh UUID and opaque sharing key. A slug labels an invitation and never grants access by itself.
+
+## Scheduling
+
+UTC milliseconds identify instants. Host weekly windows are arrays from Monday through Sunday, with minute pairs in 0–1440. End 1440 means local midnight. Overnight weekly windows split into two local-day segments. Adjacent and overlapping windows merge. Dated overrides use inclusive ISO local dates and non-overnight windows. An exact-date override wins over a range. Overlapping ranges at the same specificity are invalid. An empty set closes that day.
+
+A link can inherit host hours or restrict them. Host and link windows intersect after exceptions. Starts lie on a grid anchored to the beginning of each normalized intersection. Spring gaps disappear and fall folds produce distinct instants. The full buffered interval must fit one effective day segment. The default step is 15 minutes, notice 24 elapsed hours, horizon 30 host-local days, duration 30 minutes and buffers zero. The horizon is capped at 90 days. Guest timezone controls date pages and labels only.
+
+The host and link may independently cap count and meeting minutes per host-local day and ISO week. The whole meeting charges its starting period. Pending writes and verified meetings consume capacity. A move protects both disjoint envelopes and deduplicates the same logical booking within a period. Past appointments still count within the period. Cancellation releases capacity after verification. Pausing or disabling affects new creates and moves. A host timezone change is rejected while retained allocations or existing dated exceptions depend on the old timezone.
+
+## HTTP surfaces
+
+All JSON endpoints are under `/api/v1`. POSTs use `application/json` and the configured Origin. Cookie-authenticated mutations also use the session's `X-CSRF` value. Public input is bounded. Validation errors contain field paths, never submitted values.
+
+| Surface | Routes |
+| --- | --- |
+| Invitation | GET `/invites/{key}`, `/invites/{key}/slots?date=YYYY-MM-DD&zone=UTC` |
+| Create | POST `/draft` obtains a draft cookie and CSRF value. POST `/invites/{key}/book` with action, link ID, request UUID, expected revision, selected UTC start, guest details, challenge and explicit confirmation. |
+| Status | Use GET `/status?attempt=<create-request-uuid>` with the original draft cookie to recover that specific receipt. An authenticated selector with no matching create returns HTTP 404 with `status_unavailable`. Retry a lost create with its original request UUID. GET `/status` without a selector supports a draft with at most one booking. |
+| Guest management | POST `/manage/exchange` with the fragment secret. GET `/manage/status` or `/manage/slots`. POST `/manage/mutate` with kind move or cancel, booking ID, expected booking version, revision and fresh request UUID. |
+| Owner | POST `/login` then GET `/admin/state`. POST `/admin/tools/{tool}` uses the shared tool input. Owner-only private routes manage calendars, tokens, exports, backup and recovery. |
+| MCP | POST `/mcp` on the origin root with bearer authentication. |
+
+The operation input uses `kind` for the action and `confirmed: true` for explicit intent. Errors such as stale revisions or slot changes require fresh input. A pending result needs polling. Never generate a second request UUID to resolve an ambiguous write. A complete current contract is available in the typed schemas in `src/domain/config.ts`, `src/runtime/bookings.ts` and `src/mcp/tools.ts`.

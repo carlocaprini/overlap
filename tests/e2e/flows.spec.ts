@@ -1,0 +1,431 @@
+import { test, expect } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
+import { defaultLink } from "../../src/domain/config";
+
+test("localized public demo works without API traffic and supports reduced motion", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date("2027-01-04T07:00Z"));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+  const calls: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("/api/")) calls.push(r.url());
+  });
+  await page.goto("/?lang=it");
+  await expect(page.getByRole("link", { name: /Prova la demo/ })).toBeVisible();
+  expect(
+    (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+  ).toEqual([]);
+  await page.getByRole("link", { name: /Prova la demo/ }).click();
+  const firstSlot = Number(
+    await page.locator("[data-slot]").first().getAttribute("data-slot"),
+  );
+  await page.getByRole("button", { name: /Scegli il primo/ }).click();
+  await page.getByLabel("Nome", { exact: true }).fill("Demo Guest");
+  await page.getByLabel("Email", { exact: true }).fill("demo@example.invalid");
+  await page.getByRole("button", { name: "Conferma prenotazione" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Prenotazione confermata" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Sposta", exact: true }).click();
+  const nextSlot = page.locator("[data-slot]").first();
+  // A 30-minute meeting with ten minutes on each side needs 50 minutes
+  // between starts. The 15-minute grid advances to the next full hour.
+  await expect(nextSlot).toBeVisible();
+  await expect(nextSlot).toHaveAttribute(
+    "data-slot",
+    String(firstSlot + 60 * 60_000),
+  );
+  await page.getByRole("button", { name: /Scegli il primo/ }).click();
+  await page.getByRole("button", { name: "Conferma spostamento" }).click();
+  await page.getByRole("button", { name: "Annulla prenotazione" }).click();
+  await page.getByRole("button", { name: "Conferma annullamento" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Prenotazione annullata" }),
+  ).toBeVisible();
+  expect(calls).toEqual([]);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+});
+test("owner setup, crawler previews, real Worker booking, MCP scope, move and cancel", async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  const origin = baseURL!;
+  await page.goto("/admin");
+  await page
+    .getByLabel("Owner password")
+    .fill(process.env.OVERLAP_TEST_PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+  const req = page.request;
+  const state = async () => {
+    const r = await req.get("/api/v1/admin/state");
+    expect(r.status()).toBe(200);
+    return r.json();
+  };
+  let st = await state();
+  const post = async (path: string, data: unknown) => {
+    const r = await req.post("/api/v1/admin/" + path, {
+      data,
+      headers: { Origin: origin, "X-CSRF": st.csrf },
+    });
+    expect(r.status(), path + " " + (r.ok() ? "" : await r.text())).toBe(200);
+    return r.json();
+  };
+  const archive = await post("archive/export-start", {});
+  for (let page = 0; page < archive.pages; page++)
+    expect(
+      (await post("archive/export-page", { manifest: archive.manifest, page }))
+        .envelope,
+    ).toBeTruthy();
+  await post("archive/export-end", { manifest: archive.manifest });
+  await post("fixture", {});
+  st = await state();
+  await page.reload();
+  await page.getByRole("button", { name: "Links", exact: true }).click();
+  await page.getByRole("button", { name: "Create link", exact: true }).click();
+  await page.getByLabel("Invitation title").fill("Design consultation");
+  await page.getByRole("button", { name: "Save invitation" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Design consultation" }),
+  ).toBeVisible();
+  st = await state();
+  const file = await (await req.get("/api/v1/admin/export")).json();
+  expect(JSON.stringify(file)).not.toContain(st.links[0].key);
+  file.host.paused = false;
+  file.host.schedule.weekly = Array.from({ length: 7 }, () => [[480, 1080]]);
+  file.host.calendars.destination = st.health[0].sources[0].id;
+  const config = defaultLink();
+  config.slug = "demo";
+  config.notice = 0;
+  config.enabled = true;
+  config.text.en.title = "Design consultation";
+  config.text.it.title = "Consulenza";
+  config.theme.preset = "plum";
+  config.text.it.welcome = "Incontro in studio";
+  config.text.en.welcome = "Studio appointment";
+  config.text.it.description = "Ingresso dal cortile";
+  config.text.en.description = "Use the courtyard entrance";
+  file.links[0].config = config;
+  await post("config", { revision: st.revision, dry: true, file });
+  await post("config", { revision: st.revision, dry: false, file });
+  st = await state();
+  const share = "/b/" + st.links[0].key + "/demo";
+  const robots = await req.get("/robots.txt");
+  expect(robots.status()).toBe(200);
+  const policy = await robots.text();
+  expect(policy.match(/^User-agent:.+$/gim)).toEqual(["User-agent: *"]);
+  const blocked = [...policy.matchAll(/^Disallow:\s*(\/[^\s]*)\s*$/gim)].map(
+    (match) => match[1],
+  );
+  const permitted = (url: string) =>
+    !blocked.some((prefix) => new URL(url, origin).pathname.startsWith(prefix));
+  for (const route of [
+    "/admin",
+    "/api/v1/admin/state",
+    "/manage",
+    "/status",
+    "/mcp",
+  ])
+    expect(permitted(route)).toBe(false);
+  const crawlerGet = async (url: string) => {
+    expect(permitted(url)).toBe(true);
+    const response = await req.get(url);
+    expect(response.headers()["x-robots-tag"]).toContain("noindex");
+    return response;
+  };
+  const html = await (await crawlerGet(share + "?lang=it")).text();
+  const previewUrl = html
+    .match(/property="og:image" content="([^"]+)"/)![1]
+    .replaceAll("&amp;", "&");
+  expect((await crawlerGet(previewUrl)).headers()["content-type"]).toBe(
+    "image/png",
+  );
+  expect(html).toContain('property="og:title" content="Consulenza"');
+  expect(html).not.toContain("fixture");
+  const missing = await req.get("/b/unavailable?lang=it");
+  expect(await missing.text()).toContain(
+    'property="og:image" content="' + origin + '/project.png"',
+  );
+  expect(
+    (await req.get("/card/unavailable", { maxRedirects: 0 })).headers()
+      .location,
+  ).toBe(origin + "/project.png");
+  const img = await req.get(
+    "/card/" + st.links[0].key + "?lang=it&v=" + st.revision,
+  );
+  expect(img.headers()["content-type"]).toBe("image/png");
+  expect((await img.body()).subarray(1, 4).toString()).toBe("PNG");
+  const { secret } = await post("token", {
+    name: "Read links",
+    scopes: ["links:read"],
+    days: 1,
+  });
+  const { Client } = await import("@modelcontextprotocol/sdk/client");
+  const { StreamableHTTPClientTransport } =
+    await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
+  const client = new Client({ name: "fixture-client", version: "1" });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(origin + "/mcp"), {
+      requestInit: { headers: { Authorization: "Bearer " + secret } },
+    }),
+  );
+  const list = await client.listTools();
+  expect(list.tools.map((t) => t.name)).toContain("get_link_preview");
+  expect(list.tools.map((t) => t.name)).not.toContain("list_bookings");
+  const result = await client.callTool({
+    name: "get_booking_link",
+    arguments: { id: st.links[0].id },
+  });
+  expect(JSON.stringify(result.content)).toContain("Design consultation");
+  await client.close();
+  const ctx = await browser.newContext({ baseURL: origin, timezoneId: "UTC" }),
+    guest = await ctx.newPage();
+  await guest.goto(share + "?lang=en");
+  await guest.getByRole("button", { name: /Pick earliest time/ }).click();
+  await guest
+    .getByRole("combobox", { name: "Time zone", exact: true })
+    .fill("America/New_York");
+  await guest.getByLabel("Name", { exact: true }).fill("Sample Guest");
+  await guest
+    .getByLabel("Email", { exact: true })
+    .fill("sample@example.invalid");
+  await guest.route(
+    "**/book",
+    (r) => r.fulfill({ status: 409, json: { error: "slot_changed" } }),
+    { times: 1 },
+  );
+  await guest.getByRole("button", { name: "Confirm booking" }).click();
+  await expect(
+    guest.getByText("That time changed. Choose an available time again."),
+  ).toBeVisible();
+  await guest.getByRole("button", { name: /Pick earliest time/ }).click();
+  await expect(guest.getByLabel("Name", { exact: true })).toHaveValue(
+    "Sample Guest",
+  );
+  await expect(
+    guest.getByRole("heading", { name: "Your details" }),
+  ).toBeFocused();
+  await guest.getByRole("button", { name: "Change time" }).click();
+  await expect(guest.locator("[data-slot]:focus, h2:focus")).toHaveCount(1);
+  await guest.getByRole("button", { name: /Pick earliest time/ }).click();
+  await guest.getByRole("button", { name: "Confirm booking" }).click();
+  await expect(
+    guest.getByRole("heading", { name: "Booking confirmed" }),
+  ).toBeVisible();
+  const firstUrl = guest.url(),
+    firstManagement = await guest
+      .getByRole("link", { name: "Manage booking" })
+      .getAttribute("href");
+  await guest.getByRole("combobox", { name: "Language" }).selectOption("it");
+  const checkItalianReceipt = async () => {
+    await expect(guest.getByText(/ · America\/New_York$/)).toBeVisible();
+    await expect(guest.locator(".guest-shell")).toHaveAttribute(
+      "data-preset",
+      "plum",
+    );
+    await expect(
+      guest.getByRole("heading", { name: "Consulenza", exact: true }),
+    ).toBeVisible();
+    await expect(guest.locator(".wide-welcome")).toContainText(
+      "Incontro in studio",
+    );
+    await expect(guest.locator(".wide-welcome")).toContainText(
+      "Ingresso dal cortile",
+    );
+    await expect(guest.locator(".invite-panel")).not.toContainText(
+      "Studio appointment",
+    );
+  };
+  await checkItalianReceipt();
+  const nextFile = await (await req.get("/api/v1/admin/export")).json();
+  nextFile.links[0].config.text.it.title = "Nuova consulenza";
+  nextFile.links[0].config.theme.preset = "apricot";
+  await post("config", {
+    revision: (await state()).revision,
+    dry: false,
+    file: nextFile,
+  });
+  await guest.reload();
+  await checkItalianReceipt();
+  await guest.getByRole("link", { name: "Gestisci prenotazione" }).click();
+  await checkItalianReceipt();
+  await guest.goto(firstUrl);
+  const second = await ctx.newPage();
+  await second.goto(share + "?lang=en");
+  await second.getByRole("button", { name: /Pick earliest time/ }).click();
+  await second.getByLabel("Name", { exact: true }).fill("Another Guest");
+  await second
+    .getByLabel("Email", { exact: true })
+    .fill("another@example.invalid");
+  await second.getByRole("button", { name: "Confirm booking" }).click();
+  await expect(
+    second.getByRole("heading", { name: "Booking confirmed" }),
+  ).toBeVisible();
+  expect(second.url()).not.toBe(firstUrl);
+  const secondManagement = await second
+    .getByRole("link", { name: "Manage booking" })
+    .getAttribute("href");
+  expect(secondManagement).not.toBe(firstManagement);
+  await guest.reload();
+  await expect(
+    guest.getByRole("link", { name: "Manage booking" }),
+  ).toHaveAttribute("href", firstManagement!);
+  await guest.getByRole("link", { name: "Manage booking" }).click();
+  await expect(guest.getByRole("button", { name: "Reschedule" })).toBeVisible();
+  expect(new URL(guest.url()).hash).toBe("");
+  await guest.getByRole("button", { name: "Reschedule" }).click();
+  await guest.getByRole("button", { name: /Pick earliest time/ }).click();
+  await expect(guest.getByText("Current time", { exact: true })).toBeVisible();
+  await expect(guest.getByText(/Proposed time/)).toBeVisible();
+  await guest.route(
+    "**/manage/mutate*",
+    (r) => r.fulfill({ status: 409, json: { error: "slot_changed" } }),
+    { times: 1 },
+  );
+  await guest.getByRole("button", { name: "Confirm reschedule" }).click();
+  await expect(
+    guest.getByText("That time changed. Choose an available time again."),
+  ).toBeVisible();
+  await guest.getByRole("button", { name: /Pick earliest time/ }).click();
+  let moveWrites = 0;
+  guest.on("request", (r) => {
+    if (
+      r.url().includes("/manage/mutate") &&
+      r.method() === "POST" &&
+      r.postDataJSON().kind === "move"
+    )
+      moveWrites++;
+  });
+  await guest.route(
+    "**/manage/mutate*",
+    async (r) => {
+      const committed = await r.fetch();
+      expect((await committed.json()).phase).toBe("done");
+      return r.abort("failed");
+    },
+    { times: 1 },
+  );
+  await guest.getByRole("button", { name: "Confirm reschedule" }).click();
+  const retryMove = guest.getByRole("button", { name: "Retry", exact: true });
+  await expect(retryMove).toBeVisible();
+  await guest.route("**/manage/status*", (r) => r.abort("failed"), {
+    times: 1,
+  });
+  await retryMove.click();
+  await expect(retryMove).toBeEnabled();
+  await retryMove.click();
+  expect(moveWrites).toBe(1);
+  await expect(
+    guest.getByRole("button", { name: "Confirm reschedule" }),
+  ).toHaveCount(0);
+  await expect(
+    guest.getByRole("button", { name: "Cancel booking" }),
+  ).toBeVisible();
+  // The write response can also arrive before a separate receipt read fails.
+  await guest.getByRole("button", { name: "Reschedule" }).click();
+  await guest.getByRole("button", { name: /Pick earliest time/ }).click();
+  await guest.route("**/manage/status*", (r) => r.abort("failed"), {
+    times: 1,
+  });
+  await guest.getByRole("button", { name: "Confirm reschedule" }).click();
+  await expect(retryMove).toBeVisible();
+  expect(moveWrites).toBe(2);
+  await retryMove.click();
+  await expect(
+    guest.getByRole("button", { name: "Cancel booking" }),
+  ).toBeVisible();
+  expect(moveWrites).toBe(2);
+  await guest.getByRole("button", { name: "Cancel booking" }).click();
+  const cancellation = guest.waitForRequest(
+    (r) => r.url().includes("/manage/mutate") && r.method() === "POST",
+  );
+  await guest.getByRole("button", { name: "Confirm cancellation" }).click();
+  await expect(
+    guest.getByRole("heading", { name: "Booking cancelled" }),
+  ).toBeVisible();
+  const sent = await cancellation,
+    payload = sent.postDataJSON(),
+    cancelHeaders = { Origin: origin, "X-CSRF": sent.headers()["x-csrf"] };
+  const replay = await ctx.request.post(sent.url(), {
+    headers: cancelHeaders,
+    data: payload,
+  });
+  expect(replay.status()).toBe(200);
+  expect((await replay.json()).phase).toBe("done");
+  expect(
+    (
+      await ctx.request.post(sent.url(), {
+        headers: cancelHeaders,
+        data: { ...payload, request: crypto.randomUUID() },
+      })
+    ).status(),
+  ).toBe(401);
+  await ctx.close();
+});
+
+test("owner cancellation reports confirmed, rejected and pending outcomes", async ({
+  page,
+}) => {
+  await page.goto("/admin");
+  await page
+    .getByLabel("Owner password")
+    .fill(process.env.OVERLAP_TEST_PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  let phase = "failed",
+    cancelled = false,
+    removed = false;
+  page.on("dialog", (d) => d.accept());
+  await page.route("**/api/v1/admin/tools/list_bookings", (r) =>
+    r.fulfill({
+      json: [
+        {
+          id: "sample",
+          start: Date.now() + 86400000,
+          state: cancelled ? "cancelled" : "confirmed",
+          duration: 30,
+          presentation: { title: "Scheduled meeting" },
+          guest: removed
+            ? {}
+            : { name: "Sample", email: "sample@example.invalid", zone: "UTC" },
+          destination: "fixture",
+        },
+      ],
+    }),
+  );
+  await page.route("**/api/v1/admin/tools/cancel_booking", (r) => {
+    cancelled = phase === "done";
+    return r.fulfill({ json: { phase } });
+  });
+  await page.route("**/api/v1/admin/redact", (r) => {
+    removed = true;
+    return r.fulfill({ json: { ok: true } });
+  });
+  await page.getByRole("button", { name: "Bookings", exact: true }).click();
+  await page.getByRole("button", { name: /Scheduled meeting/ }).click();
+  const cancel = page.getByRole("button", { name: "Cancel appointment" });
+  await cancel.click();
+  await expect(
+    page.getByText(
+      /Cancellation failed. The last verified appointment remains in place/,
+    ),
+  ).toBeVisible();
+  phase = "intent";
+  await cancel.click();
+  await expect(
+    page.getByText("Cancellation is awaiting provider verification."),
+  ).toBeVisible();
+  phase = "done";
+  await cancel.click();
+  await expect(page.getByText("Appointment cancelled.")).toBeVisible();
+  const remove = page.getByRole("button", { name: "Remove guest data" });
+  await remove.click();
+  await expect(page.getByText("Guest data removed.")).toBeVisible();
+  await expect(remove).toHaveCount(0);
+});

@@ -1,0 +1,408 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+// @ts-expect-error The release guard is a standalone Node module used before installing packages.
+import { verifyAuthority } from "../scripts/publish.mjs";
+const sha = "a".repeat(40),
+  repo = "example/overlap",
+  version = "0.1.0",
+  env = {
+    CANDIDATE: sha,
+    GITHUB_REPOSITORY: repo,
+    GITHUB_SHA: sha,
+    GITHUB_REF: "refs/heads/main",
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_ACTOR: "owner",
+    GITHUB_REPOSITORY_OWNER: "owner",
+    GITHUB_TRIGGERING_ACTOR: "owner",
+  };
+const pr = {
+  merged: true,
+  base: { ref: "main", repo: { full_name: repo } },
+  head: { ref: "changeset-release/main", repo: { full_name: repo } },
+  merge_commit_sha: sha,
+  merged_by: { login: "owner" },
+  title: "Release v" + version,
+};
+const issue = {
+  user: { login: "owner" },
+  state: "closed",
+  body: "Verified release candidate " + sha,
+};
+test("publication requires the exact owner-verified version merge, branch tip and evidence", () => {
+  verifyAuthority(env, pr, issue, sha, sha, version);
+  for (const changed of [
+    { GITHUB_EVENT_NAME: "push" },
+    { GITHUB_REF: "refs/heads/feature" },
+    { GITHUB_SHA: "b".repeat(40) },
+    { GITHUB_TRIGGERING_ACTOR: "different" },
+  ])
+    assert.throws(() =>
+      verifyAuthority({ ...env, ...changed }, pr, issue, sha, sha, version),
+    );
+  for (const changed of [
+    { merged: false },
+    { head: { ...pr.head, ref: "feature" } },
+    { head: { ...pr.head, repo: { full_name: "other/overlap" } } },
+    { merged_by: { login: "another" } },
+  ])
+    assert.throws(() =>
+      verifyAuthority(env, { ...pr, ...changed }, issue, sha, sha, version),
+    );
+  assert.throws(() =>
+    verifyAuthority(env, pr, { ...issue, state: "open" }, sha, sha, version),
+  );
+  assert.throws(() =>
+    verifyAuthority(env, pr, issue, sha, "b".repeat(40), version),
+  );
+});
+test("publication rejects mixed or incomplete active deployment evidence", async () => {
+  // @ts-expect-error The guard runs with Node before dependency installation.
+  const { activeVersion } = await import("../scripts/publish.mjs");
+  assert.equal(activeVersion([]), null);
+  assert.equal(
+    activeVersion([{ versions: [{ version_id: "fixture", percentage: 100 }] }]),
+    "fixture",
+  );
+  assert.throws(() =>
+    activeVersion([
+      {
+        versions: [
+          { version_id: "a", percentage: 50 },
+          { version_id: "b", percentage: 50 },
+        ],
+      },
+    ]),
+  );
+  assert.throws(() => activeVersion({}));
+});
+
+test("self-host runtime and static configuration use the chosen origin on installation and repeat upgrade", async () => {
+  // @ts-expect-error Shared build configuration is a standalone Node module.
+  const { installationConfig } = await import("../scripts/install-config.mjs");
+  const { readFileSync } = await import("node:fs"),
+    template = JSON.parse(readFileSync("wrangler.json", "utf8"));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const config = installationConfig(
+      template,
+      "https://calendar.example.invalid",
+      "meeting-fixture",
+    );
+    assert.equal(config.vars.PUBLIC_ORIGIN, "https://calendar.example.invalid");
+    assert.equal(config.name, "meeting-fixture");
+    assert.equal(config.keep_vars, true);
+    assert.deepEqual(config.durable_objects, template.durable_objects);
+  }
+  assert.throws(() =>
+    installationConfig(template, "http://localhost:8787", "test"),
+  );
+});
+test("publication probes the configured origin and rejects incomplete readiness", async (t) => {
+  // @ts-expect-error Release verification runs directly as an ES module.
+  const { checkInstallation } = await import("../scripts/publish.mjs");
+  const origin = "https://installation.example.invalid",
+    paths: string[] = [];
+  let ready = true;
+  t.mock.method(globalThis, "fetch", async (raw: string, init: RequestInit) => {
+    const u = new URL(raw);
+    assert.equal(u.origin, origin);
+    assert.equal(init.method ?? "GET", "GET");
+    paths.push(u.pathname);
+    if (u.pathname === "/api/v1/readiness") {
+      assert.equal(
+        new Headers(init.headers).get("Authorization"),
+        "Bearer sample",
+      );
+      return Response.json({ ready, schema: 3 });
+    }
+    if (u.pathname === "/api/v1/admin/state")
+      return new Response(null, { status: 401 });
+    assert.equal(u.pathname, "/");
+    return new Response("Overlap");
+  });
+  await checkInstallation(origin, "sample");
+  assert.deepEqual(paths, ["/api/v1/readiness", "/", "/api/v1/admin/state"]);
+  ready = false;
+  await assert.rejects(checkInstallation(origin, "sample"), /readiness/);
+});
+
+test("publication resumes only the exact tested upload and refuses inherited release labels", async (t) => {
+  // @ts-expect-error Release verification runs directly as an ES module.
+  const { publish } = await import("../scripts/publish.mjs");
+  const {
+    mkdtempSync,
+    mkdirSync,
+    writeFileSync,
+    readFileSync,
+    existsSync,
+    statSync,
+    rmSync,
+  } = await import("node:fs");
+  const { tmpdir } = await import("node:os"),
+    { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "overlap-publisher-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, ".build"));
+  mkdirSync(join(root, "dist"));
+  writeFileSync(join(root, ".build/worker.js"), "tested worker");
+  writeFileSync(join(root, "dist/index.html"), "Overlap");
+  writeFileSync(join(root, "package.json"), JSON.stringify({ version }));
+  writeFileSync(join(root, "wrangler.json"), "{}");
+  const origin = "https://publish.example.invalid",
+    worker = "scheduler",
+    upload = crypto.randomUUID();
+  let active: string | null = null,
+    main = sha,
+    compare = "ahead",
+    interruptRelease = true,
+    failReceipt = true,
+    uploadMarker = "",
+    ready = false,
+    uploads = 0,
+    tags = 0,
+    releases = 0;
+  const { random, validSetup } = await import("../src/runtime/security");
+  const credentials = {
+    OWNER_VERIFIER: "scrypt1." + random().slice(0, 22) + "." + random(),
+    CREDENTIAL_KEY: random(),
+    CAPABILITY_KEY: random(),
+    GOOGLE_CLIENT_ID: "sample-id",
+    GOOGLE_CLIENT_SECRET: random(),
+    TURNSTILE_SITE_KEY: "sample-key",
+    TURNSTILE_SECRET: random(),
+  };
+  const secrets = JSON.stringify(credentials);
+  let missingStatus = 404,
+    missingCode = 10090;
+  const missingCodes = new Set<number>();
+  let privatePath = "",
+    installedToken = "";
+  const comments: { user: { id: number; type: string }; body: string }[] = [];
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (raw: string, init?: RequestInit) => {
+      const u = new URL(raw);
+      if (
+        !active &&
+        u.hostname === "api.cloudflare.com" &&
+        (u.pathname.endsWith("/deployments") ||
+          u.pathname.endsWith("/versions"))
+      ) {
+        const code =
+          u.pathname.endsWith("/versions") && missingCode === 10090
+            ? 10007
+            : missingCode;
+        missingCodes.add(code);
+        return Response.json(
+          { success: false, errors: [{ code }] },
+          { status: missingStatus },
+        );
+      }
+      if (
+        u.hostname === "api.cloudflare.com" &&
+        u.pathname.endsWith("/deployments")
+      )
+        return Response.json({
+          success: true,
+          result: {
+            deployments: active
+              ? [{ versions: [{ version_id: active, percentage: 100 }] }]
+              : [],
+          },
+        });
+      if (
+        u.hostname === "api.cloudflare.com" &&
+        u.pathname.endsWith("/versions")
+      )
+        return Response.json({ success: true, result: { items: [] } });
+      if (
+        u.hostname === "api.cloudflare.com" &&
+        u.pathname.includes("/versions/")
+      )
+        return Response.json({
+          success: true,
+          result: {
+            id: active,
+            number: active === upload ? 1 : 2,
+            annotations: { "workers/tag": uploadMarker },
+          },
+        });
+      assert.equal(u.origin, origin);
+      if (u.pathname === "/api/v1/version")
+        return Response.json({ commit: sha, version, deployment: active });
+      if (u.pathname === "/api/v1/readiness") {
+        const expected = new Headers(init?.headers).get("Authorization");
+        if (!installedToken || expected !== "Bearer " + installedToken)
+          return new Response(null, { status: 401 });
+        return Response.json({ ready, schema: 3 });
+      }
+      if (u.pathname === "/api/v1/admin/state")
+        return new Response(null, { status: 401 });
+      assert.equal(u.pathname, "/");
+      return new Response("Overlap");
+    },
+  );
+  const run = (
+    bin: string,
+    args: string[],
+    extra: Record<string, string> = {},
+  ) => {
+    if (bin === "git") return sha;
+    if (bin.endsWith("/wrangler")) {
+      assert.ok(args.includes("--secrets-file"));
+      privatePath = args[args.indexOf("--secrets-file") + 1];
+      assert.equal(statSync(privatePath).mode & 0o777, 0o600);
+      const installed = JSON.parse(readFileSync(privatePath, "utf8"));
+      assert.deepEqual(installed, {
+        ...credentials,
+        READINESS_TOKEN: "sample",
+      });
+      assert.ok(validSetup(installed));
+      installedToken = installed.READINESS_TOKEN;
+      uploadMarker = args[args.indexOf("--tag") + 1];
+      active = upload;
+      uploads++;
+      writeFileSync(
+        extra.WRANGLER_OUTPUT_FILE_PATH,
+        JSON.stringify({
+          type: "deploy",
+          version: 1,
+          worker_name: worker,
+          version_id: upload,
+        }) + "\n",
+      );
+      return "";
+    }
+    assert.equal(bin, "gh");
+    const path = args.find((v) => v.startsWith("repos/")) ?? "";
+    if (path.endsWith("pulls/7")) return JSON.stringify(pr);
+    if (path.endsWith("issues/8")) return JSON.stringify(issue);
+    if (path.endsWith("branches/main"))
+      return JSON.stringify({ commit: { sha: main } });
+    if (path.includes("/compare/")) return JSON.stringify({ status: compare });
+    if (path.includes("/matching-refs/"))
+      return JSON.stringify(
+        tags
+          ? [{ ref: "refs/tags/v" + version, object: { type: "commit", sha } }]
+          : [],
+      );
+    if (path.includes("/comments?")) return JSON.stringify([comments]);
+    if (path.endsWith("/comments")) {
+      if (
+        failReceipt &&
+        args.at(-1)?.startsWith("body=Verified Worker upload ")
+      )
+        throw Error("receipt unavailable");
+      comments.push({
+        user: { id: 41898282, type: "Bot" },
+        body: args.at(-1)!.slice(5),
+      });
+      return "{}";
+    }
+    if (path.endsWith("/git/refs")) {
+      tags++;
+      return "{}";
+    }
+    if (path.includes("/git/ref/tags/"))
+      return JSON.stringify({ object: { type: "commit", sha } });
+    if (path.endsWith("/releases?per_page=100"))
+      return JSON.stringify([
+        [],
+        releases ? [{ tag_name: "v" + version, draft: false }] : [],
+      ]);
+    if (args[0] === "release" && args[1] === "create") {
+      if (interruptRelease) throw Error("release interrupted");
+      releases++;
+      return "";
+    }
+    if (args[0] === "release" && args[1] === "view")
+      return JSON.stringify({ isDraft: false, tagName: "v" + version });
+    throw Error("Unexpected command");
+  };
+  const attempt = (workflowSha = sha, firstBindings = secrets) =>
+    publish({
+      env: {
+        ...env,
+        GITHUB_SHA: workflowSha,
+        VERSION_PR: "7",
+        EVIDENCE: "8",
+        PUBLIC_ORIGIN: origin,
+        WORKER_NAME: worker,
+        PREVIOUS_VERSION: "first",
+        FIRST_INSTALL_BINDINGS: firstBindings,
+        CLOUDFLARE_ACCOUNT_ID: "f".repeat(32),
+        READINESS_TOKEN: "sample",
+      },
+      mode: "publish",
+      root,
+      run,
+    });
+  for (const [status, code] of [
+    [404, 12345],
+    [403, 10090],
+  ]) {
+    missingStatus = status;
+    missingCode = code;
+    await assert.rejects(attempt(), /Cannot verify Cloudflare version state/);
+    assert.deepEqual([uploads, tags, releases], [0, 0, 0]);
+  }
+  missingStatus = 404;
+  missingCode = 10090;
+  for (const invalid of [
+    "",
+    "{}",
+    JSON.stringify({
+      ...credentials,
+      CAPABILITY_KEY: credentials.CREDENTIAL_KEY,
+    }),
+  ])
+    await assert.rejects(attempt(sha, invalid), /first-install bindings/);
+  assert.equal(uploads, 0);
+  assert.equal(comments.length, 0);
+  await assert.rejects(attempt(), /receipt unavailable/);
+  assert.equal(existsSync(privatePath), false);
+  assert.ok(missingCodes.has(10007) && missingCodes.has(10090));
+  assert.equal(comments.length, 1);
+  assert.equal(uploads, 1);
+  main = "b".repeat(40);
+  failReceipt = false;
+  active = crypto.randomUUID();
+  await assert.rejects(attempt(main), /proven active upload/);
+  active = upload;
+  await assert.rejects(attempt(main), /readiness/);
+  assert.equal(uploads, 1);
+  assert.equal(comments.length, 2);
+  main = sha;
+  assert.equal(tags, 0);
+  ready = true;
+  active = crypto.randomUUID();
+  await assert.rejects(attempt(), /Previous deployment changed/);
+  active = upload;
+  writeFileSync(join(root, "dist/index.html"), "different build");
+  await assert.rejects(attempt(), /Previous deployment changed/);
+  assert.equal(uploads, 1);
+  assert.equal(releases, 0);
+  assert.equal(tags, 0);
+  writeFileSync(join(root, "dist/index.html"), "Overlap");
+  main = "b".repeat(40);
+  active = crypto.randomUUID();
+  await assert.rejects(attempt(), /proven active upload/);
+  assert.equal(tags, 0);
+  assert.equal(uploads, 1);
+  active = upload;
+  await assert.rejects(attempt(), /release interrupted/);
+  assert.equal(tags, 1);
+  main = "b".repeat(40);
+  interruptRelease = false;
+  active = crypto.randomUUID();
+  await assert.rejects(attempt(), /proven active upload/);
+  active = upload;
+  compare = "diverged";
+  await assert.rejects(attempt(), /reachable main ancestor/);
+  compare = "ahead";
+  await attempt();
+  await attempt(main);
+  assert.equal(uploads, 1);
+  assert.equal(releases, 1);
+  assert.equal(tags, 1);
+});

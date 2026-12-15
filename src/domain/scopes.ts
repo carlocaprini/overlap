@@ -1,0 +1,14 @@
+export const scopes = [
+  "links:read",
+  "links:write",
+  "availability:read",
+  "availability:write",
+  "bookings:read",
+  "bookings:cancel",
+  "integrations:read",
+  "calendars:read",
+  "calendars:write",
+  "settings:read",
+  "settings:write",
+] as const;
+export type Scope = (typeof scopes)[number];

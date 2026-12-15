@@ -1,0 +1,6 @@
+User-agent: *
+Disallow: /admin
+Disallow: /api/
+Disallow: /manage
+Disallow: /status
+Disallow: /mcp
