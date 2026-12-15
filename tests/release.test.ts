@@ -95,6 +95,31 @@ test("self-host runtime and static configuration use the chosen origin on instal
   assert.throws(() =>
     installationConfig(template, "http://localhost:8787", "test"),
   );
+  const configure = (url: string, zone: string) =>
+    installationConfig(template, url, "meeting-fixture", {}, zone);
+  for (const host of ["example.invalid", "calendar.example.invalid"]) {
+    const config = configure("https://" + host, "example.invalid");
+    assert.deepEqual(config.routes, [
+      {
+        pattern: host,
+        custom_domain: true,
+        zone_name: "example.invalid",
+        previews_enabled: false,
+      },
+    ]);
+    assert.equal(config.workers_dev, false);
+    assert.equal(config.preview_urls, false);
+  }
+  const standard = configure("https://meeting.account.workers.dev", "");
+  assert.equal(standard.routes, undefined);
+  assert.equal(standard.workers_dev, undefined);
+  for (const [url, zone] of [
+    ["https://notexample.invalid", "example.invalid"],
+    ["https://calendar.example.invalid:8443", "example.invalid"],
+    ["https://calendar.example.invalid", "*.example.invalid"],
+    ["https://meeting.account.workers.dev", "account.workers.dev"],
+  ])
+    assert.throws(() => configure(url, zone), /CUSTOM_DOMAIN_ZONE/);
 });
 test("publication probes the configured origin and rejects incomplete readiness", async (t) => {
   // @ts-expect-error Release verification runs directly as an ES module.
@@ -157,6 +182,9 @@ test("publication resumes only the exact tested upload and refuses inherited rel
     failReceipt = true,
     uploadMarker = "",
     ready = false,
+    previews = false,
+    extraRoute = false,
+    occupiedHostname = false,
     uploads = 0,
     tags = 0,
     releases = 0;
@@ -182,6 +210,77 @@ test("publication resumes only the exact tested upload and refuses inherited rel
     "fetch",
     async (raw: string, init?: RequestInit) => {
       const u = new URL(raw);
+      if (
+        u.hostname === "api.cloudflare.com" &&
+        u.pathname.endsWith("/zones")
+      ) {
+        assert.equal(u.searchParams.get("name"), "example.invalid");
+        return Response.json({
+          success: true,
+          result: [
+            {
+              id: "1".repeat(32),
+              status: "active",
+              name: "example.invalid",
+              account: { id: "f".repeat(32) },
+            },
+          ],
+        });
+      }
+      if (
+        u.hostname === "api.cloudflare.com" &&
+        u.pathname.endsWith("/dns_records")
+      ) {
+        assert.equal(u.searchParams.get("name"), new URL(origin).hostname);
+        return Response.json({
+          success: true,
+          result: occupiedHostname ? [{ type: "CNAME" }] : [],
+        });
+      }
+      if (
+        u.hostname === "api.cloudflare.com" &&
+        u.pathname.endsWith("/routes")
+      ) {
+        assert.ok(
+          u.pathname.endsWith(
+            "/services/" + worker + "/environments/production/routes",
+          ),
+        );
+        return Response.json({
+          success: true,
+          result: extraRoute ? [{ pattern: "other.example.invalid/*" }] : [],
+        });
+      }
+      if (
+        u.hostname === "api.cloudflare.com" &&
+        u.pathname.endsWith("/domains")
+      ) {
+        if (u.searchParams.get("hostname") === new URL(origin).hostname)
+          return Response.json({ success: true, result: [] });
+        assert.equal(u.searchParams.get("service"), worker);
+        assert.equal(u.searchParams.get("environment"), "production");
+        return Response.json({
+          success: true,
+          result: [
+            {
+              hostname: new URL(origin).hostname,
+              zone_name: "example.invalid",
+              service: worker,
+              environment: "production",
+              enabled: true,
+              previews_enabled: false,
+            },
+          ],
+        });
+      }
+      if (
+        u.hostname === "api.cloudflare.com" &&
+        u.pathname.endsWith("/subdomain")
+      )
+        return Response.json({
+          success: true,
+          result: { enabled: false, previews_enabled: previews },
+        });
       if (
         !active &&
         u.hostname === "api.cloudflare.com" &&
@@ -249,6 +348,12 @@ test("publication resumes only the exact tested upload and refuses inherited rel
   ) => {
     if (bin === "git") return sha;
     if (bin.endsWith("/wrangler")) {
+      const config = JSON.parse(
+        readFileSync(join(root, ".build/publish.json"), "utf8"),
+      );
+      assert.equal(config.routes[0].pattern, new URL(origin).hostname);
+      assert.equal(config.routes[0].custom_domain, true);
+      assert.equal(config.workers_dev, false);
       assert.ok(args.includes("--secrets-file"));
       privatePath = args[args.indexOf("--secrets-file") + 1];
       assert.equal(statSync(privatePath).mode & 0o777, 0o600);
@@ -319,7 +424,11 @@ test("publication resumes only the exact tested upload and refuses inherited rel
       return JSON.stringify({ isDraft: false, tagName: "v" + version });
     throw Error("Unexpected command");
   };
-  const attempt = (workflowSha = sha, firstBindings = secrets) =>
+  const attempt = (
+    workflowSha = sha,
+    firstBindings = secrets,
+    zone = "example.invalid",
+  ) =>
     publish({
       env: {
         ...env,
@@ -328,6 +437,7 @@ test("publication resumes only the exact tested upload and refuses inherited rel
         EVIDENCE: "8",
         PUBLIC_ORIGIN: origin,
         WORKER_NAME: worker,
+        CUSTOM_DOMAIN_ZONE: zone,
         PREVIOUS_VERSION: "first",
         FIRST_INSTALL_BINDINGS: firstBindings,
         CLOUDFLARE_ACCOUNT_ID: "f".repeat(32),
@@ -337,6 +447,7 @@ test("publication resumes only the exact tested upload and refuses inherited rel
       root,
       run,
     });
+  await assert.rejects(attempt(sha, secrets, ""), /Set CUSTOM_DOMAIN_ZONE/);
   for (const [status, code] of [
     [404, 12345],
     [403, 10090],
@@ -359,6 +470,11 @@ test("publication resumes only the exact tested upload and refuses inherited rel
     await assert.rejects(attempt(sha, invalid), /first-install bindings/);
   assert.equal(uploads, 0);
   assert.equal(comments.length, 0);
+  occupiedHostname = true;
+  await assert.rejects(attempt(), /unused custom hostname/);
+  assert.equal(uploads, 0);
+  assert.equal(comments.length, 0);
+  occupiedHostname = false;
   await assert.rejects(attempt(), /receipt unavailable/);
   assert.equal(existsSync(privatePath), false);
   assert.ok(missingCodes.has(10007) && missingCodes.has(10090));
@@ -375,6 +491,14 @@ test("publication resumes only the exact tested upload and refuses inherited rel
   main = sha;
   assert.equal(tags, 0);
   ready = true;
+  previews = true;
+  await assert.rejects(attempt(), /Single-domain routing/);
+  assert.equal(tags, 0);
+  previews = false;
+  extraRoute = true;
+  await assert.rejects(attempt(), /Unexpected Worker route/);
+  assert.equal(tags, 0);
+  extraRoute = false;
   active = crypto.randomUUID();
   await assert.rejects(attempt(), /Previous deployment changed/);
   active = upload;

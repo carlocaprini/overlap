@@ -36,6 +36,7 @@ jobs:
       WRANGLER_SEND_METRICS: "false"
       PUBLIC_ORIGIN: ${{ vars.PUBLIC_ORIGIN }}
       WORKER_NAME: ${{ vars.WORKER_NAME }}
+      CUSTOM_DOMAIN_ZONE: ${{ vars.CUSTOM_DOMAIN_ZONE }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:

@@ -234,6 +234,8 @@ export async function publish({
     !env.WORKER_NAME?.match(/^[a-z0-9-]+$/)
   )
     throw Error("Invalid production bindings");
+  if (!env.CUSTOM_DOMAIN_ZONE && !configured.hostname.endsWith(".workers.dev"))
+    throw Error("Set CUSTOM_DOMAIN_ZONE for a protected custom-domain release");
   const endpoint = origin + "/api/v1/version",
     readActive = async () => {
       const r = await fetch(endpoint, {
@@ -246,16 +248,10 @@ export async function publish({
       return data;
     };
   const desired = { commit: sha, version: pkg.version };
-  const providerResource = async (path) => {
+  const cloudflare = async (path) => {
     if (!/^[a-f0-9]{32}$/.test(env.CLOUDFLARE_ACCOUNT_ID || ""))
       throw Error("Invalid Cloudflare account");
-    const u =
-      "https://api.cloudflare.com/client/v4/accounts/" +
-      env.CLOUDFLARE_ACCOUNT_ID +
-      "/workers/scripts/" +
-      env.WORKER_NAME +
-      "/" +
-      path;
+    const u = "https://api.cloudflare.com/client/v4/" + path;
     const response = await fetch(u, {
       headers: { Authorization: "Bearer " + env.CLOUDFLARE_API_TOKEN },
       redirect: "error",
@@ -274,9 +270,74 @@ export async function publish({
       throw Error("Cannot verify Cloudflare version state");
     return data;
   };
+  const providerResource = (
+    path,
+    collection = "scripts/" + env.WORKER_NAME + "/",
+  ) =>
+    cloudflare(
+      "accounts/" + env.CLOUDFLARE_ACCOUNT_ID + "/workers/" + collection + path,
+    );
+  const requireUnusedHostname = async () => {
+    const zones = await cloudflare(
+      "zones?" +
+        new URLSearchParams({
+          name: env.CUSTOM_DOMAIN_ZONE,
+          "account.id": env.CLOUDFLARE_ACCOUNT_ID,
+        }),
+    );
+    const zone = zones?.result?.[0];
+    if (
+      zones?.result?.length !== 1 ||
+      zone.name !== env.CUSTOM_DOMAIN_ZONE ||
+      zone.account?.id !== env.CLOUDFLARE_ACCOUNT_ID ||
+      zone.status !== "active" ||
+      !/^[a-f0-9]{32}$/.test(zone.id)
+    )
+      throw Error("Cannot verify custom domain zone");
+    const records = await cloudflare(
+      "zones/" +
+        zone.id +
+        "/dns_records?" +
+        new URLSearchParams({ name: configured.hostname }),
+    );
+    const domains = await providerResource(
+      "domains?" + new URLSearchParams({ hostname: configured.hostname }),
+      "",
+    );
+    if (records?.result?.length !== 0 || domains?.result?.length !== 0)
+      throw Error("First install requires an unused custom hostname");
+  };
   const deployed = async () => {
     const data = await providerResource("deployments");
     return data ? activeVersion(data.result.deployments) : null;
+  };
+  const customDomain = async () => {
+    const query = new URLSearchParams({
+      service: env.WORKER_NAME,
+      environment: "production",
+    });
+    const domains = await providerResource("domains?" + query, "");
+    const routes = await providerResource(
+      "routes?show_zonename=true",
+      "services/" + env.WORKER_NAME + "/environments/production/",
+    );
+    if (
+      !Array.isArray(routes?.result) ||
+      routes.result.length ||
+      (routes.result_info?.total_count ?? 0) !== 0
+    )
+      throw Error("Unexpected Worker route on the single-domain installation");
+    const [domain] = domains?.result ?? [];
+    if (
+      domains?.result?.length !== 1 ||
+      (domains.result_info?.total_count ?? 1) !== 1 ||
+      domain.hostname !== configured.hostname ||
+      domain.zone_name !== env.CUSTOM_DOMAIN_ZONE ||
+      domain.service !== env.WORKER_NAME ||
+      domain.environment !== "production"
+    )
+      throw Error("Expected the configured Worker custom domain");
+    return domain;
   };
   const nextVersionNumber = async () => {
     let highest = 0;
@@ -304,6 +365,7 @@ export async function publish({
   };
   const artifact = artifactDigest(root),
     target = [origin, env.CLOUDFLARE_ACCOUNT_ID, env.WORKER_NAME];
+  if (env.CUSTOM_DOMAIN_ZONE) target.push(env.CUSTOM_DOMAIN_ZONE);
   const proofFor = (id) => uploadProof(target, sha, artifact, id);
   // Commit to a one-use tag and the next immutable provider version number
   // before activation. A later upload that copies the tag has a different number.
@@ -345,6 +407,7 @@ export async function publish({
     if (!receipts().includes(body)) throw Error("Upload proof readback failed");
   };
   const before = await deployed();
+  if (before && env.CUSTOM_DOMAIN_ZONE) await customDomain();
   let active = before ? await readActive() : null;
   if (before && active?.deployment !== before)
     throw Error("Origin and Worker deployment disagree");
@@ -390,6 +453,7 @@ export async function publish({
       origin,
       env.WORKER_NAME,
       { RELEASE_COMMIT: sha, RELEASE_VERSION: pkg.version },
+      env.CUSTOM_DOMAIN_ZONE,
     );
     writeFileSync(resolve(root, ".build/publish.json"), JSON.stringify(config));
     if (verify()) throw Error("Main advanced before upload");
@@ -398,6 +462,7 @@ export async function publish({
       "result.jsonl",
     );
     const marker = randomUUID();
+    if (!before && env.CUSTOM_DOMAIN_ZONE) await requireUnusedHostname();
     record(intentFor(await nextVersionNumber(), marker));
     if (verify()) throw Error("Main advanced before upload");
     if ((await deployed()) !== before)
@@ -446,6 +511,17 @@ export async function publish({
     active.deployment !== (await deployed())
   )
     throw Error("Deployment readback failed");
+  if (env.CUSTOM_DOMAIN_ZONE) {
+    const domain = await customDomain();
+    const subdomain = (await providerResource("subdomain"))?.result;
+    if (
+      domain.enabled !== true ||
+      domain.previews_enabled !== false ||
+      subdomain?.enabled !== false ||
+      subdomain.previews_enabled !== false
+    )
+      throw Error("Single-domain routing is not active");
+  }
   await checkInstallation(origin, env.READINESS_TOKEN);
   verify();
   if ((await deployed()) !== provedVersion)
