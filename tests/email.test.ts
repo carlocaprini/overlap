@@ -601,6 +601,76 @@ test("throttled token refresh respects the provider deadline; revoked access giv
   assert.equal(f.status(r.id).state, "suppressed");
   assert.equal(f.messages.length, 0);
 });
+test("move completion preserves a concurrent token refresh cooldown across restart", async (t) => {
+  const f = await mailFixture(t);
+  const booking = await f.ledger.submit(f.input(), "guest", "status", allow);
+  const expired = await seal(f.settings.CREDENTIAL_KEY, "gmail:synthetic", {
+    refresh: "fixture-refresh",
+    expires: 0,
+  });
+  f.db.run("UPDATE gmail_grant SET secret=?", expired);
+  let now = Date.now(),
+    tokenCalls = 0;
+  t.mock.method(Date, "now", () => now);
+  const tokenStarted = deferred<void>(),
+    tokenReply = deferred<Response>();
+  t.mock.method(globalThis, "fetch", async (raw: string) => {
+    assert.ok(raw.endsWith("/token"));
+    tokenCalls++;
+    tokenStarted.resolve();
+    return tokenReply.promise;
+  });
+  const drain = f.mail.drain();
+  await tokenStarted.promise;
+  const moveStarted = deferred<void>(),
+    finishMove = deferred<void>();
+  f.provider.afterWrite = async () => {
+    moveStarted.resolve();
+    await finishMove.promise;
+  };
+  const target = f.input(120).start;
+  const move = f.ledger.submit(
+    {
+      kind: "move",
+      link: f.id,
+      booking: booking.id,
+      start: target,
+      version: f.ledger.booking(booking.id)!.version,
+      revision: f.db.config().revision,
+      confirmed: true,
+      request: crypto.randomUUID(),
+    },
+    "owner",
+    "",
+    allow,
+  );
+  await moveStarted.promise;
+  tokenReply.resolve(
+    new Response(null, { status: 429, headers: { "Retry-After": "3600" } }),
+  );
+  await drain;
+  const retry = () =>
+    f.db.one<{ state: string; reason: string; due: number; attempt: number }>(
+      "SELECT state,reason,due,attempt FROM confirmation_jobs WHERE booking=?",
+      booking.id,
+    );
+  const expected = {
+    state: "queued",
+    reason: "token_unavailable",
+    due: now + 3600000,
+    attempt: 1,
+  };
+  assert.deepEqual({ ...retry() }, expected);
+  finishMove.resolve();
+  await move;
+  assert.equal(f.ledger.booking(booking.id)!.start, target);
+  assert.deepEqual({ ...retry() }, expected);
+  now = expected.due - 1;
+  await new Notifications(f.db, f.ledger, f.c).drain();
+  assert.equal(tokenCalls, 1);
+  assert.equal(f.messages.length, 0);
+  assert.deepEqual({ ...retry() }, expected);
+});
 test("reviewing a move parks mail until the verified new time or appointment expiry", async (t) => {
   const f = await mailFixture(t),
     r = await f.ledger.submit(f.input(), "guest", "status", allow);

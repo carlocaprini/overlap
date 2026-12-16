@@ -183,6 +183,7 @@ export function EmailSettings({
     undefined,
   );
   const mail = state.mail;
+  const hasGoogle = state.health.some((p) => p.provider === "google");
   return (
     <section>
       <h2>Notifications</h2>
@@ -197,11 +198,7 @@ export function EmailSettings({
         booking confirmations from the Google account connected to Calendar.
       </p>
       <button
-        disabled={
-          dirty ||
-          state.synthetic ||
-          !state.health.some((p) => p.provider === "google")
-        }
+        disabled={dirty || state.synthetic || !hasGoogle}
         onClick={() =>
           void post("/email/connect", { revision: state.revision })
             .then((r) => location.assign((r as { url: string }).url))
@@ -248,10 +245,22 @@ export function EmailSettings({
           <p>Save or discard your email edits before authorizing Gmail.</p>
         </>
       )}
-      {draft.enabled && mail.health !== "verified" && (
+      {state.synthetic ? (
         <p>
-          Authorize Gmail to send confirmations. Guests can continue booking.
+          This demo supports email previews. Gmail authorization is disabled.
         </p>
+      ) : !hasGoogle ? (
+        <p>
+          Connect Google Calendar in Calendars, then return here to authorize
+          Gmail.
+        </p>
+      ) : (
+        draft.enabled &&
+        mail.health !== "verified" && (
+          <p>
+            Authorize Gmail to send confirmations. Guests can continue booking.
+          </p>
+        )
       )}
       <button
         disabled={mail.health !== "verified" || dirty}

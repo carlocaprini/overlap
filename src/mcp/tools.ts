@@ -223,7 +223,7 @@ export function catalog(
   add(
     "update_booking_link",
     "links:write",
-    "Patch link settings. Omitted properties retain their values.",
+    "Patch link settings. Omitted top-level fields retain their values. Supplying confirmationEmail replaces the entire email policy. To toggle sending and preserve translations, read the current policy with get_booking_link and send it back with enabled changed.",
     { ...base, ...id, patch: mutateLink },
     (v) =>
       edit("edit_link", "links:write", v, (f) => {

@@ -852,6 +852,7 @@ test("email conflicts preserve other owner drafts and consent preserves saved te
 }) => {
   const { host } = emptyConfig();
   let revision = 1,
+    hasGoogle = false,
     authorized = false,
     tests = 0;
   await page.route("**/api/v1/admin/state*", (r) =>
@@ -861,7 +862,7 @@ test("email conflicts preserve other owner drafts and consent preserves saved te
         revision,
         csrf: "sample",
         links: [],
-        health: [{ provider: "google", sources: [] }],
+        health: hasGoogle ? [{ provider: "google", sources: [] }] : [],
         mail: {
           address: authorized ? "host@example.invalid" : undefined,
           health: authorized ? "verified" : "disconnected",
@@ -896,9 +897,17 @@ test("email conflicts preserve other owner drafts and consent preserves saved te
     tests++;
     return r.fulfill({ json: { state: "accepted" } });
   });
-  await page.goto("/admin?tab=Profile");
+  await page.goto("/admin?tab=Notifications");
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
+  await expect(
+    page.getByText(
+      "Connect Google Calendar in Calendars, then return here to authorize Gmail.",
+    ),
+  ).toBeVisible();
+  await expect(button("Authorize Gmail")).toBeDisabled();
+  hasGoogle = true;
+  await page.goto("/admin?tab=Profile");
   await page.getByLabel("Public display name").fill("Unsaved host");
   await button("Notifications").click();
   const signature = page.getByRole("textbox", {

@@ -124,7 +124,8 @@ export class Notifications {
       token = await this.connections.mailAccess();
     } catch (error) {
       const current = this.eligible(j);
-      if (current) return defer(current);
+      // A Calendar operation can park mail once this token retry becomes due.
+      if (current && current !== "operation_pending") return defer(current);
       this.retry(
         j,
         "token_unavailable",

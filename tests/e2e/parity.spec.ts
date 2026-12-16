@@ -229,6 +229,11 @@ test("every link field survives editor, configuration file and scoped MCP round 
     expect(r.structuredContent).toEqual(data);
     return data;
   };
+  const discovery = await client.listTools();
+  expect(
+    discovery.tools.find((tool) => tool.name === "update_booking_link")
+      ?.description,
+  ).toContain("Supplying confirmationEmail replaces the entire email policy");
   const remote = await call("get_booking_link", { id: link.id });
   expect(remote.config).toEqual(config);
   const publicKey = new URL(remote.share.en).pathname.split("/")[2];
@@ -410,6 +415,26 @@ test("every link field survives editor, configuration file and scoped MCP round 
       .filter((row) => expected.some(([action]) => action === row.action))
       .map((row) => [row.action, row.resource, row.correlation]),
   ).toEqual(expected);
+  const current = await call("get_booking_link", { id: otherId });
+  const toggled = await call("update_booking_link", {
+    id: otherId,
+    revision: current.revision,
+    request: crypto.randomUUID(),
+    patch: {
+      confirmationEmail: { ...current.config.confirmationEmail, enabled: true },
+    },
+  });
+  expect(toggled.data.config.confirmationEmail).toEqual({
+    ...config.confirmationEmail,
+    enabled: true,
+  });
+  const cleared = await call("update_booking_link", {
+    id: otherId,
+    revision: toggled.revision,
+    request: crypto.randomUUID(),
+    patch: { confirmationEmail: { enabled: false } },
+  });
+  expect(cleared.data.config.confirmationEmail).toEqual({ enabled: false });
   await client.close();
   await page.reload();
   await button("Links").click();
