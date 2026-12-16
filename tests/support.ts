@@ -64,6 +64,7 @@ export class Mock implements Provider {
       email: i.guest.email,
       etag: "v" + this.writes,
       meet: "",
+      location: i.externalUrl,
       cancelled: kind === "cancel",
     });
     await this.afterWrite?.();

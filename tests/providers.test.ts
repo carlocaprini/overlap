@@ -82,6 +82,43 @@ test("owned Google writes set stable event and conference IDs, conditional ETag 
   for (const c of calls.slice(1))
     assert.equal(new Headers(c.init.headers).get("If-Match"), "initial");
   assert.ok(!JSON.parse(String(calls[1].init.body)).attendees);
+  const externalUrl = "https://room.example.invalid/join?room=x&key=y#enter";
+  await new Google("fixture").write("create", { ...intent, externalUrl });
+  const external = JSON.parse(String(calls.at(-1)!.init.body));
+  assert.deepEqual(external.attendees, insert.attendees);
+  assert.deepEqual(external.extendedProperties, insert.extendedProperties);
+  assert.equal(external.location, externalUrl);
+  assert.equal(external.conferenceData, undefined);
+  assert.equal(
+    external.description,
+    "Manage\nJoin meeting\n" + externalUrl.replace("&", "&amp;"),
+  );
+  assert.match(calls.at(-1)!.url, /sendUpdates=all/);
+  await assert.rejects(
+    new Google("fixture").write("repair", { ...intent, externalUrl }),
+    /repair_not_applicable/,
+  );
+});
+test("Google observation retains actual external location and detects any native conference", async (t) => {
+  const event = {
+    id: "abc123",
+    status: "confirmed",
+    location: "https://room.example.invalid/observed",
+    conferenceData: undefined as unknown,
+    hangoutLink: undefined as unknown,
+  };
+  t.mock.method(globalThis, "fetch", async () => Response.json(event));
+  const adapter = new Google("fixture");
+  const intent = { id: event.id, destination: "original" } as EventIntent;
+  assert.equal((await adapter.observe(intent))?.location, event.location);
+  assert.equal((await adapter.observe(intent))?.nativeConference, false);
+  event.conferenceData = {
+    createRequest: { status: { statusCode: "pending" } },
+  };
+  assert.equal((await adapter.observe(intent))?.nativeConference, true);
+  event.conferenceData = undefined;
+  event.hangoutLink = "https://meet.google.com/aaa-bbbb-ccc";
+  assert.equal((await adapter.observe(intent))?.nativeConference, true);
 });
 test("Apple origin policy validates every hop and bounds multistatus", async (t) => {
   for (const url of [

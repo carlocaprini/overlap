@@ -26,7 +26,22 @@ test("localized public demo works without API traffic and supports reduced motio
   await page.getByRole("button", { name: /Scegli il primo/ }).click();
   await page.getByLabel("Nome", { exact: true }).fill("Demo Guest");
   await page.getByLabel("Email", { exact: true }).fill("demo@example.invalid");
+  const override = page.getByLabel(/Usa un altro link/);
+  const url = page.getByLabel("URL dell’incontro", { exact: true });
+  await override.check();
   await page.getByRole("button", { name: "Conferma prenotazione" }).click();
+  await expect(url).toBeFocused();
+  await expect(url).toHaveAccessibleDescription(/URL HTTPS valido/);
+  await url.fill("https://room.example.invalid/demo");
+  await override.uncheck();
+  await expect(url).toHaveCount(0);
+  await override.check();
+  await expect(url).toHaveValue("");
+  await url.fill("https://room.example.invalid/demo");
+  await page.getByRole("button", { name: "Conferma prenotazione" }).click();
+  await expect(
+    page.getByRole("link", { name: "Partecipa all’incontro" }),
+  ).toHaveAttribute("href", "https://room.example.invalid/demo");
   await expect(
     page.getByRole("heading", { name: "Prenotazione confermata" }),
   ).toBeVisible();

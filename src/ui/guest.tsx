@@ -1,5 +1,10 @@
 import { GuestDates } from "./guest-dates";
 import { canExport, calendarFile } from "./calendar-file";
+import {
+  validMeetingUrl,
+  publicMeeting,
+  type MeetingView,
+} from "../domain/meeting";
 import { guestDetails } from "../domain/guest";
 import { useEffect, useId, useRef, useState } from "react";
 import { Temporal } from "@js-temporal/polyfill";
@@ -26,7 +31,7 @@ import {
   useLanguage,
 } from "./common";
 const weekFreshness = 15_000;
-const contactFields = ["name", "email", "note"] as const;
+const contactFields = ["name", "email", "note", "meetingUrl"] as const;
 type ContactField = (typeof contactFields)[number];
 interface Invite {
   id: string;
@@ -37,6 +42,7 @@ interface Invite {
   description: string;
   duration: number;
   note: boolean;
+  meeting?: ReturnType<typeof publicMeeting>;
   theme: string;
   siteKey?: string;
   paused: boolean;
@@ -52,6 +58,7 @@ interface Receipt {
   start: number;
   duration: number;
   meet: string;
+  meeting?: MeetingView;
   conference?: string;
   management?: string;
   csrf: string;
@@ -173,6 +180,7 @@ function Challenge({
 }
 const sample = defaultLink();
 sample.enabled = true;
+sample.meeting.allowGuestOverride = true;
 sample.notice = 30;
 sample.before = 10;
 sample.after = 10;
@@ -190,6 +198,7 @@ function mockInvite(l: Link, lang: Locale): Invite {
     ...translate(l, lang),
     duration: l.duration,
     note: l.note,
+    meeting: publicMeeting(l.meeting),
     theme: l.theme.preset,
     paused: false,
     horizon: l.horizon,
@@ -281,6 +290,10 @@ export function Guest({
     [fresh, setFresh] = useState(false),
     [cancel, setCancel] = useState(false),
     [checkingChange, setCheckingChange] = useState(false);
+  const [override, setOverride] = useState(false),
+    [meetingInput, setMeetingInput] = useState("");
+  const meetingPolicy = preview?.meeting ?? invite?.meeting;
+  const useOverride = Boolean(meetingPolicy?.allowGuestOverride && override);
   const guestForm = useRef<HTMLFormElement>(null);
   const fieldPrefix = useId();
   const [invalidFields, setInvalidFields] = useState<ContactField[]>([]);
@@ -307,6 +320,10 @@ export function Guest({
   function fieldError(key: ContactField) {
     if (!invalidFields.includes(key)) return null;
     const message = {
+      meetingUrl: t(
+        "Enter a valid HTTPS meeting URL without credentials.",
+        "Inserisci un URL HTTPS valido per l’incontro, senza credenziali.",
+      ),
       name: t(
         "Enter a name between 1 and 100 characters.",
         "Inserisci un nome da 1 a 100 caratteri.",
@@ -980,6 +997,8 @@ export function Guest({
     setMoving(false);
     setReceipt(null);
     setCancel(false);
+    setOverride(false);
+    setMeetingInput("");
     setGuest({ name: "", email: "", note: "" });
     setInvalidFields([]);
     request.current = "";
@@ -1034,6 +1053,64 @@ export function Guest({
     csrf.current = latest.csrf;
     await sendChange(change.input);
   }
+  const selectedMethod = receipt
+    ? receipt.meeting?.method
+    : useOverride
+      ? "custom_url"
+      : meetingPolicy?.method;
+  const meetingLabel =
+    selectedMethod === "custom_url"
+      ? (receipt ? receipt.meeting?.source === "guest_override" : useOverride)
+        ? t("Your meeting link", "Il tuo link per l’incontro")
+        : t(
+            "Meeting link provided by the host",
+            "Link fornito dall’organizzatore",
+          )
+      : "Google Meet";
+  const meetingChoice = (
+    <fieldset>
+      <legend>{t("Meeting location", "Luogo dell’incontro")}</legend>
+      {meetingPolicy?.allowGuestOverride && (
+        <label>
+          <input
+            type="checkbox"
+            checked={override}
+            onChange={(e) => {
+              setOverride(e.target.checked);
+              setMeetingInput("");
+              setInvalidFields((current) =>
+                current.filter((k) => k !== "meetingUrl"),
+              );
+            }}
+          />{" "}
+          {t(
+            "Use a different meeting link",
+            "Usa un altro link per l'incontro",
+          )}
+        </label>
+      )}
+      {useOverride && (
+        <>
+          <Field label={t("Meeting URL", "URL dell’incontro")}>
+            <input
+              type="text"
+              inputMode="url"
+              autoComplete="off"
+              {...fieldAttributes("meetingUrl")}
+              value={meetingInput}
+              onChange={(e) => {
+                setMeetingInput(e.target.value);
+                setInvalidFields((current) =>
+                  current.filter((k) => k !== "meetingUrl"),
+                );
+              }}
+            />
+          </Field>
+          {fieldError("meetingUrl")}
+        </>
+      )}
+    </fieldset>
+  );
   async function submit() {
     if (!start) return;
     if (zoneEdit !== tz) {
@@ -1045,8 +1122,16 @@ export function Guest({
     }
     if (preview) return;
     const i = invite;
-    const contact = { ...guest, note: i?.note ? guest.note : "" };
+    const contact = {
+      ...guest,
+      ...(useOverride ? { meetingUrl: meetingInput } : {}),
+      note: i?.note ? guest.note : "",
+    };
     if (!moving) {
+      if (useOverride && !validMeetingUrl(meetingInput)) {
+        markInvalid(["meetingUrl"]);
+        return;
+      }
       const result = guestDetails.safeParse(contact);
       if (!result.success) {
         markInvalid(result.error.issues.map((issue) => String(issue.path[0])));
@@ -1065,6 +1150,16 @@ export function Guest({
         start,
         duration: i?.duration ?? 30,
         meet: "",
+        meeting: moving
+          ? receipt?.meeting
+          : useOverride
+            ? {
+                method: "custom_url",
+                source: "guest_override",
+                url: meetingInput.trim(),
+              }
+            : undefined,
+        conference: useOverride ? "not_applicable" : undefined,
         csrf: "",
         revision: 1,
         presentation: bookingPresentation(sample, "Studio Loop", lang),
@@ -1209,7 +1304,9 @@ export function Guest({
         </div>
         <div>
           <dt>{t("Duration", "Durata")}</dt>
-          <dd>{duration} min · Google Meet</dd>
+          <dd>
+            {duration} min · {meetingLabel}
+          </dd>
         </div>
       </dl>
     );
@@ -1487,7 +1584,7 @@ export function Guest({
             </div>
             <div>
               <dt>{t("Where", "Dove")}</dt>
-              <dd>Google Meet</dd>
+              <dd>{meetingLabel}</dd>
             </div>
           </dl>
           {demo && <p className="small demo-notice">{demoNotice}</p>}
@@ -1511,6 +1608,7 @@ export function Guest({
                 )}
             </Notice>
           )}
+          {unsavedPreview && meetingPolicy?.allowGuestOverride && meetingChoice}
           {unsavedPreview ? (
             <Notice>
               {t(
@@ -1640,7 +1738,25 @@ export function Guest({
               )}
               {receipt.state === "confirmed" && (
                 <>
-                  {receipt.meet ? (
+                  {receipt.meeting?.method === "custom_url" ? (
+                    <>
+                      {receipt.meeting.url && (
+                        <a
+                          className="button"
+                          rel="noopener noreferrer"
+                          href={receipt.meeting.url}
+                        >
+                          {t("Join meeting", "Partecipa all’incontro")}
+                        </a>
+                      )}
+                      <p>
+                        {t(
+                          "Overlap schedules the appointment. Access to the meeting depends on the external service.",
+                          "Overlap organizza l’appuntamento. L’accesso all’incontro dipende dal servizio esterno.",
+                        )}
+                      </p>
+                    </>
+                  ) : receipt.meet ? (
                     <a className="button" rel="noreferrer" href={receipt.meet}>
                       {t("Join Google Meet", "Partecipa con Google Meet")}
                     </a>
@@ -1810,6 +1926,7 @@ export function Guest({
               {moving && <strong>{t("Proposed time", "Nuovo orario")}</strong>}
               {timeSummary(start, receipt?.duration ?? invite?.duration ?? 30)}
               {zoneField}
+              {!moving && meetingPolicy?.allowGuestOverride && meetingChoice}
               {!moving && !preview && (
                 <>
                   <Field label={t("Name", "Nome")}>

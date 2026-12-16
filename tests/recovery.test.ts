@@ -239,6 +239,9 @@ test("restoring a prior snapshot unlinks guest replay data in both isolated form
   };
   const { archivePart } = await import("../src/runtime/archive");
   const { unseal } = await import("../src/runtime/security");
+  const settings = db.config();
+  settings.file.links[0].config.meeting.allowGuestOverride = true;
+  db.save(settings.file, settings.revision, "owner", "setup");
   const draft = random();
   provider.beforeBusy = async () => {
     throw Error("not available");
@@ -249,7 +252,10 @@ test("restoring a prior snapshot unlinks guest replay data in both isolated form
   ];
   provider.beforeBusy = undefined;
   provider.uncertain = true;
-  const uncertain = await ledger.submit(input(), draft, draft, ok);
+  const overridden = input();
+  overridden.guest!.meetingUrl =
+    "https://room.example.invalid/private-recovery";
+  const uncertain = await ledger.submit(overridden, draft, draft, ok);
   const { envelope } = await backupOperation(db, env, "/admin/backup", {}, ok);
   const parts = (await archivePart(
     db,
@@ -287,6 +293,11 @@ test("restoring a prior snapshot unlinks guest replay data in both isolated form
   }
   await part("import-end");
   for (const copy of snapshots) {
+    assert.ok(
+      !JSON.stringify(copy.rows("SELECT * FROM bookings")).includes(
+        "private-recovery",
+      ),
+    );
     const audit = copy.rows<{
       action: string;
       actor: string;

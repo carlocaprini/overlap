@@ -1,3 +1,4 @@
+import { generatedMeeting, meetingSettings } from "./meeting";
 import { z } from "zod";
 import { Temporal } from "@js-temporal/polyfill";
 
@@ -101,6 +102,7 @@ export const linkSchema = z
     text: z.strictObject({ en: copy, it: copy }),
     shareLocale: locale,
     preview: z.boolean(),
+    meeting: meetingSettings.default(generatedMeeting),
     note: z.boolean(),
     theme: z.strictObject({
       version: z.literal(1),
@@ -182,6 +184,7 @@ export function defaultLink(): Link {
     },
     shareLocale: "en",
     preview: true,
+    meeting: { ...generatedMeeting },
     note: false,
     theme: { version: 1, preset: "indigo" },
     duration: 30,

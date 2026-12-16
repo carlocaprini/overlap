@@ -33,3 +33,9 @@ The JSON REST API uses the `/api/v1` prefix for the routes below. The MCP server
 | Owner | POST `/login` then GET `/admin/state`. POST `/admin/tools/{tool}` uses the shared tool input. Owner-only private routes manage calendars, tokens, exports, backup and recovery. |
 
 The operation input uses `kind` for the action and `confirmed: true` for explicit intent. Errors such as stale revisions or slot changes require fresh input. A pending result needs polling. Never generate a second request UUID to resolve an ambiguous write. A complete current contract is available in the typed schemas in `src/domain/config.ts`, `src/runtime/bookings.ts` and `src/mcp/tools.ts`.
+
+### Meeting location
+
+Each invitation can generate Google Meet or use an existing HTTPS meeting URL. In **Links → Invitation → Meeting location**, choose the default and optionally allow guests to provide their own meeting link. Existing links generate Meet with guest overrides disabled. A change applies to future bookings, including when a previously booked guest reschedules.
+
+Configuration files retain schema version 1. The optional `meeting` object accepts `method` (`google_meet` or `custom_url`) and a boolean `allowGuestOverride`. Include `url` for a custom default. Treat exported configuration as private. Room URLs can contain access parameters.

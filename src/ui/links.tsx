@@ -385,6 +385,68 @@ export function Links({
               />{" "}
               Enable new bookings
             </label>
+            <fieldset>
+              <legend>Meeting location</legend>
+              <Field label="Default meeting method">
+                <select
+                  value={draft.meeting.method}
+                  onChange={(e) => {
+                    const allowGuestOverride = draft.meeting.allowGuestOverride;
+                    set({
+                      ...draft,
+                      meeting:
+                        e.target.value === "custom_url"
+                          ? {
+                              method: "custom_url",
+                              url: "",
+                              allowGuestOverride,
+                            }
+                          : { method: "google_meet", allowGuestOverride },
+                    });
+                  }}
+                >
+                  <option value="google_meet">
+                    Automatically generate Google Meet
+                  </option>
+                  <option value="custom_url">Custom meeting URL</option>
+                </select>
+              </Field>
+              {draft.meeting.method === "custom_url" && (
+                <Field label="Custom meeting URL">
+                  <input
+                    type="url"
+                    required
+                    value={draft.meeting.url}
+                    onChange={(e) =>
+                      set({
+                        ...draft,
+                        meeting: {
+                          method: "custom_url",
+                          allowGuestOverride: draft.meeting.allowGuestOverride,
+                          url: e.target.value,
+                        },
+                      })
+                    }
+                  />
+                </Field>
+              )}
+              <label>
+                <input
+                  type="checkbox"
+                  checked={draft.meeting.allowGuestOverride}
+                  onChange={(e) =>
+                    set({
+                      ...draft,
+                      meeting: {
+                        ...draft.meeting,
+                        allowGuestOverride: e.target.checked,
+                      },
+                    })
+                  }
+                />{" "}
+                Allow guests to provide their own meeting link
+              </label>
+            </fieldset>
             {(["title", "description", "welcome"] as const).map((k) => (
               <Field
                 label={

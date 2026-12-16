@@ -1,3 +1,4 @@
+import { validMeetingUrl, type MeetingView } from "../domain/meeting";
 import type { Locale } from "../domain/config";
 
 interface Appointment {
@@ -6,6 +7,7 @@ interface Appointment {
   start: number;
   duration: number;
   meet?: string;
+  meeting?: MeetingView;
   version: number;
   operation?: { phase: string; kind?: string };
 }
@@ -32,7 +34,21 @@ const escapeText = (value: string) =>
     .replace(/\r\n|\r|\n/g, "\\n")
     .replace(/[,;]/g, "\\$&");
 
-// Fields are generated locally from ASCII constants, timestamps and opaque identifiers.
+function fold(line: string) {
+  const encoder = new TextEncoder();
+  let result = "",
+    bytes = 0;
+  for (const char of line) {
+    const size = encoder.encode(char).length;
+    if (bytes + size > 75) {
+      result += "\r\n ";
+      bytes = 1;
+    }
+    result += char;
+    bytes += size;
+  }
+  return result;
+}
 export function calendarFile(
   appointment: Appointment,
   lang: Locale,
@@ -53,7 +69,14 @@ export function calendarFile(
     "SUMMARY:" + escapeText(lang === "it" ? "Appuntamento" : "Appointment"),
     "STATUS:CONFIRMED",
   ];
-  if (
+  const external =
+    appointment.meeting?.method === "custom_url" && appointment.meeting.url;
+  if (external && validMeetingUrl(external))
+    lines.push(
+      "URL:" + new URL(external).href,
+      "LOCATION:" + escapeText(external),
+    );
+  else if (
     appointment.meet &&
     /^https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}$/.test(
       appointment.meet,
@@ -61,11 +84,5 @@ export function calendarFile(
   )
     lines.push("URL:" + appointment.meet);
   lines.push("END:VEVENT", "END:VCALENDAR");
-  return (
-    lines
-      .map((line) =>
-        line.length > 75 ? line.slice(0, 75) + "\r\n " + line.slice(75) : line,
-      )
-      .join("\r\n") + "\r\n"
-  );
+  return lines.map(fold).join("\r\n") + "\r\n";
 }

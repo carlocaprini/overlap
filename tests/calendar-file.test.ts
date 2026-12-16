@@ -66,3 +66,26 @@ test("calendar fallback uses the verified elapsed interval and only public calen
   ])
     assert.equal(calendarFile({ ...receipt, ...change }, "en", 0), null);
 });
+
+test("external meeting URI and location survive UTF-8 folding and text escaping", () => {
+  const url =
+    "https://room.example.invalid/r?key=" + "é,;".repeat(90) + "#join";
+  const app = {
+    ...receipt,
+    meet: "",
+    meeting: {
+      method: "custom_url" as const,
+      source: "guest_override" as const,
+      url,
+    },
+  };
+  const file = calendarFile(app, "en", 0)!;
+  assert.ok(file.split("\r\n").every((line) => Buffer.byteLength(line) <= 75));
+  const event = new ICAL.Component(ICAL.parse(file)).getFirstSubcomponent(
+    "vevent",
+  )!;
+  assert.equal(event.getFirstPropertyValue("url"), new URL(url).href);
+  assert.equal(event.getFirstPropertyValue("location"), url);
+  app.meeting.url += "\r\nATTENDEE:bad";
+  assert.doesNotMatch(calendarFile(app, "en", 0)!, /ATTENDEE|LOCATION:|URL:/);
+});

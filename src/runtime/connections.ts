@@ -899,6 +899,7 @@ export class Connections {
           email: i.guest.email,
           etag: random(),
           meet: "",
+          location: i.externalUrl,
           cancelled: kind === "cancel",
         };
         this.db.run(

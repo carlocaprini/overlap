@@ -1,3 +1,4 @@
+import { publicMeeting } from "../domain/meeting";
 import { DurableObject } from "cloudflare:workers";
 import { Temporal } from "@js-temporal/polyfill";
 import { z } from "zod";
@@ -905,6 +906,7 @@ export class HostObject extends DurableObject<Env> {
         description: text.description,
         duration: link.duration,
         note: link.note,
+        meeting: publicMeeting(link.meeting),
         preview: link.preview,
         socialTitle: text.socialTitle || text.title,
         socialDescription: text.socialDescription || text.description,
