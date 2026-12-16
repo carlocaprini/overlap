@@ -807,6 +807,7 @@ test("owner can preview both email languages, including an unavailable join link
     data: {
       lang: "en",
       revision: settings.revision,
+      request: crypto.randomUUID(),
       to: "another@example.invalid",
     },
   });
@@ -844,4 +845,121 @@ test("owner can preview both email languages, including an unavailable join link
     ).toEqual([]);
     await preview.click();
   }
+});
+
+test("email conflicts preserve other owner drafts and consent preserves saved templates", async ({
+  page,
+}) => {
+  const { host } = emptyConfig();
+  let revision = 1,
+    authorized = false,
+    tests = 0;
+  await page.route("**/api/v1/admin/state*", (r) =>
+    r.fulfill({
+      json: {
+        host,
+        revision,
+        csrf: "sample",
+        links: [],
+        health: [{ provider: "google", sources: [] }],
+        mail: {
+          address: authorized ? "host@example.invalid" : undefined,
+          health: authorized ? "verified" : "disconnected",
+          actionable: 0,
+        },
+        synthetic: false,
+        usage: { day: null, week: null },
+        recoveryCount: 0,
+        agenda: { today: [], next: [], review: 0 },
+      },
+    }),
+  );
+  await page.route("**/api/v1/admin/tools/update_host_settings", (r) => {
+    const v = r.request().postDataJSON();
+    if (v.revision !== revision)
+      return r.fulfill({ status: 409, json: { error: "stale_revision" } });
+    host.confirmationEmail = v.confirmationEmail;
+    revision++;
+    return r.fulfill({ json: { revision } });
+  });
+  await page.route("**/api/v1/admin/email/connect", (r) => {
+    authorized = true;
+    revision++;
+    return r.fulfill({
+      json: { url: new URL("/admin?tab=Notifications", page.url()).href },
+    });
+  });
+  await page.route("**/api/v1/admin/email/test", (r) => {
+    const v = r.request().postDataJSON();
+    expect(v.lang).toBe("it");
+    expect(v.request).toMatch(/^[a-f0-9-]{36}$/);
+    tests++;
+    return r.fulfill({ json: { state: "accepted" } });
+  });
+  await page.goto("/admin?tab=Profile");
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await page.getByLabel("Public display name").fill("Unsaved host");
+  await button("Notifications").click();
+  const signature = page.getByRole("textbox", {
+    name: "Shared signature",
+    exact: true,
+  });
+  await signature.fill("First edit");
+  await expect(button("Authorize Gmail")).toBeDisabled();
+  revision++;
+  await button("Save email settings").click();
+  await expect(
+    page.getByText(/replace the edits in Notifications/),
+  ).toBeVisible();
+  await button("Reload current revision").click();
+  await expect(signature).toHaveValue("");
+  await button("Profile").click();
+  await expect(page.getByLabel("Public display name")).toHaveValue(
+    "Unsaved host",
+  );
+  await button("Discard changes").click();
+  await button("Notifications").click();
+  await signature.fill("Saved signature");
+  await page.getByLabel("Enable confirmation emails").check();
+  await button("Save email settings").click();
+  await expect(button("Authorize Gmail")).toBeEnabled();
+  await Promise.all([
+    page.waitForEvent("load"),
+    button("Authorize Gmail").click(),
+  ]);
+  await expect(button("Reconnect Gmail")).toBeVisible();
+  await expect(signature).toHaveValue("Saved signature");
+  await expect(page.getByLabel("Enable confirmation emails")).toBeChecked();
+  await page.getByLabel("Template language").selectOption("it");
+  await signature.fill("A presto");
+  await button("Save email settings").click();
+  await expect(page.getByLabel("Template language")).toHaveValue("it");
+  await button("Send test email to verified owner").click();
+  await expect.poll(() => tests).toBe(1);
+  authorized = false;
+  await page.route("**/api/v1/admin/tools/get_booking", (r) =>
+    r.fulfill({
+      json: {
+        id: "synthetic",
+        link: "link",
+        state: "confirmed",
+        start: Date.now() + 86400000,
+        duration: 30,
+        guest: { name: "Sample", email: "guest@example.invalid", zone: "UTC" },
+        presentation: { title: "Sample booking" },
+        confirmationEmail: {
+          state: "suppressed",
+          reason: "reauth_required",
+          revision: 2,
+          senderReady: false,
+        },
+      },
+    }),
+  );
+  await page.goto("/admin?tab=Bookings&booking=synthetic");
+  await expect(
+    page.getByText("Reconnect Gmail in Notifications before resending."),
+  ).toBeVisible();
+  await expect(button("Resend confirmation")).toHaveCount(0);
 });

@@ -1,4 +1,4 @@
-import { captureConfirmation } from "./confirmation-store";
+import { captureConfirmation, wakeConfirmation } from "./confirmation-store";
 import type { MeetingView } from "../domain/meeting";
 import { guestDetails } from "../domain/guest";
 import {
@@ -469,6 +469,7 @@ export class Ledger {
         Date.now(),
         o.booking,
       );
+    wakeConfirmation(this.db, o.booking);
     this.db.run(
       "UPDATE ops SET phase='failed',error=? WHERE id=?",
       reason,
@@ -648,6 +649,7 @@ export class Ledger {
         }
         this.invalidate();
         this.db.run("UPDATE ops SET phase='done',error='' WHERE id=?", id);
+        wakeConfirmation(this.db, b.id);
         this.db.audit(o.actor, o.kind, b.id, "success", o.id);
       });
     } catch (error) {

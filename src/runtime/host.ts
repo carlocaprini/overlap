@@ -1,3 +1,4 @@
+import { actionableConfirmations } from "./confirmation-store";
 import { Notifications } from "./notifications";
 import { publicMeeting } from "../domain/meeting";
 import { DurableObject } from "cloudflare:workers";
@@ -502,10 +503,7 @@ export class HostObject extends DurableObject<Env> {
           mail: {
             address: this.connections.mailGrant()?.email,
             health: this.connections.mailGrant()?.health ?? "disconnected",
-            actionable: this.db.one<{ count: number }>(
-              "SELECT count(*) count FROM confirmation_jobs j JOIN bookings b ON b.id=j.booking WHERE b.state='confirmed' AND b.start+b.duration*60000>? AND (j.state IN ('uncertain','failed') OR j.reason IN ('setup_required','sender_changed','send_limit'))",
-              Date.now(),
-            )!.count,
+            actionable: actionableConfirmations(this.db),
           },
           synthetic: this.connections.synthetic,
         });
@@ -686,12 +684,19 @@ export class HostObject extends DurableObject<Env> {
         const q = z
           .strictObject({
             lang: z.enum(["en", "it"]),
+            request: z.uuid(),
             link: z.uuid().optional(),
             revision: z.number().int(),
           })
           .parse(v);
         return json(
-          await this.notifications.test(q.lang, q.link, q.revision, validate),
+          await this.notifications.test(
+            q.lang,
+            q.link,
+            q.revision,
+            q.request,
+            validate,
+          ),
         );
       }
       if (p === "/admin/email/resend") {

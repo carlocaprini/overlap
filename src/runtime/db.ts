@@ -1,3 +1,4 @@
+import { stopConfirmations } from "./confirmation-store";
 import { generatedMeeting } from "../domain/meeting";
 import { emptyConfig, fileSchema, type Config } from "../domain/config";
 import { canonical, check, Fault, random } from "./security";
@@ -307,19 +308,14 @@ export class Store {
         previous.file.host.confirmationEmail?.enabled &&
         !file.host.confirmationEmail?.enabled
       )
-        this.run(
-          "UPDATE confirmation_jobs SET state='suppressed',reason='disabled',revision=revision+1 WHERE state IN ('prepared','queued')",
-        );
+        stopConfirmations(this, "disabled");
       for (const row of file.links)
         if (
           previous.file.links.find((l) => l.id === row.id)?.config
             .confirmationEmail?.enabled &&
           !row.config.confirmationEmail?.enabled
         )
-          this.run(
-            "UPDATE confirmation_jobs SET state='suppressed',reason='disabled',revision=revision+1 WHERE booking IN (SELECT id FROM bookings WHERE link=?) AND state IN ('prepared','queued')",
-            row.id,
-          );
+          stopConfirmations(this, "disabled", row.id);
       for (const provider of ["google", "icloud"] as const) {
         const old = previous.file.host.calendars;
         if (

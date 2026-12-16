@@ -1,4 +1,7 @@
-import { deliveryStatus } from "../src/runtime/confirmation-store";
+import {
+  actionableConfirmations,
+  deliveryStatus,
+} from "../src/runtime/confirmation-store";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -16,6 +19,13 @@ import type { TestContext } from "node:test";
 import { catalog } from "../src/mcp/tools";
 import { fixture, store } from "./support";
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { resolve, promise };
+}
 const allow = () => {};
 const sender = "host@example.invalid";
 const guest = "guest@example.invalid";
@@ -167,9 +177,8 @@ test("send consent verifies same subject and refreshable scope without altering 
   assert.equal(c.mailGrant()?.health, "reauth_required");
   assert.deepEqual(c.row("google"), previous);
 });
-async function mailFixture(t: TestContext) {
-  const f = fixture(),
-    settings = env(),
+async function mailFixture(t: TestContext, f = fixture()) {
+  const settings = env(),
     c = new Connections(f.db, settings);
   const { file, revision } = f.db.config();
   file.host.confirmationEmail = {
@@ -190,7 +199,8 @@ async function mailFixture(t: TestContext) {
   );
   f.db.run("INSERT INTO connection_epochs VALUES('gmail',1)");
   const messages: string[] = [];
-  let response = () => Response.json({ id: "message" });
+  let response: () => Response | Promise<Response> = () =>
+    Response.json({ id: "message" });
   const handler = t.mock.method(
     globalThis,
     "fetch",
@@ -380,9 +390,12 @@ test("test mail uses synthetic details, only the verified recipient and a separa
   const f = await mailFixture(t),
     rev = f.db.config().revision;
   for (let i = 0; i < 3; i++)
-    assert.equal((await f.mail.test("it", f.id, rev, allow)).state, "accepted");
+    assert.equal(
+      (await f.mail.test("it", f.id, rev, crypto.randomUUID(), allow)).state,
+      "accepted",
+    );
   await assert.rejects(
-    f.mail.test("it", undefined, rev, allow),
+    f.mail.test("it", undefined, rev, crypto.randomUUID(), allow),
     /rate_limited/,
   );
   const { message, text } = unpack(f.messages[0]);
@@ -498,4 +511,230 @@ test("host settings preserve profile and enforce scoped reads, idempotency and e
     Object.keys(tools).some((v) => /send|gmail/.test(v)),
     false,
   );
+});
+
+test("pre-feature ledger migration and opt-in preserve historical creates without backfill", async (t) => {
+  const legacy = fixture();
+  const confirmed = await legacy.ledger.submit(
+    legacy.input(),
+    "guest",
+    "old1",
+    allow,
+  );
+  legacy.provider.afterWrite = async () => {
+    throw Error("Lost Calendar acknowledgment");
+  };
+  const pending = await legacy.ledger.submit(
+    legacy.input(60),
+    "guest",
+    "old2",
+    allow,
+  );
+  assert.equal(pending.phase, "intent");
+  // These two optional tables are absent in the pre-feature version-3 schema.
+  legacy.db.run("DROP TABLE gmail_grant");
+  legacy.db.run("DROP TABLE confirmation_jobs");
+  assert.equal(legacy.db.config().file.host.confirmationEmail, undefined);
+  legacy.db.migrate();
+  const f = await mailFixture(t, legacy);
+  f.provider.afterWrite = undefined;
+  await f.ledger.execute(pending.operation);
+  await f.mail.drain();
+  for (const old of [confirmed, pending]) {
+    assert.equal(f.ledger.booking(old.id)?.state, "confirmed");
+    assert.equal(f.status(old.id).state, "not_scheduled");
+  }
+  assert.equal(f.messages.length, 0);
+  const fresh = await f.ledger.submit(f.input(120), "guest", "new", allow);
+  await f.mail.drain();
+  assert.equal(f.status(fresh.id).state, "accepted");
+  assert.equal(f.messages.length, 1);
+});
+test("daily per-recipient limit normalizes addresses and leaves other confirmed guests independent", async (t) => {
+  const f = await mailFixture(t);
+  for (let i = 0; i < 7; i++) {
+    const input = f.input(i * 60);
+    input.guest!.email =
+      i === 6
+        ? "second@example.invalid"
+        : i === 5
+          ? guest.toUpperCase()
+          : guest;
+    const r = await f.ledger.submit(input, "guest", "status", allow);
+    await f.mail.drain();
+    assert.equal(f.ledger.booking(r.id)?.state, "confirmed");
+    assert.equal(f.status(r.id).state, i === 5 ? "suppressed" : "accepted");
+    if (i === 5) assert.equal(f.status(r.id).reason, "send_limit");
+  }
+  assert.equal(f.messages.length, 6);
+  assert.match(unpack(f.messages[5]).message, /To: second@example.invalid/);
+});
+test("throttled token refresh respects the provider deadline; revoked access gives actionable status", async (t) => {
+  const f = await mailFixture(t),
+    r = await f.ledger.submit(f.input(), "guest", "status", allow);
+  const expired = await seal(f.settings.CREDENTIAL_KEY, "gmail:synthetic", {
+    refresh: "fixture-refresh",
+    expires: 0,
+  });
+  f.db.run("UPDATE gmail_grant SET secret=?", expired);
+  let calls = 0,
+    now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "fetch", async (raw: string) => {
+    assert.ok(raw.endsWith("/token"));
+    calls++;
+    if (calls === 1)
+      return new Response(null, {
+        status: 429,
+        headers: { "Retry-After": "3600" },
+      });
+    return Response.json({ error: "invalid_grant" }, { status: 400 });
+  });
+  await f.mail.drain();
+  assert.equal(f.mail.next(), now + 3600000);
+  now += 3599999;
+  await f.mail.drain();
+  assert.equal(calls, 1);
+  now++;
+  await f.mail.drain();
+  assert.equal(f.status(r.id).reason, "reauth_required");
+  assert.equal(f.status(r.id).state, "suppressed");
+  assert.equal(f.messages.length, 0);
+});
+test("reviewing a move parks mail until the verified new time or appointment expiry", async (t) => {
+  const f = await mailFixture(t),
+    r = await f.ledger.submit(f.input(), "guest", "status", allow);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  f.provider.afterWrite = async () => {
+    throw Error("Calendar response lost");
+  };
+  const move = await f.ledger.submit(
+    {
+      kind: "move",
+      link: f.id,
+      booking: r.id,
+      version: f.ledger.booking(r.id)!.version,
+      revision: f.db.config().revision,
+      start: f.input(120).start,
+      confirmed: true,
+      request: crypto.randomUUID(),
+    },
+    "owner",
+    "",
+    allow,
+  );
+  f.db.run("UPDATE ops SET phase='review' WHERE id=?", move.operation);
+  f.db.run("UPDATE bookings SET state='needs_review' WHERE id=?", r.id);
+  await f.mail.drain();
+  const parked = f.status(r.id);
+  assert.equal(parked.reason, "operation_pending");
+  assert.ok(f.mail.next()! > now + 4 * 3600000);
+  now += 30 * 60000;
+  await f.mail.drain();
+  assert.deepEqual(f.status(r.id), parked);
+  assert.equal(f.messages.length, 0);
+  f.provider.afterWrite = undefined;
+  await f.ledger.reconcile(move.operation);
+  await f.mail.drain();
+  assert.equal(f.status(r.id).state, "accepted");
+  assert.equal(f.messages.length, 1);
+  assert.match(unpack(f.messages[0]).text, /12:00/);
+});
+for (const scope of ["host", "link"] as const) {
+  test(
+    scope +
+      " disable spanning an in-flight throttle suppresses further automatic attempts",
+    async (t) => {
+      const f = await mailFixture(t),
+        r = await f.ledger.submit(f.input(), "guest", "status", allow);
+      const entered = deferred<void>(),
+        response = deferred<Response>();
+      f.setResponse(() => {
+        entered.resolve();
+        return response.promise;
+      });
+      const sending = f.mail.drain();
+      await entered.promise;
+      const toggle = (enabled: boolean) => {
+        const cfg = f.db.config();
+        (scope === "host"
+          ? cfg.file.host
+          : cfg.file.links[0].config
+        ).confirmationEmail!.enabled = enabled;
+        f.db.save(cfg.file, cfg.revision, "owner", "toggle");
+      };
+      toggle(false);
+      if (scope === "host") toggle(true);
+      response.resolve(new Response(null, { status: 429 }));
+      await sending;
+      if (scope === "link") toggle(true);
+      assert.equal(f.status(r.id).reason, "disabled");
+      assert.equal(f.status(r.id).state, "suppressed");
+      await new Notifications(f.db, f.ledger, f.c).drain();
+      assert.equal(f.messages.length, 1);
+    },
+  );
+}
+test("setup suppression is historical once the verified sender is restored", async (t) => {
+  const f = await mailFixture(t);
+  f.db.run("UPDATE gmail_grant SET health='reauth_required'");
+  const r = await f.ledger.submit(f.input(), "guest", "status", allow);
+  assert.equal(actionableConfirmations(f.db), 1);
+  f.db.run("UPDATE gmail_grant SET health='verified'");
+  assert.equal(actionableConfirmations(f.db), 0);
+  assert.equal(f.status(r.id).reason, "setup_required");
+  await f.mail.drain();
+  assert.equal(f.messages.length, 0);
+});
+test("owner test-send intents deduplicate concurrent calls, interrupted responses and changed payloads", async (t) => {
+  const f = await mailFixture(t),
+    request = crypto.randomUUID(),
+    rev = f.db.config().revision;
+  const entered = deferred<void>(),
+    response = deferred<Response>();
+  f.setResponse(() => {
+    entered.resolve();
+    return response.promise;
+  });
+  const send = () => f.mail.test("it", f.id, rev, request, allow);
+  const first = send();
+  await entered.promise;
+  assert.equal((await send()).state, "sending");
+  await assert.rejects(
+    f.mail.test("en", f.id, rev, request, allow),
+    /request_conflict/,
+  );
+  response.resolve(Response.json({ id: "accepted" }));
+  await first;
+  assert.equal(
+    (
+      await new Notifications(f.db, f.ledger, f.c).test(
+        "it",
+        f.id,
+        rev,
+        request,
+        allow,
+      )
+    ).state,
+    "accepted",
+  );
+  assert.equal(f.messages.length, 1);
+  f.setResponse(() => {
+    throw Error("lost response");
+  });
+  const another = crypto.randomUUID();
+  for (let i = 0; i < 2; i++)
+    assert.equal(
+      (await f.mail.test("it", f.id, rev, another, allow)).state,
+      "uncertain",
+    );
+  assert.equal(f.messages.length, 2);
+  f.db.run(
+    "UPDATE requests SET result=? WHERE id=?",
+    JSON.stringify({ state: "sending", started: 0 }),
+    request,
+  );
+  assert.equal((await send()).state, "uncertain");
+  assert.equal(f.messages.length, 2);
 });

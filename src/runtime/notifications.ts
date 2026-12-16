@@ -1,3 +1,4 @@
+import { ProviderThrottle } from "../providers/calendar";
 import {
   emailTemplate,
   renderEmail,
@@ -59,12 +60,12 @@ export class Notifications {
       return "disabled";
     if (
       !grant ||
-      grant.health !== "verified" ||
       grant.subject !== j.subject ||
       grant.email !== j.sender ||
       grant.generation !== j.generation
     )
       return "sender_changed";
+    if (grant.health !== "verified") return "reauth_required";
     if (
       !b ||
       !b.salt ||
@@ -105,9 +106,12 @@ export class Notifications {
   }
   private async dispatch(j: Job) {
     const defer = (reason: string) => {
-      if (reason === "operation_pending")
-        this.set(j, "queued", reason, Date.now() + 60000);
-      else this.set(j, "suppressed", reason);
+      if (reason === "operation_pending") {
+        const booking = this.ledger.booking(j.booking)!;
+        // Calendar completion wakes this row in the same transaction. Expiry is
+        // the only remaining mail deadline while that operation is unresolved.
+        this.set(j, "queued", reason, booking.start + booking.duration * 60000);
+      } else this.set(j, "suppressed", reason);
     };
     const reason = this.eligible(j);
     if (reason) return defer(reason);
@@ -118,10 +122,14 @@ export class Notifications {
     let token: string;
     try {
       token = await this.connections.mailAccess();
-    } catch {
+    } catch (error) {
       const current = this.eligible(j);
       if (current) return defer(current);
-      this.retry(j, "token_unavailable", 0);
+      this.retry(
+        j,
+        "token_unavailable",
+        error instanceof ProviderThrottle ? error.retryAt : 0,
+      );
       return;
     }
     let raw: string, recipientKey: string;
@@ -185,8 +193,10 @@ export class Notifications {
     const active = this.job(j.booking);
     if (active?.revision !== j.revision + 1 || active.state !== "sending")
       return;
-    if (result.state === "retry")
+    if (result.state === "retry") {
+      if (active.reason) return this.set(active, "suppressed", active.reason);
       return this.retry(active, "provider_limit", result.after);
+    }
     if (result.state === "reauth_required")
       this.db.run(
         "UPDATE gmail_grant SET health='reauth_required' WHERE generation=?",
@@ -268,8 +278,46 @@ export class Notifications {
     lang: Locale,
     link: string | undefined,
     revision: number,
+    request: string,
     validate: () => void,
   ) {
+    const fp = await digest(
+      JSON.stringify(["confirmation_test", lang, link ?? null, revision]),
+    );
+    const replay = () => {
+      validate();
+      this.db.writable();
+      const old = this.db.one<{
+        actor: string;
+        fingerprint: string;
+        result: string;
+      }>("SELECT actor,fingerprint,result FROM requests WHERE id=?", request);
+      if (!old) return;
+      check(
+        old.actor === "owner" && old.fingerprint === fp,
+        "request_conflict",
+        409,
+      );
+      const prior = JSON.parse(old.result) as {
+        state: string;
+        started?: number;
+      };
+      if (
+        prior.state === "sending" &&
+        Date.now() - (prior.started ?? 0) > 60000
+      ) {
+        this.db.run(
+          "UPDATE requests SET result=? WHERE id=? AND result=?",
+          JSON.stringify({ state: "uncertain" }),
+          request,
+          old.result,
+        );
+        return { state: "uncertain" };
+      }
+      return { state: prior.state };
+    };
+    const previous = replay();
+    if (previous) return previous;
     const { file } = this.db.config();
     const config = link
       ? file.links.find((l) => l.id === link)?.config
@@ -289,25 +337,44 @@ export class Notifications {
       tpl.senderName || file.host.profile.name,
       grant.email,
       msg,
-      crypto.randomUUID(),
+      request,
     );
     const token = await this.connections.mailAccess();
-    validate();
-    this.db.writable();
-    check(
-      this.db.config().revision === revision &&
-        this.connections.mailGrant()?.generation === grant.generation &&
-        this.connections.mailGrant()?.health === "verified",
-      "stale_revision",
-      409,
-    );
-    this.db.budget("mail:test", 3, 3600000);
+    const claimed = this.db.tx(() => {
+      const previous = replay();
+      if (previous) return previous;
+      const current = this.connections.mailGrant();
+      check(
+        this.db.config().revision === revision &&
+          current?.generation === grant.generation &&
+          current.health === "verified",
+        "stale_revision",
+        409,
+      );
+      this.db.budget("mail:test", 3, 3600000);
+      this.db.run(
+        "INSERT INTO requests VALUES(?,'owner',?,?)",
+        request,
+        fp,
+        JSON.stringify({ state: "sending", started: Date.now() }),
+      );
+    });
+    if (claimed) return claimed;
     const result = await transmit(token, raw);
     if (result.state === "reauth_required")
       this.db.run(
         "UPDATE gmail_grant SET health='reauth_required' WHERE generation=?",
         grant.generation,
       );
-    return { state: result.state === "retry" ? "rate_limited" : result.state };
+    const outcome = {
+      state: result.state === "retry" ? "rate_limited" : result.state,
+    };
+    this.db.run(
+      "UPDATE requests SET result=? WHERE id=? AND fingerprint=?",
+      JSON.stringify(outcome),
+      request,
+      fp,
+    );
+    return outcome;
   }
 }

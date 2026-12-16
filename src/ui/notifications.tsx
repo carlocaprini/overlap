@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { Locale } from "../domain/config";
 import {
   emailTemplate,
@@ -9,7 +9,6 @@ import {
 } from "../domain/email";
 import type { State } from "./admin";
 import { Field } from "./common";
-import type { Command } from "./links";
 
 export function TemplateEditor({
   value,
@@ -162,18 +161,27 @@ export function TemplateEditor({
 }
 export function EmailSettings({
   state,
-  command,
+  draft,
+  setDraft,
+  save,
+  discard,
   post,
 }: {
   state: State;
-  command: Command;
+  draft: HostEmail;
+  setDraft: (v: HostEmail) => void;
+  save: () => Promise<void>;
+  discard: () => void;
   post: (path: string, data: unknown) => Promise<unknown>;
 }) {
-  const [draft, setDraft] = useState<HostEmail>(
-    state.host.confirmationEmail ?? { enabled: false },
-  );
+  const dirty =
+    JSON.stringify(draft) !==
+    JSON.stringify(state.host.confirmationEmail ?? { enabled: false });
   const [lang, setLang] = useState<Locale>("en");
   const [test, setTest] = useState("");
+  const pendingTest = useRef<{ key: string; request: string } | undefined>(
+    undefined,
+  );
   const mail = state.mail;
   return (
     <section>
@@ -190,7 +198,9 @@ export function EmailSettings({
       </p>
       <button
         disabled={
-          state.synthetic || !state.health.some((p) => p.provider === "google")
+          dirty ||
+          state.synthetic ||
+          !state.health.some((p) => p.provider === "google")
         }
         onClick={() =>
           void post("/email/connect", { revision: state.revision })
@@ -228,36 +238,43 @@ export function EmailSettings({
       />
       <button
         disabled={!hostEmail.safeParse(draft).success}
-        onClick={() =>
-          void command("update_host_settings", {
-            confirmationEmail: draft,
-            revision: state.revision,
-          }).catch(() => {})
-        }
+        onClick={() => void save().catch(() => {})}
       >
         Save email settings
       </button>
+      {dirty && (
+        <>
+          <button onClick={discard}>Discard email edits</button>
+          <p>Save or discard your email edits before authorizing Gmail.</p>
+        </>
+      )}
       {draft.enabled && mail.health !== "verified" && (
         <p>
           Authorize Gmail to send confirmations. Guests can continue booking.
         </p>
       )}
       <button
-        disabled={
-          mail.health !== "verified" ||
-          JSON.stringify(draft) !==
-            JSON.stringify(state.host.confirmationEmail ?? { enabled: false })
-        }
+        disabled={mail.health !== "verified" || dirty}
         onClick={() => {
           setTest("");
-          void post("/email/test", { lang, revision: state.revision })
-            .then((r) =>
+          const key = lang + ":" + state.revision;
+          if (pendingTest.current?.key !== key)
+            pendingTest.current = { key, request: crypto.randomUUID() };
+          void post("/email/test", {
+            lang,
+            revision: state.revision,
+            request: pendingTest.current.request,
+          })
+            .then((r) => {
+              const outcome = (r as { state: string }).state;
+              if (outcome !== "sending") pendingTest.current = undefined;
+              setTest("Test email: " + outcome.replaceAll("_", " "));
+            })
+            .catch(() =>
               setTest(
-                "Test email: " +
-                  (r as { state: string }).state.replaceAll("_", " "),
+                "The test result is unavailable. Retry to check the same request.",
               ),
-            )
-            .catch(() => {});
+            );
         }}
       >
         Send test email to verified owner

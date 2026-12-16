@@ -1,3 +1,4 @@
+import { stopConfirmations } from "./confirmation-store";
 import {
   Apple,
   RejectedWrite,
@@ -307,9 +308,7 @@ export class Connections {
   removeMail() {
     this.advance("gmail");
     this.db.run("DELETE FROM gmail_grant");
-    this.db.run(
-      "UPDATE confirmation_jobs SET state='suppressed',reason='disconnected',revision=revision+1 WHERE state IN ('queued','prepared')",
-    );
+    stopConfirmations(this.db, "disconnected");
   }
   private mailRefresh?: { generation: number; token: Promise<string> };
   mailAccess() {

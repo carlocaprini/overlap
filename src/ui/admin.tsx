@@ -501,12 +501,16 @@ function Bookings({
                       ? " · " + b.confirmationEmail.reason.replaceAll("_", " ")
                       : ""}
                   </p>
-                  {b.confirmationEmail.reason === "setup_required" && (
-                    <p>Authorize Gmail in Notifications for future bookings.</p>
-                  )}
-                  {b.confirmationEmail.reason === "reauth_required" && (
-                    <p>Reconnect Gmail in Notifications before resending.</p>
-                  )}
+                  {b.confirmationEmail.reason === "setup_required" &&
+                    state.mail?.health !== "verified" && (
+                      <p>
+                        Authorize Gmail in Notifications for future bookings.
+                      </p>
+                    )}
+                  {b.confirmationEmail.reason === "reauth_required" &&
+                    state.mail?.health !== "verified" && (
+                      <p>Reconnect Gmail in Notifications before resending.</p>
+                    )}
                   {b.confirmationEmail.senderReady &&
                     state.host.confirmationEmail?.enabled &&
                     state.links.find((l) => l.id === b.link)?.config
@@ -1205,12 +1209,16 @@ export function Admin() {
   const [booking, setBooking] = useState(
     () => new URLSearchParams(location.search).get("booking") || "",
   );
+  const emailDraft = useOwnerDraft(
+    state?.host.confirmationEmail ?? { enabled: false },
+    state?.revision,
+  );
   const profileDraft = useOwnerDraft(state?.host.profile, state?.revision);
   const scheduleDraft = useOwnerDraft(state?.host.schedule, state?.revision);
   const { value: profile, change: setProfile } = profileDraft;
   const schedule = scheduleDraft.value;
   const [conflictedForm, setConflictedForm] = useState<
-    "Profile" | "Availability" | null
+    "Profile" | "Availability" | "Notifications" | null
   >(null);
   const lock = useRef(false);
   const received = useRef(0);
@@ -1324,7 +1332,9 @@ export function Admin() {
       if (e instanceof ApiError && e.code === "stale_revision")
         setConflictedForm(
           path === "/tools/update_host_settings"
-            ? "Profile"
+            ? typeof data === "object" && data && "confirmationEmail" in data
+              ? "Notifications"
+              : "Profile"
             : path === "/tools/update_availability_policy"
               ? "Availability"
               : null,
@@ -1349,6 +1359,7 @@ export function Admin() {
     setPending(true);
     try {
       await load();
+      if (conflictedForm === "Notifications") emailDraft.discardSubmitted();
       if (conflictedForm === "Profile") profileDraft.discardSubmitted();
       if (conflictedForm === "Availability") scheduleDraft.discardSubmitted();
       setConflictedForm(null);
@@ -1378,6 +1389,7 @@ export function Admin() {
     setPending(true);
     try {
       await api("/login", { password });
+      emailDraft.discard();
       profileDraft.discard();
       scheduleDraft.discard();
       setPassword("");
@@ -1661,9 +1673,17 @@ export function Admin() {
             )}
             {tab === "Notifications" && (
               <EmailSettings
-                key={state.revision}
+                draft={emailDraft.value!}
+                setDraft={emailDraft.change}
+                discard={emailDraft.discard}
+                save={async () => {
+                  await command("update_host_settings", {
+                    confirmationEmail: emailDraft.value,
+                    revision: emailDraft.revision,
+                  });
+                  emailDraft.discardSubmitted();
+                }}
                 state={state}
-                command={command}
                 post={post}
               />
             )}
