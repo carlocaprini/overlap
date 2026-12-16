@@ -27,6 +27,10 @@ test("every link field survives editor, configuration file and scoped MCP round 
     image: lang === "en" ? ("intersection" as const) : ("horizon" as const),
   });
   const config: Link = {
+    confirmationEmail: {
+      enabled: true,
+      body: { en: "A personal message for {{guest.name}}" },
+    },
     meeting: {
       method: "custom_url",
       url: "https://room.example.invalid/parity",
@@ -55,6 +59,11 @@ test("every link field survives editor, configuration file and scoped MCP round 
   };
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
+  await page.getByLabel("Send a confirmation email for this link").check();
+  await page.getByLabel("Customize personal message (EN)").check();
+  await page
+    .getByRole("textbox", { name: "Personal message", exact: true })
+    .fill(config.confirmationEmail!.body!.en!);
   await page.getByLabel("Default meeting method").selectOption("custom_url");
   await page
     .getByLabel("Custom meeting URL", { exact: true })
@@ -138,7 +147,7 @@ test("every link field survives editor, configuration file and scoped MCP round 
     .click();
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
   const previewRequests: string[] = [];
-  page.on("request", r => {
+  page.on("request", (r) => {
     if (r.url().includes("/api/v1/invites/")) previewRequests.push(r.url());
   });
   await button("Preview guest experience").click();
@@ -159,7 +168,10 @@ test("every link field survives editor, configuration file and scoped MCP round 
   await button("Mobile preview").click();
   const editorViewport = page.viewportSize()!;
   await page.setViewportSize({ width: 760, height: 850 });
-  await expect(page.locator(".preview .invite-panel")).toHaveCSS("display", "block");
+  await expect(page.locator(".preview .invite-panel")).toHaveCSS(
+    "display",
+    "block",
+  );
   expect(
     await page
       .locator(".preview .invite-panel img")
@@ -223,6 +235,8 @@ test("every link field survives editor, configuration file and scoped MCP round 
   const invitation = await (
     await req.get("/api/v1/invites/" + publicKey)
   ).json();
+  expect(invitation.confirmationEmail).toBeUndefined();
+  expect(JSON.stringify(invitation)).not.toContain("A personal message");
   expect(invitation.meeting).toEqual({
     method: "custom_url",
     allowGuestOverride: true,
@@ -277,6 +291,10 @@ test("every link field survives editor, configuration file and scoped MCP round 
     id: link.id,
     revision: changedResult.revision,
     request: crypto.randomUUID(),
+  });
+  expect(duplicateResult.data.config.confirmationEmail).toEqual({
+    ...config.confirmationEmail,
+    enabled: false,
   });
   const otherId = duplicateResult.data.id;
   const generic = await call("get_link_preview", { id: otherId, locale: "it" });
@@ -627,7 +645,9 @@ test("older grants can be revoked and issuance preserves the one-time token afte
       : r.fallback(),
   );
   await page.getByLabel("Token name").fill("Read links");
-  await page.getByRole("checkbox", { name: /View invitation settings and share links/ }).check();
+  await page
+    .getByRole("checkbox", { name: /View invitation settings and share links/ })
+    .check();
   await page.getByRole("button", { name: "Issue token" }).click();
   await expect(page.getByLabel("Copy this token now")).toHaveValue(
     "synthetic-one-time-value",

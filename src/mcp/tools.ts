@@ -1,3 +1,5 @@
+import { deliveryStatus } from "../runtime/confirmation-store";
+import { hostEmail } from "../domain/email";
 import { meetingUrl, publicMeeting } from "../domain/meeting";
 import { z } from "zod";
 import {
@@ -117,14 +119,23 @@ export function catalog(
       const link = result.data as {
         config?: Config["links"][number]["config"];
       };
-      if (link.config?.meeting?.method !== "custom_url") return result;
+      if (
+        !link.config ||
+        (!link.config.confirmationEmail &&
+          link.config.meeting?.method !== "custom_url")
+      )
+        return result;
+      const config = { ...link.config };
+      delete config.confirmationEmail;
       return {
         ...result,
         data: {
           ...link,
           config: {
-            ...link.config,
-            meeting: publicMeeting(link.config.meeting),
+            ...config,
+            ...(config.meeting
+              ? { meeting: publicMeeting(config.meeting) }
+              : {}),
           },
         },
       };
@@ -218,6 +229,8 @@ export function catalog(
       edit("edit_link", "links:write", v, (f) => {
         const l = link(f, v.id);
         const merged = mergePatch(l.config, v.patch) as typeof l.config;
+        if (v.patch.confirmationEmail)
+          merged.confirmationEmail = v.patch.confirmationEmail;
         if (merged.meeting.method === "google_meet")
           merged.meeting = {
             method: "google_meet",
@@ -238,6 +251,11 @@ export function catalog(
           id: crypto.randomUUID(),
           config: { ...link(f, v.id).config, enabled: false, slug: null },
         };
+        if (l.config.confirmationEmail)
+          l.config.confirmationEmail = {
+            ...l.config.confirmationEmail,
+            enabled: false,
+          };
         f.links.push(l);
         return l;
       }),
@@ -384,21 +402,29 @@ export function catalog(
     {},
     () => {
       const { revision, file } = db.config();
-      return { revision, profile: file.host.profile };
+      return {
+        revision,
+        profile: file.host.profile,
+        confirmationEmail: file.host.confirmationEmail ?? { enabled: false },
+      };
     },
   );
   add(
     "update_host_settings",
     "settings:write",
     "Update host settings.",
-    { ...base, profile: profile.partial() },
+    {
+      ...base,
+      profile: profile.partial().optional(),
+      confirmationEmail: hostEmail.optional(),
+    },
     (v) =>
-      edit(
-        "profile",
-        "settings:write",
-        v,
-        (f) => (f.host.profile = { ...f.host.profile, ...v.profile }),
-      ),
+      edit("profile", "settings:write", v, (f) => {
+        check(v.profile || v.confirmationEmail, "empty_patch");
+        if (v.confirmationEmail) f.host.confirmationEmail = v.confirmationEmail;
+        if (v.profile) f.host.profile = { ...f.host.profile, ...v.profile };
+        return v.confirmationEmail ?? f.host.profile;
+      }),
   );
   add(
     "list_calendar_connections",
@@ -466,6 +492,7 @@ export function catalog(
     version: b.version,
     start: b.start,
     duration: b.duration,
+    confirmationEmail: deliveryStatus(db, b.id),
     ...bookingContact(b),
     presentation: JSON.parse(b.snapshot),
     meet: b.meet,

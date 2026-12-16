@@ -12,6 +12,8 @@ import {
   type Provider,
   type Source,
 } from "../providers/calendar";
+import { z } from "zod";
+import { mailScopes, hasMailScopes } from "../providers/gmail";
 import type { Interval } from "../domain/availability";
 import {
   bounded,
@@ -292,7 +294,123 @@ export class Connections {
       this.health(provider, "unknown");
     // A directory listing cannot verify required busy coverage or advance its last success.
   }
-  async start(session: string, write: boolean) {
+  mailGrant() {
+    return this.db.one<{
+      subject: string;
+      email: string;
+      generation: number;
+      health: string;
+    }>(
+      "SELECT subject,email,generation,health FROM gmail_grant WHERE subject=(SELECT identity FROM connections WHERE provider='google')",
+    );
+  }
+  removeMail() {
+    this.advance("gmail");
+    this.db.run("DELETE FROM gmail_grant");
+    this.db.run(
+      "UPDATE confirmation_jobs SET state='suppressed',reason='disconnected',revision=revision+1 WHERE state IN ('queued','prepared')",
+    );
+  }
+  private mailRefresh?: { generation: number; token: Promise<string> };
+  mailAccess() {
+    const generation = this.epoch("gmail");
+    if (this.mailRefresh?.generation === generation)
+      return this.mailRefresh.token;
+    const token = this.refreshMail().finally(() => {
+      if (this.mailRefresh?.token === token) this.mailRefresh = undefined;
+    });
+    this.mailRefresh = { generation, token };
+    return token;
+  }
+  private async verifySender(token: string, subject: string, email: string) {
+    const verified = await payload<{
+      sub: string;
+      email: string;
+      email_verified: boolean;
+    }>(
+      await remote("https://openidconnect.googleapis.com/v1/userinfo", {
+        headers: { Authorization: "Bearer " + token },
+      }),
+    );
+    check(
+      verified.sub === subject &&
+        verified.email === email &&
+        verified.email_verified === true,
+      "unverified_sender",
+      403,
+    );
+  }
+  private async refreshMail() {
+    const sender = this.mailGrant();
+    check(
+      !this.synthetic && sender?.health === "verified",
+      "mail_setup_required",
+      409,
+    );
+    const row = this.db.one<{ secret: string }>(
+      "SELECT secret FROM gmail_grant",
+    )!;
+    const cred = await unseal<Credential>(
+      this.env.CREDENTIAL_KEY,
+      "gmail:" + sender.subject,
+      row.secret,
+    );
+    check(
+      this.mailGrant()?.generation === sender.generation,
+      "stale_grant",
+      409,
+    );
+    if (cred.access && (cred.expires ?? 0) > Date.now() + 60000)
+      return cred.access;
+    try {
+      const grant = await this.token({
+        grant_type: "refresh_token",
+        refresh_token: cred.refresh!,
+      });
+      check(
+        grant.scope === undefined || hasMailScopes(grant.scope),
+        "insufficient_grant",
+        403,
+      );
+      await this.verifySender(grant.access_token, sender.subject, sender.email);
+      const secret = await seal(
+        this.env.CREDENTIAL_KEY,
+        "gmail:" + sender.subject,
+        {
+          refresh: grant.refresh_token || cred.refresh,
+          access: grant.access_token,
+          expires: Date.now() + grant.expires_in * 1000,
+        },
+      );
+      check(
+        this.mailGrant()?.generation === sender.generation,
+        "stale_grant",
+        409,
+      );
+      this.db.run(
+        "UPDATE gmail_grant SET secret=? WHERE generation=?",
+        secret,
+        sender.generation,
+      );
+      return grant.access_token;
+    } catch (e) {
+      if (
+        e instanceof Fault &&
+        [
+          "invalid_grant",
+          "insufficient_grant",
+          "unverified_sender",
+          "reauth_required",
+        ].includes(e.code)
+      )
+        this.db.run(
+          "UPDATE gmail_grant SET health='reauth_required' WHERE generation=?",
+          sender.generation,
+        );
+      throw e;
+    }
+  }
+  async start(session: string, write: boolean, mail = false) {
     this.db.writable();
     check(!this.synthetic, "synthetic_environment", 409);
     check(
@@ -300,18 +418,23 @@ export class Connections {
       "setup_required",
       503,
     );
+    if (mail) check(this.row("google"), "google_required", 409);
+    const generation = this.epoch("google");
+    const mailGeneration = mail ? this.epoch("gmail") : undefined;
     const state = random(),
       verifier = random(),
       hash = await digest(state);
+    const body = await seal(this.env.CREDENTIAL_KEY, "oauth:" + hash, {
+      write,
+      verifier,
+      generation,
+      mailGeneration,
+    });
     this.db.run(
       "INSERT INTO grants VALUES(?,?,?,?)",
       hash,
       session,
-      await seal(this.env.CREDENTIAL_KEY, "oauth:" + hash, {
-        write,
-        verifier,
-        generation: this.epoch("google"),
-      }),
+      body,
       Date.now() + 600000,
     );
     const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
@@ -319,7 +442,7 @@ export class Connections {
       response_type: "code",
       client_id: this.env.GOOGLE_CLIENT_ID,
       redirect_uri: this.env.PUBLIC_ORIGIN + "/api/v1/google/callback",
-      scope: scopes(write).join(" "),
+      scope: (mail ? mailScopes : scopes(write)).join(" "),
       state,
       code_challenge: await digest(verifier),
       code_challenge_method: "S256",
@@ -348,7 +471,8 @@ export class Connections {
       this.db.run("DELETE FROM grants WHERE hash=?", hash);
       return row;
     });
-    const { write, verifier, generation } = await unseal<{
+    const { write, verifier, generation, mailGeneration } = await unseal<{
+      mailGeneration?: number;
       write: boolean;
       verifier: string;
       generation: number;
@@ -361,11 +485,17 @@ export class Connections {
     });
     check(
       typeof grant.scope === "string" &&
-        scopes(write).every((s) => grant.scope!.split(/\s+/).includes(s)),
+        (mailGeneration !== undefined
+          ? hasMailScopes(grant.scope)
+          : scopes(write).every((s) => grant.scope!.split(/\s+/).includes(s))),
       "insufficient_grant",
       403,
     );
-    const info = await payload<{ sub: string }>(
+    const info = await payload<{
+      sub: string;
+      email?: string;
+      email_verified?: boolean;
+    }>(
       await remote("https://openidconnect.googleapis.com/v1/userinfo", {
         headers: { Authorization: "Bearer " + grant.access_token },
       }),
@@ -377,6 +507,53 @@ export class Connections {
     );
     const old = this.row("google");
     check(!old || old.identity === info.sub, "account_conflict", 409);
+    if (mailGeneration !== undefined) {
+      check(
+        old?.identity === info.sub &&
+          info.email_verified === true &&
+          z.email().max(254).safeParse(info.email).success,
+        "unverified_sender",
+        403,
+      );
+      check(grant.refresh_token, "offline_grant_required", 403);
+      // Verify this grant can independently obtain a durable sending token.
+      const fresh = await this.token({
+        grant_type: "refresh_token",
+        refresh_token: grant.refresh_token,
+      });
+      check(
+        hasMailScopes(fresh.scope ?? grant.scope),
+        "insufficient_grant",
+        403,
+      );
+      await this.verifySender(fresh.access_token, info.sub, info.email!);
+      const secret = await seal(this.env.CREDENTIAL_KEY, "gmail:" + info.sub, {
+        refresh: fresh.refresh_token || grant.refresh_token,
+        access: fresh.access_token,
+        expires: Date.now() + fresh.expires_in * 1000,
+      });
+      this.db.tx(() => {
+        authorize();
+        this.db.writable();
+        check(
+          this.epoch("google") === generation &&
+            this.row("google")?.identity === info.sub &&
+            this.epoch("gmail") === mailGeneration,
+          "stale_grant",
+          409,
+        );
+        const next = this.advance("gmail");
+        this.db.run(
+          "INSERT OR REPLACE INTO gmail_grant VALUES(1,?,?,?,?, 'verified')",
+          info.sub,
+          info.email!,
+          next,
+          secret,
+        );
+        this.recordRevision("google", "connect_email");
+      });
+      return "Notifications";
+    }
     const refresh =
       grant.refresh_token || (old && (await this.credentials(old)).refresh);
     check(refresh, "offline_grant_required", 403);
@@ -568,6 +745,7 @@ export class Connections {
       if (provider === "google")
         check(!this.requiresWriteGrant(), "destination_dependencies", 409);
       this.advance(provider);
+      if (provider === "google") this.removeMail();
       const old = this.row(provider);
       for (const source of JSON.parse(
         old?.sources ?? "[]",

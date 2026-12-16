@@ -45,6 +45,12 @@ Register the exact redirect URI `https://<your-host>/api/v1/google/callback`. Co
 
 External OAuth applications in testing can receive short-lived refresh tokens. Check your consent mode, audience restrictions and applicable verification requirements. Test refresh with the actual grant after the relevant expiry window before declaring the installation operational. [Calendar scopes](https://developers.google.com/workspace/calendar/api/auth) · [OAuth token expiry](https://developers.google.com/identity/protocols/oauth2#expiration)
 
+### Optional Gmail confirmations
+
+Enable the Gmail API in the same Google Cloud project as Calendar. In Control Center → Notifications, authorize the account already connected to Calendar. Overlap requests OpenID, verified email identity and Gmail send permission. It checks a refreshed token before saving the encrypted sending grant. Mail authorization, templates and per-link switches are optional. Local disconnect removes the sending credential. Revoking the application through Google can also revoke Calendar access.
+
+For a personal installation, check Google's personal-use verification exception and the OAuth consent screen audience. External projects in Testing may receive refresh tokens that expire after seven days. The default Standard Tier has no Google Cloud usage charges. Gmail account sending limits and API throttling still apply. Overlap does not enroll projects in a billing tier. Verify consent, refresh after expiry, EN/IT rendering and Calendar invitations on an authorized test account before claiming live compatibility. [Gmail scopes](https://developers.google.com/workspace/gmail/api/auth/scopes) · [Verification exceptions](https://support.google.com/cloud/answer/13464323) · [Gmail quotas](https://developers.google.com/workspace/gmail/api/guides/quotas)
+
 ## Optional iCloud
 
 Create an app-specific password using an Apple Account with two-factor authentication. Enter it only in the authenticated **Calendars** form. Discovery follows authenticated CalDAV principal and calendar-home-set responses on allowed Apple HTTPS hosts. Select the calendars to check, including shared calendars as needed. Verify access after sharing changes. Revoke the app-specific password with Apple to invalidate external access. [Apple app-specific passwords](https://support.apple.com/en-us/102654)

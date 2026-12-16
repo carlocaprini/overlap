@@ -67,6 +67,15 @@ export class Store {
       503,
     );
     this.run(
+      "CREATE TABLE IF NOT EXISTS gmail_grant(singleton INTEGER PRIMARY KEY CHECK(singleton=1),subject TEXT NOT NULL,email TEXT NOT NULL,generation INTEGER NOT NULL,secret TEXT NOT NULL,health TEXT NOT NULL)",
+    );
+    this.run(
+      "CREATE TABLE IF NOT EXISTS confirmation_jobs(booking TEXT PRIMARY KEY,template TEXT NOT NULL,subject TEXT NOT NULL,sender TEXT NOT NULL,generation INTEGER NOT NULL,state TEXT NOT NULL,due INTEGER NOT NULL,attempt INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 1,reason TEXT NOT NULL DEFAULT '')",
+    );
+    this.run(
+      "CREATE INDEX IF NOT EXISTS confirmation_due ON confirmation_jobs(state,due)",
+    );
+    this.run(
       "CREATE TABLE IF NOT EXISTS challenge_claims(proof TEXT PRIMARY KEY,intent TEXT NOT NULL,verification TEXT NOT NULL,expires INTEGER NOT NULL)",
     );
     this.run(
@@ -277,6 +286,7 @@ export class Store {
         const changes: string[] = [];
         for (const section of [
           "profile",
+          "confirmationEmail",
           "paused",
           "schedule",
           "calendars",
@@ -293,6 +303,23 @@ export class Store {
         }
         return { revision, changed: changes.length > 0, changes };
       }
+      if (
+        previous.file.host.confirmationEmail?.enabled &&
+        !file.host.confirmationEmail?.enabled
+      )
+        this.run(
+          "UPDATE confirmation_jobs SET state='suppressed',reason='disabled',revision=revision+1 WHERE state IN ('prepared','queued')",
+        );
+      for (const row of file.links)
+        if (
+          previous.file.links.find((l) => l.id === row.id)?.config
+            .confirmationEmail?.enabled &&
+          !row.config.confirmationEmail?.enabled
+        )
+          this.run(
+            "UPDATE confirmation_jobs SET state='suppressed',reason='disabled',revision=revision+1 WHERE booking IN (SELECT id FROM bookings WHERE link=?) AND state IN ('prepared','queued')",
+            row.id,
+          );
       for (const provider of ["google", "icloud"] as const) {
         const old = previous.file.host.calendars;
         if (
