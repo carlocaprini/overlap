@@ -87,7 +87,7 @@ export function Links({
   const [edit, setEdit] = useState<string | null>(null),
     [draft, set] = useState<Link>(defaultLink),
     [lang, setLang] = useState<Locale>("en"),
-    [preview, setPreview] = useState(false),
+    [preview, setPreview] = useState<false | "availability" | "meeting">(false),
     [narrow, setNarrow] = useState(false),
     [mode, setMode] = useState("light"),
     [tab, setTab] = useState("Invitation"),
@@ -385,6 +385,78 @@ export function Links({
               />{" "}
               Enable new bookings
             </label>
+            <fieldset>
+              <legend>Meeting location</legend>
+              <Field label="Default meeting method">
+                <select
+                  value={draft.meeting.method}
+                  onChange={(e) => {
+                    const allowGuestOverride = draft.meeting.allowGuestOverride;
+                    set({
+                      ...draft,
+                      meeting:
+                        e.target.value === "custom_url"
+                          ? {
+                              method: "custom_url",
+                              url: "",
+                              allowGuestOverride,
+                            }
+                          : { method: "google_meet", allowGuestOverride },
+                    });
+                  }}
+                >
+                  <option value="google_meet">
+                    Automatically generate Google Meet
+                  </option>
+                  <option value="custom_url">Custom meeting URL</option>
+                </select>
+              </Field>
+              {draft.meeting.method === "custom_url" && (
+                <Field label="Custom meeting URL">
+                  <input
+                    type="url"
+                    required
+                    value={draft.meeting.url}
+                    onChange={(e) =>
+                      set({
+                        ...draft,
+                        meeting: {
+                          method: "custom_url",
+                          allowGuestOverride: draft.meeting.allowGuestOverride,
+                          url: e.target.value,
+                        },
+                      })
+                    }
+                  />
+                </Field>
+              )}
+              <label>
+                <input
+                  type="checkbox"
+                  checked={draft.meeting.allowGuestOverride}
+                  onChange={(e) =>
+                    set({
+                      ...draft,
+                      meeting: {
+                        ...draft.meeting,
+                        allowGuestOverride: e.target.checked,
+                      },
+                    })
+                  }
+                />{" "}
+                Allow guests to provide their own meeting link
+              </label>
+              <button
+                type="button"
+                onClick={() =>
+                  setPreview(preview === "meeting" ? false : "meeting")
+                }
+              >
+                {preview === "meeting"
+                  ? "Close meeting preview"
+                  : "Preview meeting choices"}
+              </button>
+            </fieldset>
             {(["title", "description", "welcome"] as const).map((k) => (
               <Field
                 label={
@@ -582,8 +654,15 @@ export function Links({
           <button className="primary" disabled={baseRevision !== revision}>
             Save invitation
           </button>
-          <button type="button" onClick={() => setPreview(!preview)}>
-            {preview ? "Close guest preview" : "Preview guest experience"}
+          <button
+            type="button"
+            onClick={() =>
+              setPreview(preview === "availability" ? false : "availability")
+            }
+          >
+            {preview === "availability"
+              ? "Close guest preview"
+              : "Preview guest experience"}
           </button>
         </div>
       </form>
@@ -602,10 +681,11 @@ export function Links({
               {narrow ? "Wide preview" : "Mobile preview"}
             </button>
           </div>
-          {edit !== "new" && (
+          {preview === "availability" && edit !== "new" && (
             <p>
               Availability uses the saved invitation and calendars.{" "}
-              {dirty && "Unsaved edits affect preview text and styling only. "}
+              {dirty &&
+                "Unsaved edits to text, styling and meeting settings appear in this preview. "}
               Selecting a time does not create a booking.
             </p>
           )}
@@ -615,9 +695,14 @@ export function Links({
           >
             {linkSchema.safeParse(draft).success ? (
               <Guest
-                key={edit}
+                key={edit + preview}
+                meetingPreview={preview === "meeting"}
                 preview={draft}
-                previewKey={links.find((link) => link.id === edit)?.key}
+                previewKey={
+                  preview === "availability"
+                    ? links.find((link) => link.id === edit)?.key
+                    : undefined
+                }
                 previewLang={lang}
                 previewHost={host}
               />

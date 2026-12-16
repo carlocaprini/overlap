@@ -1,3 +1,4 @@
+import { generatedMeeting, meetingSettings } from "./meeting";
 import { z } from "zod";
 import { Temporal } from "@js-temporal/polyfill";
 
@@ -101,6 +102,7 @@ export const linkSchema = z
     text: z.strictObject({ en: copy, it: copy }),
     shareLocale: locale,
     preview: z.boolean(),
+    meeting: meetingSettings.default(generatedMeeting),
     note: z.boolean(),
     theme: z.strictObject({
       version: z.literal(1),
@@ -154,10 +156,17 @@ export const fileSchema = z
         f.links.filter((l) => l.config.slug).length,
     "Duplicate link",
   )
-  .refine(
-    (f) => new TextEncoder().encode(JSON.stringify(f)).length <= 96000,
-    "Configuration exceeds 96 KB",
-  );
+  .refine((f) => {
+    // Preserve the v1 budget for links that use the implicit default.
+    const compact = JSON.stringify(f, (key, value) =>
+      key === "meeting" &&
+      value.method === "google_meet" &&
+      !value.allowGuestOverride
+        ? undefined
+        : value,
+    );
+    return new TextEncoder().encode(compact).length <= 96000;
+  }, "Configuration exceeds 96 KB");
 export type Config = z.infer<typeof fileSchema>;
 export type Host = z.infer<typeof hostSchema>;
 export type Link = z.infer<typeof linkSchema>;
@@ -182,6 +191,7 @@ export function defaultLink(): Link {
     },
     shareLocale: "en",
     preview: true,
+    meeting: { ...generatedMeeting },
     note: false,
     theme: { version: 1, preset: "indigo" },
     duration: 30,

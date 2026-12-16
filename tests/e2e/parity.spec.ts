@@ -27,6 +27,11 @@ test("every link field survives editor, configuration file and scoped MCP round 
     image: lang === "en" ? ("intersection" as const) : ("horizon" as const),
   });
   const config: Link = {
+    meeting: {
+      method: "custom_url",
+      url: "https://room.example.invalid/parity",
+      allowGuestOverride: true,
+    },
     slug: "round-trip",
     enabled: true,
     note: true,
@@ -50,6 +55,13 @@ test("every link field survives editor, configuration file and scoped MCP round 
   };
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
+  await page.getByLabel("Default meeting method").selectOption("custom_url");
+  await page
+    .getByLabel("Custom meeting URL", { exact: true })
+    .fill("https://room.example.invalid/parity");
+  await page
+    .getByLabel("Allow guests to provide their own meeting link")
+    .check();
   await page.getByLabel("Optional URL label").fill(config.slug!);
   await page
     .locator("form")
@@ -207,6 +219,18 @@ test("every link field survives editor, configuration file and scoped MCP round 
   };
   const remote = await call("get_booking_link", { id: link.id });
   expect(remote.config).toEqual(config);
+  const publicKey = new URL(remote.share.en).pathname.split("/")[2];
+  const invitation = await (
+    await req.get("/api/v1/invites/" + publicKey)
+  ).json();
+  expect(invitation.meeting).toEqual({
+    method: "custom_url",
+    allowGuestOverride: true,
+  });
+  expect(JSON.stringify(invitation)).not.toContain("room.example.invalid");
+  expect(
+    await (await req.get(new URL(remote.share.en).pathname)).text(),
+  ).not.toContain("room.example.invalid");
   const publishedCards = new Map<string, Buffer>();
   for (const locale of ["en", "it"]) {
     const preview = await call("get_link_preview", { id: link.id, locale });
@@ -293,9 +317,17 @@ test("every link field survives editor, configuration file and scoped MCP round 
     id: otherId,
     revision: personalized.revision,
     request: crypto.randomUUID(),
-    patch: { duration: 42, text: { en: { title: "Second invitation" } } },
+    patch: {
+      meeting: { method: "google_meet" },
+      duration: 42,
+      text: { en: { title: "Second invitation" } },
+    },
   };
   const second = await call("update_booking_link", secondUpdate);
+  expect(second.data.config.meeting).toEqual({
+    method: "google_meet",
+    allowGuestOverride: true,
+  });
   const audit = (await (
     await req.get("/api/v1/admin/activity?action=edit_link&actor=" + token.id)
   ).json()) as { resource: string; correlation: string }[];
@@ -369,6 +401,13 @@ test("every link field survives editor, configuration file and scoped MCP round 
     .getByRole("button", { name: "Edit" })
     .click();
   await expect(page.getByLabel("Optional URL label")).toHaveValue("");
+  previewRequests.length = 0;
+  await button("Preview meeting choices").click();
+  await expect(page.locator(".preview").getByRole("checkbox")).toBeVisible();
+  await page.locator(".preview").getByRole("checkbox").check();
+  await expect(page.locator(".preview input[inputmode=url]")).toBeVisible();
+  await button("Close meeting preview").click();
+  expect(previewRequests).toEqual([]);
   await button("Sharing").click();
   await expect(
     page.getByLabel("Show personalized social preview"),

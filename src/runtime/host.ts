@@ -1,3 +1,4 @@
+import { publicMeeting } from "../domain/meeting";
 import { DurableObject } from "cloudflare:workers";
 import { Temporal } from "@js-temporal/polyfill";
 import { z } from "zod";
@@ -336,6 +337,7 @@ export class HostObject extends DurableObject<Env> {
       this.db.budget("token:" + current.id, 60, 60000);
       const actor: Actor = {
         id: current.id,
+        canReadLinks: () => JSON.parse(token().scopes).includes("links:read"),
         allow: (s) => {
           if (!JSON.parse(token().scopes).includes(s)) {
             this.db.denied(current.id, s);
@@ -432,7 +434,7 @@ export class HostObject extends DurableObject<Env> {
         this.db,
         this.connections,
         this.ledger,
-        { id: "owner", allow: validate },
+        { id: "owner", allow: validate, canReadLinks: () => true },
         url.origin,
       );
       if (get && p === "/admin/state") {
@@ -905,6 +907,7 @@ export class HostObject extends DurableObject<Env> {
         description: text.description,
         duration: link.duration,
         note: link.note,
+        meeting: publicMeeting(link.meeting),
         preview: link.preview,
         socialTitle: text.socialTitle || text.title,
         socialDescription: text.socialDescription || text.description,

@@ -1,5 +1,6 @@
+import { generatedMeeting } from "../domain/meeting";
 import { emptyConfig, fileSchema, type Config } from "../domain/config";
-import { check, Fault, random } from "./security";
+import { canonical, check, Fault, random } from "./security";
 const ledgerTables = `CREATE TABLE bookings(id TEXT PRIMARY KEY,link TEXT NOT NULL,version INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','confirmed','cancelled','failed','needs_review')),start INTEGER NOT NULL CHECK(start>=0),duration INTEGER NOT NULL CHECK(duration BETWEEN 1 AND 60),before INTEGER NOT NULL CHECK(before BETWEEN 0 AND 240),after INTEGER NOT NULL CHECK(after BETWEEN 0 AND 240),destination TEXT NOT NULL,event TEXT NOT NULL UNIQUE,guest TEXT NOT NULL,snapshot TEXT NOT NULL,salt TEXT NOT NULL,manage TEXT NOT NULL,status TEXT NOT NULL,etag TEXT NOT NULL,meet TEXT NOT NULL,ended INTEGER) STRICT;
         CREATE INDEX bookings_start ON bookings(start);
         CREATE INDEX bookings_manage ON bookings(manage);
@@ -153,7 +154,10 @@ export class Store {
     const row = this.one<{ revision: number; body: string }>(
       "SELECT * FROM config WHERE singleton=1",
     )!;
-    return { revision: row.revision, file: JSON.parse(row.body) as Config };
+    const file = JSON.parse(row.body) as Config;
+    for (const link of file.links)
+      link.config.meeting ??= { ...generatedMeeting };
+    return { revision: row.revision, file };
   }
   audit(
     actor: string,
@@ -284,7 +288,7 @@ export class Store {
             changes.push("host." + section);
         for (const l of file.links) {
           const old = previous.file.links.find((x) => x.id === l.id);
-          if (!old || JSON.stringify(l.config) !== JSON.stringify(old.config))
+          if (!old || canonical(l.config) !== canonical(old.config))
             changes.push("links." + l.id);
         }
         return { revision, changed: changes.length > 0, changes };

@@ -59,6 +59,7 @@ export interface EventIntent {
   duration: number;
   guest: Guest;
   title: string;
+  externalUrl?: string;
   description: string;
   etag: string;
 }
@@ -71,6 +72,8 @@ export interface Observation {
   email: string;
   etag: string;
   meet: string;
+  location?: string;
+  nativeConference?: boolean;
   conference?: "ready" | "pending" | "failed";
   cancelled: boolean;
 }
@@ -273,6 +276,8 @@ export class Google {
       extendedProperties?: { private?: Record<string, string> };
       start?: { dateTime: string };
       end?: { dateTime: string };
+      location?: string;
+      hangoutLink?: string;
       attendees?: { email: string }[];
       conferenceData?: {
         createRequest?: { status?: { statusCode: string } };
@@ -299,6 +304,8 @@ export class Google {
       end: Date.parse(e.end?.dateTime ?? ""),
       email: e.attendees?.length === 1 ? e.attendees[0].email : "",
       cancelled: e.status === "cancelled",
+      location: e.location,
+      nativeConference: Boolean(e.conferenceData || e.hangoutLink),
       meet: video?.uri ?? "",
       conference: video
         ? "ready"
@@ -308,6 +315,7 @@ export class Google {
     };
   }
   async write(kind: string, i: EventIntent) {
+    check(kind !== "repair" || !i.externalUrl, "repair_not_applicable", 409);
     const time = {
       start: { dateTime: new Date(i.start).toISOString() },
       end: { dateTime: new Date(i.start + i.duration * 60000).toISOString() },
@@ -328,13 +336,23 @@ export class Google {
         ? {
             id: i.id,
             summary: i.title,
-            description: i.description,
+            description: i.externalUrl
+              ? i.description +
+                "\n" +
+                (i.guest.locale === "it"
+                  ? "Partecipa all’incontro"
+                  : "Join meeting") +
+                "\n" +
+                i.externalUrl.replaceAll("&", "&amp;").replaceAll("'", "&#39;")
+              : i.description,
             attendees: [{ email: i.guest.email }],
             visibility: "private",
             guestsCanInviteOthers: false,
             ...time,
             ...marker,
-            conferenceData,
+            ...(i.externalUrl
+              ? { location: i.externalUrl }
+              : { conferenceData }),
           }
         : kind === "move"
           ? { ...time, ...marker }

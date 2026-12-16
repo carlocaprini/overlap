@@ -1,3 +1,4 @@
+import type { MeetingView } from "../domain/meeting";
 import { guestDetails } from "../domain/guest";
 import {
   type Locale,
@@ -32,10 +33,15 @@ import {
 } from "./security";
 import type { Store } from "./db";
 export const holdRangeQuery = "SELECT * FROM holds WHERE start BETWEEN ? AND ?";
-export const guestInput = guestDetails.extend({
-  zone,
-  locale,
-});
+const guestInput = guestDetails
+  .extend({
+    zone,
+    locale,
+  })
+  .transform((guest) => {
+    if (!guest.meetingUrl?.trim()) delete guest.meetingUrl;
+    return guest;
+  });
 export const mutation = z.strictObject({
   kind: z.enum(["create", "move", "cancel", "repair"]),
   request: z.uuid(),
@@ -62,6 +68,26 @@ export interface Booking extends Hold {
   etag: string;
   meet: string;
   ended: number | null;
+}
+// Meeting intent shares the private guest payload's retention and archive lifecycle.
+function bookingDetails(b: Booking) {
+  const { meeting, ...guest } = JSON.parse(b.guest) as Guest & {
+    meeting?: MeetingView;
+  };
+  return { guest, meeting };
+}
+export function bookingContact(b: Booking) {
+  const { guest, meeting } = bookingDetails(b);
+  if (!guest.email) return { guest, meeting: undefined };
+  const url = b.state === "confirmed" ? meeting?.url || b.meet : undefined;
+  return {
+    guest,
+    meeting: {
+      method: meeting?.method ?? "google_meet",
+      source: meeting?.source ?? "host_default",
+      ...(url ? { url } : {}),
+    } satisfies MeetingView,
+  };
 }
 export interface Op {
   id: string;
@@ -224,8 +250,8 @@ export class Ledger {
     authorize: () => void,
   ) {
     this.db.writable();
-    const m = mutation.parse(input),
-      fp = await digest(canonical(m)),
+    const m = mutation.parse(input);
+    const fp = await digest(canonical(m)),
       id = m.booking ?? crypto.randomUUID(),
       salt = capabilitySalt(this.key);
     const manageHash =
@@ -266,6 +292,12 @@ export class Ledger {
         "operation_pending",
         409,
       );
+      if (m.kind === "repair" && old)
+        check(
+          bookingContact(old).meeting?.method === "google_meet",
+          "repair_not_applicable",
+          409,
+        );
       let target = old?.start ?? 0;
       const link = old
         ? {
@@ -309,9 +341,25 @@ export class Ledger {
           !m.booking && m.guest && (link.note || !m.guest.note) && statusHash,
           "invalid_guest",
         );
+        const { meetingUrl: override, ...guest } = m.guest;
+        check(
+          !override || link.meeting.allowGuestOverride,
+          "override_not_allowed",
+          403,
+        );
+        const url =
+          override ??
+          (link.meeting.method === "custom_url" ? link.meeting.url : undefined);
+        const meeting: MeetingView | undefined = url
+          ? {
+              method: "custom_url",
+              source: override ? "guest_override" : "host_default",
+              url,
+            }
+          : undefined;
         this.db.rememberDestination(file.host.calendars.destination!);
         this.db.run(
-          "INSERT INTO bookings VALUES(?,?,1,'pending',?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
+          "INSERT INTO bookings(id,link,version,state,start,duration,before,after,destination,event,guest,snapshot,salt,manage,status,etag,meet,ended) VALUES(?,?,1,'pending',?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
           id,
           l.id,
           target,
@@ -320,7 +368,7 @@ export class Ledger {
           link.after,
           file.host.calendars.destination,
           id.replace(/-/g, ""),
-          JSON.stringify(m.guest),
+          JSON.stringify({ ...guest, meeting }),
           JSON.stringify(
             bookingPresentation(link, file.host.profile.name, m.guest.locale),
           ),
@@ -362,7 +410,7 @@ export class Ledger {
     };
   }
   async intent(b: Booking, o: Op): Promise<EventIntent> {
-    const guest: Guest = JSON.parse(b.guest),
+    const { guest, meeting } = bookingDetails(b),
       snapshot: { title: string } = JSON.parse(b.snapshot);
     const token = await capability(this.key, b.id, b.salt);
     return {
@@ -373,6 +421,7 @@ export class Ledger {
       start: o.target,
       duration: b.duration,
       guest,
+      externalUrl: meeting?.url,
       title: snapshot.title,
       description:
         (guest.locale === "it"
@@ -395,6 +444,8 @@ export class Ledger {
       e.start === i.start &&
       e.end === i.start + i.duration * MIN &&
       e.email.toLowerCase() === i.guest.email.toLowerCase() &&
+      (!i.externalUrl ||
+        (e.location === i.externalUrl && !e.nativeConference && !e.meet)) &&
       e.etag
     );
   }
@@ -570,9 +621,11 @@ export class Ledger {
           );
         }
         if (o.kind !== "cancel") {
-          const state = observed!.meet
-            ? "ready"
-            : (observed!.conference ?? "pending");
+          const state = i.externalUrl
+            ? "not_applicable"
+            : observed!.meet
+              ? "ready"
+              : (observed!.conference ?? "pending");
           this.db.run(
             "INSERT INTO conference VALUES(?,?,0,?) ON CONFLICT(booking) DO UPDATE SET state=excluded.state,attempt=0,due=excluded.due",
             b.id,
@@ -861,7 +914,7 @@ export class Ledger {
       "SELECT * FROM ops WHERE booking=? ORDER BY rowid DESC LIMIT 1",
       b.id,
     )!;
-    const guest: Guest = JSON.parse(b.guest || "{}");
+    const { guest, meeting } = bookingContact(b);
     return {
       id: b.id,
       link: b.link,
@@ -872,6 +925,7 @@ export class Ledger {
       zone: guest.zone,
       locale: guest.locale as Locale,
       presentation: JSON.parse(b.snapshot),
+      meeting,
       meet: b.meet,
       conference:
         this.db.one<{ state: string }>(

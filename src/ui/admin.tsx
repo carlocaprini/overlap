@@ -1,3 +1,4 @@
+import type { MeetingView } from "../domain/meeting";
 import "./admin.css";
 import { discardExport, exportBackup } from "./archive";
 import {
@@ -71,6 +72,7 @@ type B = {
   guest: { name?: string; email?: string; note?: string; zone?: string };
   presentation: { title: string };
   meet: string;
+  meeting?: MeetingView;
   destination: string;
   conference: string;
   operation?: { id: string; kind: string; phase: string; error?: string };
@@ -474,6 +476,22 @@ function Bookings({
                     Verify provider state
                   </button>
                 )}
+              {b.meeting && (
+                <p>
+                  {b.meeting.method === "custom_url"
+                    ? "Custom meeting URL"
+                    : "Google Meet"}{" "}
+                  ·{" "}
+                  {b.meeting.source === "guest_override"
+                    ? "Guest override"
+                    : "Host default"}
+                </p>
+              )}
+              {b.meeting?.method === "custom_url" && b.meeting.url && (
+                <a href={b.meeting.url} rel="noreferrer noopener">
+                  Join meeting
+                </a>
+              )}
               {b.meet && <a href={b.meet}>Google Meet</a>}
               {b.state === "confirmed" && (
                 <div className="actions">
@@ -493,20 +511,22 @@ function Bookings({
                   >
                     Cancel appointment
                   </button>
-                  {!b.meet && (
-                    <button
-                      onClick={() =>
-                        void post("/repair", {
-                          id: b.id,
-                          version: b.version,
-                          confirmed: true,
-                          request: crypto.randomUUID(),
-                        })
-                      }
-                    >
-                      Repair Meet
-                    </button>
-                  )}
+                  {!b.meet &&
+                    b.guest.email &&
+                    b.meeting?.method !== "custom_url" && (
+                      <button
+                        onClick={() =>
+                          void post("/repair", {
+                            id: b.id,
+                            version: b.version,
+                            confirmed: true,
+                            request: crypto.randomUUID(),
+                          })
+                        }
+                      >
+                        Repair Meet
+                      </button>
+                    )}
                 </div>
               )}
               {b.guest.email &&

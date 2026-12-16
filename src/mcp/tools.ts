@@ -1,3 +1,4 @@
+import { meetingUrl, publicMeeting } from "../domain/meeting";
 import { z } from "zod";
 import {
   calendars,
@@ -16,13 +17,14 @@ import { linkCard } from "../brand/card";
 import { base64, canonical, check, digest } from "../runtime/security";
 import type { Store } from "../runtime/db";
 import type { Connections } from "../runtime/connections";
-import type { Booking, Ledger } from "../runtime/bookings";
+import { bookingContact, type Booking, type Ledger } from "../runtime/bookings";
 import { type Scope } from "../domain/scopes";
 export { scopes, type Scope } from "../domain/scopes";
 
 export interface Actor {
   id: string;
   allow: (scope: Scope) => void;
+  canReadLinks: () => boolean;
 }
 interface Tool {
   scope: Scope;
@@ -46,6 +48,13 @@ const mutateLink = z
       .strictObject({
         en: linkSchema.shape.text.shape.en.partial().optional(),
         it: linkSchema.shape.text.shape.it.partial().optional(),
+      })
+      .optional(),
+    meeting: z
+      .strictObject({
+        method: z.enum(["google_meet", "custom_url"]).optional(),
+        allowGuestOverride: z.boolean().optional(),
+        url: meetingUrl.optional(),
       })
       .optional(),
     theme: linkSchema.shape.theme.partial().optional(),
@@ -103,6 +112,23 @@ export function catalog(
     input: { revision: number; request: string; id?: string },
     apply: (f: Config) => unknown,
   ) {
+    function project(result: { data: unknown }) {
+      if (scope !== "links:write" || actor.canReadLinks()) return result;
+      const link = result.data as {
+        config?: Config["links"][number]["config"];
+      };
+      if (link.config?.meeting?.method !== "custom_url") return result;
+      return {
+        ...result,
+        data: {
+          ...link,
+          config: {
+            ...link.config,
+            meeting: publicMeeting(link.config.meeting),
+          },
+        },
+      };
+    }
     const fp = await digest(canonical([action, input]));
     return db.tx(() => {
       actor.allow(scope);
@@ -117,11 +143,11 @@ export function catalog(
           "request_conflict",
           409,
         );
-        return JSON.parse(old.result);
+        return project(JSON.parse(old.result));
       }
       const { file } = db.config(),
         data = apply(file);
-      const result = {
+      const result = project({
         ...db.save(file, input.revision, actor.id, action, false, {
           resource:
             scope === "links:write"
@@ -130,7 +156,7 @@ export function catalog(
           correlation: input.request,
         }),
         data,
-      };
+      });
       db.run(
         "INSERT INTO requests VALUES(?,?,?,?)",
         input.request,
@@ -169,12 +195,19 @@ export function catalog(
     "links:write",
     "Create a link with explicit settings.",
     { ...base, config: linkSchema },
-    (v) =>
-      edit("create_link", "links:write", v, (f) => {
+    (v) => {
+      // The pre-meeting schema fingerprinted the same default without this field.
+      const { meeting, ...legacyConfig } = v.config;
+      const request =
+        meeting.method === "google_meet" && !meeting.allowGuestOverride
+          ? { ...v, config: legacyConfig }
+          : v;
+      return edit("create_link", "links:write", request, (f) => {
         const l = { id: crypto.randomUUID(), config: v.config };
         f.links.push(l);
         return l;
-      }),
+      });
+    },
   );
   add(
     "update_booking_link",
@@ -184,7 +217,13 @@ export function catalog(
     (v) =>
       edit("edit_link", "links:write", v, (f) => {
         const l = link(f, v.id);
-        l.config = linkSchema.parse(mergePatch(l.config, v.patch));
+        const merged = mergePatch(l.config, v.patch) as typeof l.config;
+        if (merged.meeting.method === "google_meet")
+          merged.meeting = {
+            method: "google_meet",
+            allowGuestOverride: merged.meeting.allowGuestOverride,
+          };
+        l.config = linkSchema.parse(merged);
         return l;
       }),
   );
@@ -427,7 +466,7 @@ export function catalog(
     version: b.version,
     start: b.start,
     duration: b.duration,
-    guest: JSON.parse(b.guest),
+    ...bookingContact(b),
     presentation: JSON.parse(b.snapshot),
     meet: b.meet,
     destination: b.destination,

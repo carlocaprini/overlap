@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  canonical,
+  digest,
   capability,
   capabilitySalt,
   random,
@@ -52,6 +54,7 @@ test("parameterized owner verifier rejects mismatch, empty provisioning and malf
 test("MCP link parity, exact replay, read/write separation and all-or-nothing updates", async () => {
   const { db, ledger } = fixture(),
     actor: Actor = {
+      canReadLinks: () => false,
       id: "synthetic-delegate",
       allow: (s) => {
         if (s !== "links:write") throw Error("forbidden");
@@ -104,6 +107,29 @@ test("MCP link parity, exact replay, read/write separation and all-or-nothing up
     tools.get_booking_link.call({ id: first.data.id }),
     /forbidden/,
   );
+  const { meeting, ...legacyConfig } = link;
+  assert.equal(meeting.method, "google_meet");
+  const legacyCommand = {
+    ...cmd,
+    request: crypto.randomUUID(),
+    config: legacyConfig,
+  };
+  const legacyResult = {
+    data: { id: first.data.id, config: legacyConfig },
+    revision: 3,
+    changed: true,
+  };
+  db.run(
+    "INSERT INTO requests VALUES(?,?,?,?)",
+    legacyCommand.request,
+    actor.id,
+    await digest(canonical(["create_link", legacyCommand])),
+    JSON.stringify(legacyResult),
+  );
+  assert.deepEqual(
+    await tools.create_booking_link.call(legacyCommand),
+    legacyResult,
+  );
   const request = crypto.randomUUID();
   await assert.rejects(
     tools.update_booking_link.call({
@@ -134,6 +160,38 @@ test("MCP link parity, exact replay, read/write separation and all-or-nothing up
     db.rows("SELECT * FROM audit WHERE actor=?", actor.id).length,
     2,
   );
+  const settings = db.config(),
+    room = "https://room.example.invalid/restricted";
+  settings.file.links.find((l) => l.id === first.data.id)!.config.meeting = {
+    method: "custom_url",
+    allowGuestOverride: false,
+    url: room,
+  };
+  db.save(settings.file, settings.revision, "owner", "edit");
+  for (const name of ["update_booking_link", "duplicate_booking_link"]) {
+    const edit = {
+      id: first.data.id,
+      revision: db.config().revision,
+      request: crypto.randomUUID(),
+      ...(name === "update_booking_link" ? { patch: { note: true } } : {}),
+    };
+    const output = await tools[name].call(edit);
+    assert.ok(!JSON.stringify(output).includes(room));
+    assert.deepEqual(await tools[name].call(edit), output);
+    const saved = db.one<{ result: string }>(
+      "SELECT result FROM requests WHERE id=?",
+      edit.request,
+    )!;
+    assert.ok(!saved.result.includes(room));
+    const legacyReceipt = JSON.parse(saved.result);
+    legacyReceipt.data.config.meeting.url = room;
+    db.run(
+      "UPDATE requests SET result=? WHERE id=?",
+      JSON.stringify(legacyReceipt),
+      edit.request,
+    );
+    assert.deepEqual(await tools[name].call(edit), output);
+  }
 });
 
 test("the password verification slot releases on success and failure", async () => {
