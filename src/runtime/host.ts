@@ -337,6 +337,7 @@ export class HostObject extends DurableObject<Env> {
       this.db.budget("token:" + current.id, 60, 60000);
       const actor: Actor = {
         id: current.id,
+        canReadLinks: () => JSON.parse(token().scopes).includes("links:read"),
         allow: (s) => {
           if (!JSON.parse(token().scopes).includes(s)) {
             this.db.denied(current.id, s);
@@ -433,7 +434,7 @@ export class HostObject extends DurableObject<Env> {
         this.db,
         this.connections,
         this.ledger,
-        { id: "owner", allow: validate },
+        { id: "owner", allow: validate, canReadLinks: () => true },
         url.origin,
       );
       if (get && p === "/admin/state") {

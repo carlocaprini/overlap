@@ -270,6 +270,45 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   const ctx = await browser.newContext({ baseURL: origin, timezoneId: "UTC" }),
     guest = await ctx.newPage();
   await guest.goto(share + "?lang=en");
+  const guestUrl = "https://room.example.invalid/guest?key=synthetic#join";
+  const draft = await ctx.request.post("/api/v1/draft", {
+    data: {},
+    headers: { Origin: origin },
+  });
+  const direct = await ctx.request.post(
+    "/api/v1/invites/" + st.links[0].key + "/book",
+    {
+      headers: { Origin: origin, "X-CSRF": (await draft.json()).csrf },
+      data: {
+        kind: "create",
+        link: st.links[0].id,
+        revision: st.revision,
+        request: crypto.randomUUID(),
+        confirmed: true,
+        start: Number(
+          await guest.locator("[data-slot]").first().getAttribute("data-slot"),
+        ),
+        guest: {
+          name: "Guest",
+          email: "sample@example.invalid",
+          note: "",
+          zone: "UTC",
+          locale: "en",
+          meetingUrl: guestUrl,
+        },
+      },
+    },
+  );
+  expect(direct.status()).toBe(403);
+  expect(await direct.json()).toEqual({ error: "override_not_allowed" });
+  await guest.getByRole("button", { name: /Pick earliest time/ }).click();
+  await expect(guest.getByLabel("Name", { exact: true })).toBeVisible();
+  await expect(
+    guest.getByRole("checkbox", { name: /different meeting link/ }),
+  ).toHaveCount(0);
+  file.links[0].config.meeting.allowGuestOverride = true;
+  await post("config", { file, revision: st.revision, dry: false });
+  await guest.reload();
   await guest.getByRole("button", { name: /Pick earliest time/ }).click();
   await guest
     .getByRole("combobox", { name: "Time zone", exact: true })
@@ -297,6 +336,8 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   await guest.getByRole("button", { name: "Change time" }).click();
   await expect(guest.locator("[data-slot]:focus, h2:focus")).toHaveCount(1);
   await guest.getByRole("button", { name: /Pick earliest time/ }).click();
+  await guest.getByLabel("Use a different meeting link").check();
+  await guest.getByLabel("Meeting URL", { exact: true }).fill(guestUrl);
   await guest.getByRole("button", { name: "Confirm booking" }).click();
   await expect(
     guest.getByRole("heading", { name: "Booking confirmed" }),
@@ -307,11 +348,61 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
       .getAttribute("href");
   await guest.getByRole("combobox", { name: "Language" }).selectOption("it");
   const attempt = new URL(firstUrl).searchParams.get("attempt")!;
-  const verified = await (await ctx.request.get("/api/v1/status?attempt=" + attempt)).json();
-  const offset = Temporal.Instant.fromEpochMilliseconds(verified.start).toZonedDateTimeISO("America/New_York").offset;
+  const verified = await (
+    await ctx.request.get("/api/v1/status?attempt=" + attempt)
+  ).json();
+  const expectedMeeting = {
+    method: "custom_url",
+    source: "guest_override",
+    url: guestUrl,
+  };
+  expect(verified.meeting).toEqual(expectedMeeting);
+  expect(verified.meet).toBe("");
+  expect(
+    (await post("tools/get_booking", { id: verified.id })).meeting,
+  ).toEqual(expectedMeeting);
+  const grant = await post("token", {
+    name: "Appointment reader",
+    scopes: ["bookings:read"],
+    days: 1,
+  });
+  const reader = new Client({ name: "meeting-reader", version: "1" });
+  await reader.connect(
+    new StreamableHTTPClientTransport(new URL(origin + "/mcp"), {
+      requestInit: { headers: { Authorization: "Bearer " + grant.secret } },
+    }),
+  );
+  const detail = await reader.callTool({
+    name: "get_booking",
+    arguments: { id: verified.id },
+  });
+  expect(detail.structuredContent).toMatchObject({ meeting: expectedMeeting });
+  await reader.close();
+  await page.getByRole("button", { name: "Bookings", exact: true }).click();
+  await page
+    .locator("article.row-card button")
+    .filter({ hasText: "Design consultation" })
+    .first()
+    .click();
+  await expect(
+    page.getByRole("link", { name: "Join meeting" }),
+  ).toHaveAttribute("href", guestUrl);
+  await expect(page.getByRole("button", { name: "Repair Meet" })).toHaveCount(
+    0,
+  );
+  const offset = Temporal.Instant.fromEpochMilliseconds(
+    verified.start,
+  ).toZonedDateTimeISO("America/New_York").offset;
   const checkItalianReceipt = async () => {
-    const zoneSummary = guest.locator(".appointment-summary dd").filter({hasText:"America/New_York"});
-    await expect(zoneSummary).toContainText("New York · UTC" + Number(offset.split(":")[0]));
+    await expect(
+      guest.getByRole("link", { name: "Partecipa all’incontro" }),
+    ).toHaveAttribute("href", guestUrl);
+    const zoneSummary = guest
+      .locator(".appointment-summary dd")
+      .filter({ hasText: "America/New_York" });
+    await expect(zoneSummary).toContainText(
+      "New York · UTC" + Number(offset.split(":")[0]),
+    );
     await expect(guest.locator(".guest-shell")).toHaveAttribute(
       "data-preset",
       "plum",

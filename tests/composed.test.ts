@@ -294,7 +294,7 @@ test("selected Google and Apple sources protect display and commit; historical d
         db,
         service,
         ledger,
-        { id: "owner", allow: ok },
+        { id: "owner", allow: ok, canReadLinks: () => true },
         env.PUBLIC_ORIGIN,
       ).get_integration_health.call({})) as {
         provider: string;
@@ -459,7 +459,7 @@ test("selected Google and Apple sources protect display and commit; historical d
       db,
       service,
       ledger,
-      { id: "owner", allow: ok },
+      { id: "owner", allow: ok, canReadLinks: () => true },
       env.PUBLIC_ORIGIN,
     ).get_integration_health.call({})) as {
       provider: string;

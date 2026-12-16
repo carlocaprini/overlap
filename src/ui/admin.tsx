@@ -511,20 +511,22 @@ function Bookings({
                   >
                     Cancel appointment
                   </button>
-                  {!b.meet && b.meeting?.method !== "custom_url" && (
-                    <button
-                      onClick={() =>
-                        void post("/repair", {
-                          id: b.id,
-                          version: b.version,
-                          confirmed: true,
-                          request: crypto.randomUUID(),
-                        })
-                      }
-                    >
-                      Repair Meet
-                    </button>
-                  )}
+                  {!b.meet &&
+                    b.guest.email &&
+                    b.meeting?.method !== "custom_url" && (
+                      <button
+                        onClick={() =>
+                          void post("/repair", {
+                            id: b.id,
+                            version: b.version,
+                            confirmed: true,
+                            request: crypto.randomUUID(),
+                          })
+                        }
+                      >
+                        Repair Meet
+                      </button>
+                    )}
                 </div>
               )}
               {b.guest.email &&

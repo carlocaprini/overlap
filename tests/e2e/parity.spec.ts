@@ -401,6 +401,13 @@ test("every link field survives editor, configuration file and scoped MCP round 
     .getByRole("button", { name: "Edit" })
     .click();
   await expect(page.getByLabel("Optional URL label")).toHaveValue("");
+  previewRequests.length = 0;
+  await button("Preview meeting choices").click();
+  await expect(page.locator(".preview").getByRole("checkbox")).toBeVisible();
+  await page.locator(".preview").getByRole("checkbox").check();
+  await expect(page.locator(".preview input[inputmode=url]")).toBeVisible();
+  await button("Close meeting preview").click();
+  expect(previewRequests).toEqual([]);
   await button("Sharing").click();
   await expect(
     page.getByLabel("Show personalized social preview"),

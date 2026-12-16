@@ -78,6 +78,7 @@ function bookingDetails(b: Booking) {
 }
 export function bookingContact(b: Booking) {
   const { guest, meeting } = bookingDetails(b);
+  if (!guest.email) return { guest, meeting: undefined };
   const url = b.state === "confirmed" ? meeting?.url || b.meet : undefined;
   return {
     guest,
@@ -292,7 +293,11 @@ export class Ledger {
         409,
       );
       if (m.kind === "repair" && old)
-        check(!bookingDetails(old).meeting, "repair_not_applicable", 409);
+        check(
+          bookingContact(old).meeting?.method === "google_meet",
+          "repair_not_applicable",
+          409,
+        );
       let target = old?.start ?? 0;
       const link = old
         ? {

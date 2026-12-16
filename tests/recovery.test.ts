@@ -1,3 +1,4 @@
+import { defaultLink } from "../src/domain/config";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fixture, store, Mock } from "./support";
@@ -256,6 +257,33 @@ test("restoring a prior snapshot unlinks guest replay data in both isolated form
   overridden.guest!.meetingUrl =
     "https://room.example.invalid/private-recovery";
   const uncertain = await ledger.submit(overridden, draft, draft, ok);
+  // Restore a historical v1 file whose implicit meeting defaults exceed the
+  // old byte budget if materialized. Keep every generated link within its limits.
+  const legacy = db.config().file;
+  while (legacy.links.length < 100)
+    legacy.links.push({ id: crypto.randomUUID(), config: defaultLink() });
+  const compact = () =>
+    JSON.stringify(legacy, (key, value) =>
+      key === "meeting" ? undefined : value,
+    );
+  let remaining = 95950 - Buffer.byteLength(compact());
+  for (const { config } of legacy.links) {
+    const length = Math.min(800, remaining);
+    config.text.en.welcome = "A".repeat(length);
+    remaining -= length;
+  }
+  assert.equal(Buffer.byteLength(compact()), 95950);
+  db.run("UPDATE config SET body=?", compact());
+  const previous = db.config();
+  assert.deepEqual(
+    db.save(previous.file, previous.revision, "owner", "preview", true).changes,
+    [],
+  );
+  previous.file.links[1].config.note = true;
+  assert.deepEqual(
+    db.save(previous.file, previous.revision, "owner", "preview", true).changes,
+    ["links." + previous.file.links[1].id],
+  );
   const { envelope } = await backupOperation(db, env, "/admin/backup", {}, ok);
   const parts = (await archivePart(
     db,
@@ -293,6 +321,11 @@ test("restoring a prior snapshot unlinks guest replay data in both isolated form
   }
   await part("import-end");
   for (const copy of snapshots) {
+    assert.equal(copy.config().file.links.length, 100);
+    assert.deepEqual(
+      copy.config().file.links[0].config.meeting,
+      defaultLink().meeting,
+    );
     assert.ok(
       !JSON.stringify(copy.rows("SELECT * FROM bookings")).includes(
         "private-recovery",

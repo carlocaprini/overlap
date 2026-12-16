@@ -245,12 +245,14 @@ export function Guest({
   preview,
   previewLang,
   previewHost,
+  meetingPreview,
   previewKey,
 }: {
   preview?: Link;
   previewLang?: Locale;
   previewHost?: string;
   previewKey?: string;
+  meetingPreview?: boolean;
 }) {
   const previewing = Boolean(preview),
     unsavedPreview = previewing && !previewKey,
@@ -1609,7 +1611,9 @@ export function Guest({
             </Notice>
           )}
           {unsavedPreview && meetingPolicy?.allowGuestOverride && meetingChoice}
-          {unsavedPreview ? (
+          {meetingPreview ? (
+            <p>{meetingLabel}</p>
+          ) : unsavedPreview ? (
             <Notice>
               {t(
                 "Save the invitation to see live availability.",

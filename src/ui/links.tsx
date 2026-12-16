@@ -87,7 +87,7 @@ export function Links({
   const [edit, setEdit] = useState<string | null>(null),
     [draft, set] = useState<Link>(defaultLink),
     [lang, setLang] = useState<Locale>("en"),
-    [preview, setPreview] = useState(false),
+    [preview, setPreview] = useState<false | "availability" | "meeting">(false),
     [narrow, setNarrow] = useState(false),
     [mode, setMode] = useState("light"),
     [tab, setTab] = useState("Invitation"),
@@ -446,6 +446,16 @@ export function Links({
                 />{" "}
                 Allow guests to provide their own meeting link
               </label>
+              <button
+                type="button"
+                onClick={() =>
+                  setPreview(preview === "meeting" ? false : "meeting")
+                }
+              >
+                {preview === "meeting"
+                  ? "Close meeting preview"
+                  : "Preview meeting choices"}
+              </button>
             </fieldset>
             {(["title", "description", "welcome"] as const).map((k) => (
               <Field
@@ -644,8 +654,15 @@ export function Links({
           <button className="primary" disabled={baseRevision !== revision}>
             Save invitation
           </button>
-          <button type="button" onClick={() => setPreview(!preview)}>
-            {preview ? "Close guest preview" : "Preview guest experience"}
+          <button
+            type="button"
+            onClick={() =>
+              setPreview(preview === "availability" ? false : "availability")
+            }
+          >
+            {preview === "availability"
+              ? "Close guest preview"
+              : "Preview guest experience"}
           </button>
         </div>
       </form>
@@ -664,10 +681,11 @@ export function Links({
               {narrow ? "Wide preview" : "Mobile preview"}
             </button>
           </div>
-          {edit !== "new" && (
+          {preview === "availability" && edit !== "new" && (
             <p>
               Availability uses the saved invitation and calendars.{" "}
-              {dirty && "Unsaved edits affect preview text and styling only. "}
+              {dirty &&
+                "Unsaved edits to text, styling and meeting settings appear in this preview. "}
               Selecting a time does not create a booking.
             </p>
           )}
@@ -677,9 +695,14 @@ export function Links({
           >
             {linkSchema.safeParse(draft).success ? (
               <Guest
-                key={edit}
+                key={edit + preview}
+                meetingPreview={preview === "meeting"}
                 preview={draft}
-                previewKey={links.find((link) => link.id === edit)?.key}
+                previewKey={
+                  preview === "availability"
+                    ? links.find((link) => link.id === edit)?.key
+                    : undefined
+                }
                 previewLang={lang}
                 previewHost={host}
               />

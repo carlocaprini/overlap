@@ -156,10 +156,17 @@ export const fileSchema = z
         f.links.filter((l) => l.config.slug).length,
     "Duplicate link",
   )
-  .refine(
-    (f) => new TextEncoder().encode(JSON.stringify(f)).length <= 96000,
-    "Configuration exceeds 96 KB",
-  );
+  .refine((f) => {
+    // Preserve the v1 budget for links that use the implicit default.
+    const compact = JSON.stringify(f, (key, value) =>
+      key === "meeting" &&
+      value.method === "google_meet" &&
+      !value.allowGuestOverride
+        ? undefined
+        : value,
+    );
+    return new TextEncoder().encode(compact).length <= 96000;
+  }, "Configuration exceeds 96 KB");
 export type Config = z.infer<typeof fileSchema>;
 export type Host = z.infer<typeof hostSchema>;
 export type Link = z.infer<typeof linkSchema>;

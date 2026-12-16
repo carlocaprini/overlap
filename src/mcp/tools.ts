@@ -1,4 +1,4 @@
-import { meetingUrl } from "../domain/meeting";
+import { meetingUrl, publicMeeting } from "../domain/meeting";
 import { z } from "zod";
 import {
   calendars,
@@ -24,6 +24,7 @@ export { scopes, type Scope } from "../domain/scopes";
 export interface Actor {
   id: string;
   allow: (scope: Scope) => void;
+  canReadLinks: () => boolean;
 }
 interface Tool {
   scope: Scope;
@@ -111,6 +112,23 @@ export function catalog(
     input: { revision: number; request: string; id?: string },
     apply: (f: Config) => unknown,
   ) {
+    function project(result: { data: unknown }) {
+      if (scope !== "links:write" || actor.canReadLinks()) return result;
+      const link = result.data as {
+        config?: Config["links"][number]["config"];
+      };
+      if (link.config?.meeting?.method !== "custom_url") return result;
+      return {
+        ...result,
+        data: {
+          ...link,
+          config: {
+            ...link.config,
+            meeting: publicMeeting(link.config.meeting),
+          },
+        },
+      };
+    }
     const fp = await digest(canonical([action, input]));
     return db.tx(() => {
       actor.allow(scope);
@@ -125,11 +143,11 @@ export function catalog(
           "request_conflict",
           409,
         );
-        return JSON.parse(old.result);
+        return project(JSON.parse(old.result));
       }
       const { file } = db.config(),
         data = apply(file);
-      const result = {
+      const result = project({
         ...db.save(file, input.revision, actor.id, action, false, {
           resource:
             scope === "links:write"
@@ -138,7 +156,7 @@ export function catalog(
           correlation: input.request,
         }),
         data,
-      };
+      });
       db.run(
         "INSERT INTO requests VALUES(?,?,?,?)",
         input.request,
