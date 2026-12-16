@@ -146,7 +146,20 @@ export function TemplateEditor({
         {preview && (
           <article lang={lang}>
             <h4>{preview.subject}</h4>
-            <div dangerouslySetInnerHTML={{ __html: preview.html }} />
+            <p>
+              Links in this preview are examples. Activating them keeps the
+              editor open.
+            </p>
+            <div
+              onClick={(event) => {
+                if (
+                  event.target instanceof Element &&
+                  event.target.closest("a")
+                )
+                  event.preventDefault();
+              }}
+              dangerouslySetInnerHTML={{ __html: preview.html }}
+            />
             <details>
               <summary>Plain text</summary>
               <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>

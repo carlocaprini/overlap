@@ -104,6 +104,13 @@ export class Notifications {
       await this.dispatch(j);
     }
   }
+  private parkDuringCooldown(j: Job) {
+    const until = this.connections.retryAt("gmail", j.generation);
+    if (!until) return false;
+    if (until > Date.now() + day) this.set(j, "failed", "provider_limit");
+    else this.set(j, "queued", "provider_limit", until);
+    return true;
+  }
   private async dispatch(j: Job) {
     const defer = (reason: string) => {
       if (reason === "operation_pending") {
@@ -115,6 +122,7 @@ export class Notifications {
     };
     const reason = this.eligible(j);
     if (reason) return defer(reason);
+    if (this.parkDuringCooldown(j)) return;
     const b = this.ledger.booking(j.booking)!;
     const { guest, meeting } = bookingContact(b),
       present = JSON.parse(b.snapshot),
@@ -167,6 +175,7 @@ export class Notifications {
     if (current?.revision !== j.revision || current.state !== "queued") return;
     const again = this.eligible(j);
     if (again) return defer(again);
+    if (this.parkDuringCooldown(j)) return;
     const latest = this.ledger.booking(j.booking)!;
     if (
       latest.version !== b.version ||
@@ -190,7 +199,7 @@ export class Notifications {
         return this.set(j, "suppressed", "send_limit");
       throw e;
     }
-    const result = await transmit(token, raw);
+    const result = await this.send(token, raw, j.generation);
     const active = this.job(j.booking);
     if (active?.revision !== j.revision + 1 || active.state !== "sending")
       return;
@@ -208,6 +217,12 @@ export class Notifications {
       result.state === "reauth_required" ? "failed" : result.state,
       result.state === "reauth_required" ? "reauth_required" : "",
     );
+  }
+  private async send(token: string, raw: string, generation: number) {
+    const result = await transmit(token, raw);
+    if (result.state === "retry")
+      this.connections.rememberBackoff("gmail", generation, result.after);
+    return result;
   }
   private retry(j: Job, reason: string, after: number) {
     const count = j.attempt + (j.state === "queued" ? 1 : 0);
@@ -352,6 +367,11 @@ export class Notifications {
         "stale_revision",
         409,
       );
+      check(
+        !this.connections.retryAt("gmail", grant.generation),
+        "rate_limited",
+        429,
+      );
       this.db.budget("mail:test", 3, 3600000);
       this.db.run(
         "INSERT INTO requests VALUES(?,'owner',?,?)",
@@ -361,7 +381,7 @@ export class Notifications {
       );
     });
     if (claimed) return claimed;
-    const result = await transmit(token, raw);
+    const result = await this.send(token, raw, grant.generation);
     if (result.state === "reauth_required")
       this.db.run(
         "UPDATE gmail_grant SET health='reauth_required' WHERE generation=?",

@@ -812,6 +812,11 @@ test("owner can preview both email languages, including an unavailable join link
     },
   });
   expect(invalid.status()).toBe(422);
+  const signature = page.getByRole("textbox", {
+    name: "Shared signature",
+    exact: true,
+  });
+  await signature.fill("Unsaved sample closing");
   for (const [lang, scheme] of [
     ["en", "light"],
     ["it", "dark"],
@@ -830,6 +835,12 @@ test("owner can preview both email languages, including an unavailable join link
         name: lang === "en" ? "Manage booking" : "Gestisci prenotazione",
       }),
     ).toHaveAttribute("href", "https://example.invalid/manage#sample");
+    const action = page.getByRole("link", {
+      name: lang === "en" ? "Manage booking" : "Gestisci prenotazione",
+    });
+    await action.focus();
+    await page.keyboard.press("Enter");
+    await expect(signature).toHaveValue("Unsaved sample closing");
     await page.getByLabel("Include a sample meeting link").check();
     await expect(
       page.getByRole("link", {

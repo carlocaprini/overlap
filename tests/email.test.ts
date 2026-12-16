@@ -283,7 +283,8 @@ test("only definite throttling retries; ambiguous responses survive restart and 
   await f.mail.drain();
   assert.equal(f.status(id).state, "queued");
   assert.ok(f.mail.next()! >= now + 120000);
-  f.db.run("UPDATE confirmation_jobs SET due=0");
+  const deadline = f.mail.next()!;
+  t.mock.method(Date, "now", () => deadline);
   f.setResponse(() => {
     throw Error("lost response");
   });
@@ -601,6 +602,103 @@ test("throttled token refresh respects the provider deadline; revoked access giv
   assert.equal(f.status(r.id).state, "suppressed");
   assert.equal(f.messages.length, 0);
 });
+for (const stage of ["refresh", "send"] as const) {
+  test(
+    "Gmail " +
+      stage +
+      " cooldown is shared across bookings and owner tests through restart",
+    async (t) => {
+      const f = await mailFixture(t);
+      const first = await f.ledger.submit(f.input(), "guest", "status", allow);
+      const second = await f.ledger.submit(
+        f.input(60),
+        "guest",
+        "status2",
+        allow,
+      );
+      let now = Date.now(),
+        refreshes = 0,
+        submissions = 0;
+      t.mock.method(Date, "now", () => now);
+      if (stage === "refresh") {
+        const expired = await seal(
+          f.settings.CREDENTIAL_KEY,
+          "gmail:synthetic",
+          {
+            refresh: "fixture-refresh",
+            expires: 0,
+          },
+        );
+        f.db.run("UPDATE gmail_grant SET secret=?", expired);
+      }
+      const limited = () =>
+        new Response(null, { status: 429, headers: { "Retry-After": "120" } });
+      t.mock.method(globalThis, "fetch", async (url: string) => {
+        if (url.endsWith("/token")) {
+          refreshes++;
+          if (stage === "refresh" && refreshes === 1) return limited();
+          return Response.json({
+            access_token: "new-access",
+            expires_in: 3600,
+            scope: mailScopes.join(" "),
+          });
+        }
+        if (url.endsWith("/userinfo"))
+          return Response.json({
+            sub: "synthetic",
+            email: sender,
+            email_verified: true,
+          });
+        assert.ok(url.endsWith("/messages/send"));
+        submissions++;
+        if (stage === "send" && submissions === 1) return limited();
+        return Response.json({ id: "message" });
+      });
+      const deadline = now + 120000;
+      await f.mail.drain();
+      const counts = () =>
+        f.db
+          .rows<{ attempt: number; due: number }>(
+            "SELECT attempt,due FROM confirmation_jobs ORDER BY attempt",
+          )
+          .map(({ attempt, due }) => [attempt, due]);
+      assert.deepEqual(counts(), [
+        [0, deadline],
+        [1, deadline],
+      ]);
+      const calls = [refreshes, submissions];
+      assert.deepEqual(calls, stage === "refresh" ? [1, 0] : [0, 1]);
+      const connections = new Connections(f.db, f.settings);
+      const restarted = new Notifications(f.db, f.ledger, connections);
+      assert.equal(connections.retryAt("google", f.c.epoch("google")), 0);
+      now = deadline - 1;
+      await restarted.drain();
+      await assert.rejects(
+        restarted.test(
+          "en",
+          undefined,
+          f.db.config().revision,
+          crypto.randomUUID(),
+          allow,
+        ),
+        /provider_unavailable|rate_limited/,
+      );
+      assert.deepEqual([refreshes, submissions], calls);
+      assert.deepEqual(counts(), [
+        [0, deadline],
+        [1, deadline],
+      ]);
+      now = deadline;
+      await restarted.drain();
+      for (const { id } of [first, second]) {
+        assert.equal(f.status(id).state, "accepted");
+        assert.equal(f.ledger.booking(id)!.state, "confirmed");
+      }
+      assert.equal(submissions, stage === "send" ? 3 : 2);
+      assert.equal(refreshes, stage === "refresh" ? 2 : 0);
+    },
+  );
+}
 test("move completion preserves a concurrent token refresh cooldown across restart", async (t) => {
   const f = await mailFixture(t);
   const booking = await f.ledger.submit(f.input(), "guest", "status", allow);

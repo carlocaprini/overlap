@@ -359,6 +359,8 @@ export class Connections {
       "stale_grant",
       409,
     );
+    const until = this.retryAt("gmail", sender.generation);
+    if (until) throw new ProviderThrottle(until);
     if (cred.access && (cred.expires ?? 0) > Date.now() + 60000)
       return cred.access;
     try {
@@ -393,6 +395,8 @@ export class Connections {
       );
       return grant.access_token;
     } catch (e) {
+      if (e instanceof ProviderThrottle)
+        this.rememberBackoff("gmail", sender.generation, e.retryAt);
       if (
         e instanceof Fault &&
         [
@@ -593,7 +597,20 @@ export class Connections {
       return payload<Grant>(r);
     });
   }
-  retryAt(provider: Row["provider"], generation: number) {
+  rememberBackoff(
+    provider: Row["provider"] | "gmail",
+    generation: number,
+    until: number,
+  ) {
+    if (until <= Date.now() || this.epoch(provider) !== generation) return;
+    this.db.run(
+      "INSERT INTO provider_backoff VALUES(?,?,?) ON CONFLICT(provider) DO UPDATE SET until=CASE WHEN generation=excluded.generation THEN max(until,excluded.until) ELSE excluded.until END,generation=excluded.generation",
+      provider,
+      generation,
+      until,
+    );
+  }
+  retryAt(provider: Row["provider"] | "gmail", generation: number) {
     return (
       this.db.one<{ until: number }>(
         "SELECT until FROM provider_backoff WHERE provider=? AND generation=? AND until>?",
@@ -623,13 +640,7 @@ export class Connections {
           error instanceof ProviderThrottle || error instanceof RejectedWrite
             ? error.retryAt
             : 0;
-        if (retryAt)
-          this.db.run(
-            "INSERT INTO provider_backoff VALUES(?,?,?) ON CONFLICT(provider) DO UPDATE SET until=CASE WHEN generation=excluded.generation THEN max(until,excluded.until) ELSE excluded.until END,generation=excluded.generation",
-            provider,
-            generation,
-            retryAt,
-          );
+        if (retryAt) this.rememberBackoff(provider, generation, retryAt);
         if (
           error instanceof Fault &&
           ["invalid_grant", "reauth_required"].includes(error.code)
