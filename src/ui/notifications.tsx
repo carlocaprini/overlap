@@ -146,7 +146,7 @@ export function TemplateEditor({
         {preview && (
           <article lang={lang}>
             <h4>{preview.subject}</h4>
-            <p>
+            <p lang="en">
               Links in this preview are examples. Activating them keeps the
               editor open.
             </p>
@@ -161,7 +161,7 @@ export function TemplateEditor({
               dangerouslySetInnerHTML={{ __html: preview.html }}
             />
             <details>
-              <summary>Plain text</summary>
+              <summary lang="en">Plain text</summary>
               <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
                 {preview.text}
               </p>
@@ -174,6 +174,7 @@ export function TemplateEditor({
 }
 export function EmailSettings({
   state,
+  allowAuthorization,
   draft,
   setDraft,
   save,
@@ -181,6 +182,7 @@ export function EmailSettings({
   post,
 }: {
   state: State;
+  allowAuthorization: () => boolean;
   draft: HostEmail;
   setDraft: (v: HostEmail) => void;
   save: () => Promise<void>;
@@ -213,6 +215,7 @@ export function EmailSettings({
       <button
         disabled={dirty || state.synthetic || !hasGoogle}
         onClick={() =>
+          allowAuthorization() &&
           void post("/email/connect", { revision: state.revision })
             .then((r) => location.assign((r as { url: string }).url))
             .catch(() => {})

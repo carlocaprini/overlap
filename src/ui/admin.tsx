@@ -1674,6 +1674,15 @@ export function Admin() {
             {tab === "Notifications" && (
               <EmailSettings
                 draft={emailDraft.value!}
+                allowAuthorization={() =>
+                  (JSON.stringify(profileDraft.value) ===
+                    JSON.stringify(state.host.profile) &&
+                    JSON.stringify(scheduleDraft.value) ===
+                      JSON.stringify(state.host.schedule)) ||
+                  confirm(
+                    "Discard unsaved Profile or Availability changes to authorize Gmail? Choose Cancel to keep editing.",
+                  )
+                }
                 setDraft={emailDraft.change}
                 discard={emailDraft.discard}
                 save={async () => {

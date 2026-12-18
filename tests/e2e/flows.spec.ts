@@ -938,6 +938,13 @@ test("email conflicts preserve other owner drafts and consent preserves saved te
   await expect(page.getByLabel("Public display name")).toHaveValue(
     "Unsaved host",
   );
+  await button("Notifications").click();
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await button("Authorize Gmail").click();
+  await button("Profile").click();
+  await expect(page.getByLabel("Public display name")).toHaveValue(
+    "Unsaved host",
+  );
   await button("Discard changes").click();
   await button("Notifications").click();
   await signature.fill("Saved signature");
