@@ -27,15 +27,15 @@ For an authorized isolated installation, use the [Cloudflare deployment form](ht
 
 ## Private bindings
 
-| Binding | Provisioning |
-| --- | --- |
-| OWNER_VERIFIER | Pipe a privately obtained password of 16–256 characters to `node scripts/verifier.mjs` via stdin. Store the resulting salted scrypt verifier as a secret. Use a password manager. |
-| CREDENTIAL_KEY | Generate an independent 32-byte cryptographic key, base64url encoded, for AES-GCM credentials and backups. |
-| CAPABILITY_KEY | Generate another independent 32-byte key for revocable guest management capabilities. |
-| GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET | Web application OAuth client in a project you control, with Google Calendar API enabled. |
-| TURNSTILE_SITE_KEY, TURNSTILE_SECRET | A site key for the booking hostname and its private server-side secret. |
-| READINESS_TOKEN | Generate a separate random 32-byte value. For manual installation, provision it as a Worker secret. Protected publication uses the same-named production environment secret and binds it on the first upload. It authorizes only the read-only installation check. |
-| PUBLIC_ORIGIN | Exact HTTPS origin for production. The application rejects other origins. |
+| Binding                                | Provisioning                                                                                                                                                                                                                                                       |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| OWNER_VERIFIER                         | Pipe a privately obtained password of 16–256 characters to `node scripts/verifier.mjs` via stdin. Store the resulting salted scrypt verifier as a secret. Use a password manager.                                                                                  |
+| CREDENTIAL_KEY                         | Generate an independent 32-byte cryptographic key, base64url encoded, for AES-GCM credentials and backups.                                                                                                                                                         |
+| CAPABILITY_KEY                         | Generate another independent 32-byte key for revocable guest management capabilities.                                                                                                                                                                              |
+| GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET | Web application OAuth client in a project you control, with Google Calendar API enabled.                                                                                                                                                                           |
+| TURNSTILE_SITE_KEY, TURNSTILE_SECRET   | A site key for the booking hostname and its private server-side secret.                                                                                                                                                                                            |
+| READINESS_TOKEN                        | Generate a separate random 32-byte value. For manual installation, provision it as a Worker secret. Protected publication uses the same-named production environment secret and binds it on the first upload. It authorizes only the read-only installation check. |
+| PUBLIC_ORIGIN                          | Exact HTTPS origin for production. The application rejects other origins.                                                                                                                                                                                          |
 
 Generate each symmetric key separately with `node -e 'console.log(require("node:crypto").randomBytes(32).toString("base64url"))'` in a private terminal. Keep independent encrypted recovery copies. Production must never set `LOCAL_FIXTURES`. Local mock bindings also require a loopback origin.
 
@@ -56,3 +56,9 @@ A missing verifier disables login. A missing destination or incomplete selected 
 ## Connect your first agent
 
 Once you can sign in to the Control Center, [connect your agent and list your booking links](mcp.md). You can try the read-only walkthrough before creating your first invitation or connecting a calendar.
+
+## Owner password recovery
+
+If you cannot sign in, choose a new password of 16–256 characters and generate a fresh verifier with `node scripts/verifier.mjs`, supplying the password privately on standard input. The script removes one final line ending; preserve any intended spaces and use a password manager. Replace `OWNER_VERIFIER` through the Worker secret settings or the interactive secret provisioning command described above. Follow your installation's authorized deployment procedure to activate the change. Never put the password or verifier in command arguments, shell history, support requests or logs. Changing the verifier invalidates existing owner sessions; sign in again with the new password.
+
+If sign-in still fails, verify that the intended installation and secret are active, reload the Control Center to obtain current assets, and try manual entry or reselect the saved password. The login form sends spaces and other characters as entered. Repeated attempts can trigger rate limits; wait before retrying. Do not share passwords, verifiers, cookies or tokens when seeking help.
