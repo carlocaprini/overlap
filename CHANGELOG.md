@@ -1,5 +1,11 @@
 # overlap-scheduler
 
+## 0.3.1
+
+### Patch Changes
+
+- eb64825: Fix owner sign-in when a password manager fills the password field without a change event.
+
 ## 0.3.0
 
 ### Minor Changes
