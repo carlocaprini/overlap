@@ -1,3 +1,5 @@
+import { TemplateEditor } from "./notifications";
+import type { HostEmail } from "../domain/email";
 import { useEffect, useRef, useState } from "react";
 import {
   defaultLink,
@@ -73,6 +75,8 @@ export function Links({
   command,
   revision,
   defaultLocale,
+  email,
+  mailReady,
   zone,
   onDirtyChange,
 }: {
@@ -81,6 +85,8 @@ export function Links({
   command: Command;
   revision: number;
   defaultLocale: Locale;
+  email?: HostEmail;
+  mailReady?: boolean;
   zone: string;
   onDirtyChange: (dirty: boolean) => void;
 }) {
@@ -385,6 +391,20 @@ export function Links({
               />{" "}
               Enable new bookings
             </label>
+            <TemplateEditor
+              value={draft.confirmationEmail ?? { enabled: false }}
+              change={(v) => set({ ...draft, confirmationEmail: v })}
+              global={email}
+              perLink
+              lang={lang}
+            />
+            {draft.confirmationEmail?.enabled &&
+              (!email?.enabled || !mailReady) && (
+                <p>
+                  Enable confirmation emails and authorize Gmail in
+                  Notifications to send from this link.
+                </p>
+              )}
             <fieldset>
               <legend>Meeting location</legend>
               <Field label="Default meeting method">

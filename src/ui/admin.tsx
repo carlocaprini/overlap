@@ -1,3 +1,4 @@
+import { EmailSettings } from "./notifications";
 import type { MeetingView } from "../domain/meeting";
 import "./admin.css";
 import { discardExport, exportBackup } from "./archive";
@@ -40,6 +41,7 @@ type Health = {
   }[];
 };
 export interface State {
+  mail: { address?: string; health: string; actionable: number };
   agenda: ReturnType<typeof overviewAgenda>;
   usage: {
     day: { count: number; minutes: number } | null;
@@ -63,6 +65,12 @@ export interface State {
 }
 type Post = (path: string, data: unknown) => Promise<unknown>;
 type B = {
+  confirmationEmail: {
+    state: string;
+    reason: string;
+    revision: number;
+    senderReady: boolean;
+  };
   id: string;
   link: string;
   version: number;
@@ -476,6 +484,66 @@ function Bookings({
                     Verify provider state
                   </button>
                 )}
+              {b.confirmationEmail && (
+                <div>
+                  <p>
+                    Confirmation email ·{" "}
+                    {(
+                      {
+                        accepted: "Accepted by Gmail",
+                        not_scheduled: "Not scheduled",
+                        queued: "Pending",
+                        prepared: "Awaiting booking confirmation",
+                        sending: "Sending",
+                      } as Record<string, string>
+                    )[b.confirmationEmail.state] ?? b.confirmationEmail.state}
+                    {b.confirmationEmail.reason
+                      ? " · " + b.confirmationEmail.reason.replaceAll("_", " ")
+                      : ""}
+                  </p>
+                  {b.confirmationEmail.reason === "setup_required" &&
+                    state.mail?.health !== "verified" && (
+                      <p>
+                        Authorize Gmail in Notifications for future bookings.
+                      </p>
+                    )}
+                  {b.confirmationEmail.reason === "reauth_required" &&
+                    state.mail?.health !== "verified" && (
+                      <p>Reconnect Gmail in Notifications before resending.</p>
+                    )}
+                  {b.confirmationEmail.senderReady &&
+                    state.host.confirmationEmail?.enabled &&
+                    state.links.find((l) => l.id === b.link)?.config
+                      .confirmationEmail?.enabled &&
+                    b.state === "confirmed" &&
+                    b.guest.email &&
+                    b.start + b.duration * 60000 > Date.now() &&
+                    ["accepted", "uncertain", "failed", "suppressed"].includes(
+                      b.confirmationEmail.state,
+                    ) && (
+                      <button
+                        onClick={() => {
+                          if (
+                            !confirm(
+                              b.confirmationEmail.state === "uncertain"
+                                ? "Gmail may already have accepted the previous message. Send a possible duplicate?"
+                                : "Send this booking confirmation again?",
+                            )
+                          )
+                            return;
+                          void post("/email/resend", {
+                            id: b.id,
+                            revision: b.confirmationEmail.revision,
+                            request: crypto.randomUUID(),
+                            ack: true,
+                          }).catch(() => {});
+                        }}
+                      >
+                        Resend confirmation
+                      </button>
+                    )}
+                </div>
+              )}
               {b.meeting && (
                 <p>
                   {b.meeting.method === "custom_url"
@@ -1102,6 +1170,7 @@ const tabs = [
   "Bookings",
   "Calendars",
   "Profile",
+  "Notifications",
   "Agent access",
   "Activity",
   "Configuration",
@@ -1140,12 +1209,16 @@ export function Admin() {
   const [booking, setBooking] = useState(
     () => new URLSearchParams(location.search).get("booking") || "",
   );
+  const emailDraft = useOwnerDraft(
+    state?.host.confirmationEmail ?? { enabled: false },
+    state?.revision,
+  );
   const profileDraft = useOwnerDraft(state?.host.profile, state?.revision);
   const scheduleDraft = useOwnerDraft(state?.host.schedule, state?.revision);
   const { value: profile, change: setProfile } = profileDraft;
   const schedule = scheduleDraft.value;
   const [conflictedForm, setConflictedForm] = useState<
-    "Profile" | "Availability" | null
+    "Profile" | "Availability" | "Notifications" | null
   >(null);
   const lock = useRef(false);
   const received = useRef(0);
@@ -1259,7 +1332,9 @@ export function Admin() {
       if (e instanceof ApiError && e.code === "stale_revision")
         setConflictedForm(
           path === "/tools/update_host_settings"
-            ? "Profile"
+            ? typeof data === "object" && data && "confirmationEmail" in data
+              ? "Notifications"
+              : "Profile"
             : path === "/tools/update_availability_policy"
               ? "Availability"
               : null,
@@ -1284,6 +1359,7 @@ export function Admin() {
     setPending(true);
     try {
       await load();
+      if (conflictedForm === "Notifications") emailDraft.discardSubmitted();
       if (conflictedForm === "Profile") profileDraft.discardSubmitted();
       if (conflictedForm === "Availability") scheduleDraft.discardSubmitted();
       setConflictedForm(null);
@@ -1313,6 +1389,7 @@ export function Admin() {
     setPending(true);
     try {
       await api("/login", { password });
+      emailDraft.discard();
       profileDraft.discard();
       scheduleDraft.discard();
       setPassword("");
@@ -1488,6 +1565,8 @@ export function Admin() {
             )}
             {tab === "Links" && (
               <Links
+                email={state.host.confirmationEmail}
+                mailReady={state.mail?.health === "verified"}
                 links={state.links}
                 host={state.host.profile.name}
                 command={command}
@@ -1591,6 +1670,31 @@ export function Admin() {
                   </div>
                 </form>
               </section>
+            )}
+            {tab === "Notifications" && (
+              <EmailSettings
+                draft={emailDraft.value!}
+                allowAuthorization={() =>
+                  (JSON.stringify(profileDraft.value) ===
+                    JSON.stringify(state.host.profile) &&
+                    JSON.stringify(scheduleDraft.value) ===
+                      JSON.stringify(state.host.schedule)) ||
+                  confirm(
+                    "Discard unsaved Profile or Availability changes to authorize Gmail? Choose Cancel to keep editing.",
+                  )
+                }
+                setDraft={emailDraft.change}
+                discard={emailDraft.discard}
+                save={async () => {
+                  await command("update_host_settings", {
+                    confirmationEmail: emailDraft.value,
+                    revision: emailDraft.revision,
+                  });
+                  emailDraft.discardSubmitted();
+                }}
+                state={state}
+                post={post}
+              />
             )}
             {tab === "Calendars" && (
               <Connections state={state} command={command} post={post} />
