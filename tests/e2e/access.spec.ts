@@ -183,3 +183,143 @@ test("owner bootstrap, CSRF, all independent token scopes, rotation and revocati
   await request.post("/api/v1/admin/logout", { headers, data: {} });
   expect((await request.get("/api/v1/admin/state")).status()).toBe(401);
 });
+
+test("owner form uses the input value and rotation invalidates existing sessions", async ({
+  browser,
+}) => {
+  const { Miniflare, convertV4MiniflareOptions } = await import("miniflare");
+  const { randomBytes, scryptSync } = await import("node:crypto");
+  const { readFile, mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "overlap-owner-login-"));
+  const oldPassword = " " + randomBytes(18).toString("base64url") + "é ";
+  const newPassword = " " + randomBytes(18).toString("base64url") + "à ";
+  const verifier = (password: string) => {
+    const salt = randomBytes(16);
+    return [
+      "scrypt1",
+      salt.toString("base64url"),
+      scryptSync(password, salt, 32, {
+        N: 32768,
+        r: 8,
+        p: 3,
+        maxmem: 67108864,
+      }).toString("base64url"),
+    ].join(".");
+  };
+  const worker = await readFile(".build/worker.js", "utf8");
+  const options = (key: string) =>
+    convertV4MiniflareOptions({
+      name: "owner-form",
+      host: "127.0.0.1",
+      port: 0,
+      cf: {},
+      modules: true,
+      script: worker,
+      compatibilityDate: "2026-12-01",
+      compatibilityFlags: ["nodejs_compat"],
+      durableObjectsPersist: dir,
+      durableObjects: { HOST: { className: "HostObject", useSQLite: true } },
+      bindings: {
+        PUBLIC_ORIGIN: origin,
+        OWNER_VERIFIER: key,
+        CAPABILITY_KEY: "s".repeat(43),
+        CREDENTIAL_KEY: "s".repeat(43),
+        LOCAL_FIXTURES: "true",
+      },
+    });
+  const mf = new Miniflare(options(verifier(oldPassword)));
+  const contexts: Awaited<ReturnType<typeof browser.newContext>>[] = [];
+  let address = "192.0.2.1";
+  async function newPage() {
+    const context = await browser.newContext({
+      baseURL: origin,
+      permissions: ["clipboard-read", "clipboard-write"],
+    });
+    contexts.push(context);
+    await context.route("**/api/v1/**", async (route) => {
+      const request = route.request();
+      const headers = await request.allHeaders();
+      headers["cf-connecting-ip"] = address;
+      const response = await mf.dispatchFetch(request.url(), {
+        method: request.method(),
+        headers,
+        ...(request.postDataBuffer()
+          ? { body: request.postDataBuffer()! }
+          : {}),
+      });
+      await route.fulfill({
+        status: response.status,
+        headers: Object.fromEntries(response.headers),
+        body: Buffer.from(await response.arrayBuffer()),
+      });
+    });
+    const page = await context.newPage();
+    await page.goto("/admin");
+    return page;
+  }
+  async function submit(page: Awaited<ReturnType<typeof newPage>>) {
+    const response = page.waitForResponse((r) =>
+      r.url().endsWith("/api/v1/login"),
+    );
+    await page.getByRole("button", { name: "Sign in" }).click();
+    return (await response).status();
+  }
+  try {
+    const typed = await newPage();
+    await typed.getByLabel("Owner password").pressSequentially(oldPassword);
+    expect(await submit(typed)).toBe(200);
+    await expect(typed.getByRole("button", { name: "Sign out" })).toBeVisible();
+
+    const pasted = await newPage();
+    await pasted.evaluate(
+      (value) => navigator.clipboard.writeText(value),
+      oldPassword,
+    );
+    await pasted.getByLabel("Owner password").focus();
+    await pasted.keyboard.press(
+      process.platform === "darwin" ? "Meta+V" : "Control+V",
+    );
+    expect(await submit(pasted)).toBe(200);
+
+    const filled = await newPage();
+    await filled
+      .getByLabel("Owner password")
+      .evaluate((input: HTMLInputElement, value) => {
+        input.value = value;
+      }, oldPassword);
+    expect(await submit(filled)).toBe(200);
+
+    const invalid = await newPage();
+    await invalid
+      .getByLabel("Owner password")
+      .fill("invalid synthetic password");
+    expect(await submit(invalid)).toBe(401);
+    await expect(
+      invalid.getByText(
+        "Sign-in failed. Check your password or try again later.",
+      ),
+    ).toBeVisible();
+
+    await mf.setOptions(options(verifier(newPassword)));
+    address = "192.0.2.2";
+    expect(
+      await typed.evaluate(
+        async () => (await fetch("/api/v1/admin/state")).status,
+      ),
+    ).toBe(401);
+    const rotated = await newPage();
+    await rotated.getByLabel("Owner password").fill(oldPassword);
+    expect(await submit(rotated)).toBe(401);
+    await rotated.getByLabel("Owner password").fill(newPassword);
+    expect(await submit(rotated)).toBe(200);
+    await expect(
+      rotated.getByRole("button", { name: "Sign out" }),
+    ).toBeVisible();
+  } finally {
+    for (const context of contexts) await context.close();
+    await mf.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

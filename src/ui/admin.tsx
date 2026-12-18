@@ -1131,7 +1131,6 @@ function useOwnerDraft<T>(saved: T | undefined, revision: number | undefined) {
 export function Admin() {
   const [state, set] = useState<State | null>(null),
     [auth, setAuth] = useState(false),
-    [password, setPassword] = useState(""),
     [message, setMsg, messageTone] = useNoticeMessage(),
     [pending, setPending] = useState(false),
     [tab, setTab] = useState(
@@ -1308,14 +1307,17 @@ export function Admin() {
       ...body,
     });
   };
-  async function login(e: FormEvent) {
+  async function login(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    const form = e.currentTarget;
+    const password = new FormData(form).get("password");
+    if (typeof password !== "string") return;
     setPending(true);
     try {
       await api("/login", { password });
       profileDraft.discard();
       scheduleDraft.discard();
-      setPassword("");
+      form.reset();
       await load();
       setMsg("");
     } catch {
@@ -1401,10 +1403,9 @@ export function Admin() {
             <Field label="Owner password">
               <input
                 type="password"
+                name="password"
                 required
                 autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
               />
             </Field>
             <button className="primary" disabled={pending}>
