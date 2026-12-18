@@ -1,5 +1,11 @@
 # overlap-scheduler
 
+## 0.3.0
+
+### Minor Changes
+
+- 2cdd745: Choose a private meeting URL for a booking link or allow guests to supply their own. Existing links continue to generate Google Meet.
+
 ## 0.2.0
 
 ### Minor Changes
