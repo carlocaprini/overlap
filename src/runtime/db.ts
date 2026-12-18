@@ -71,8 +71,24 @@ export class Store {
       "CREATE TABLE IF NOT EXISTS gmail_grant(singleton INTEGER PRIMARY KEY CHECK(singleton=1),subject TEXT NOT NULL,email TEXT NOT NULL,generation INTEGER NOT NULL,secret TEXT NOT NULL,health TEXT NOT NULL)",
     );
     this.run(
-      "CREATE TABLE IF NOT EXISTS confirmation_jobs(booking TEXT PRIMARY KEY,template TEXT NOT NULL,subject TEXT NOT NULL,sender TEXT NOT NULL,generation INTEGER NOT NULL,state TEXT NOT NULL,due INTEGER NOT NULL,attempt INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 1,reason TEXT NOT NULL DEFAULT '')",
+      "CREATE TABLE IF NOT EXISTS confirmation_jobs(booking TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'confirmation',template TEXT NOT NULL,subject TEXT NOT NULL,sender TEXT NOT NULL,generation INTEGER NOT NULL,state TEXT NOT NULL,due INTEGER NOT NULL,attempt INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 1,reason TEXT NOT NULL DEFAULT '',PRIMARY KEY(booking,kind))",
     );
+    if (
+      !this.rows<{ name: string }>("PRAGMA table_info(confirmation_jobs)").some(
+        (column) => column.name === "kind",
+      )
+    ) {
+      this.run(
+        "ALTER TABLE confirmation_jobs RENAME TO confirmation_jobs_legacy",
+      );
+      this.run(
+        "CREATE TABLE confirmation_jobs(booking TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'confirmation',template TEXT NOT NULL,subject TEXT NOT NULL,sender TEXT NOT NULL,generation INTEGER NOT NULL,state TEXT NOT NULL,due INTEGER NOT NULL,attempt INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 1,reason TEXT NOT NULL DEFAULT '',PRIMARY KEY(booking,kind))",
+      );
+      this.run(
+        "INSERT INTO confirmation_jobs(booking,template,subject,sender,generation,state,due,attempt,revision,reason) SELECT booking,template,subject,sender,generation,state,due,attempt,revision,reason FROM confirmation_jobs_legacy",
+      );
+      this.run("DROP TABLE confirmation_jobs_legacy");
+    }
     this.run(
       "CREATE INDEX IF NOT EXISTS confirmation_due ON confirmation_jobs(state,due)",
     );

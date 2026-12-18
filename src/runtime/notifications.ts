@@ -33,13 +33,13 @@ export class Notifications {
   ) {}
   private job(id: string) {
     return this.db.one<Job>(
-      "SELECT * FROM confirmation_jobs WHERE booking=?",
+      "SELECT * FROM confirmation_jobs WHERE kind='confirmation' AND booking=?",
       id,
     );
   }
   private set(j: Job, state: string, reason = "", due = 0) {
     this.db.run(
-      "UPDATE confirmation_jobs SET state=?,reason=?,due=?,revision=revision+1 WHERE booking=? AND revision=?",
+      "UPDATE confirmation_jobs SET state=?,reason=?,due=?,revision=revision+1 WHERE kind='confirmation' AND booking=? AND revision=?",
       state,
       reason,
       due,
@@ -87,13 +87,13 @@ export class Notifications {
   }
   next() {
     return this.db.one<{ due: number | null }>(
-      "SELECT min(due) due FROM confirmation_jobs WHERE state IN ('sending','queued')",
+      "SELECT min(due) due FROM confirmation_jobs WHERE kind='confirmation' AND state IN ('sending','queued')",
     )?.due;
   }
   async drain() {
     this.db.writable();
     const rows = this.db.rows<Job>(
-      "SELECT * FROM confirmation_jobs WHERE state IN ('sending','queued') AND due<=? ORDER BY due LIMIT 2",
+      "SELECT * FROM confirmation_jobs WHERE kind='confirmation' AND state IN ('sending','queued') AND due<=? ORDER BY due LIMIT 2",
       Date.now(),
     );
     for (const j of rows) {
@@ -190,7 +190,7 @@ export class Notifications {
         this.db.budget("mail:" + recipientKey, 5, day);
         this.set(j, "sending", "", expiry);
         this.db.run(
-          "UPDATE confirmation_jobs SET attempt=attempt+1 WHERE booking=?",
+          "UPDATE confirmation_jobs SET attempt=attempt+1 WHERE kind='confirmation' AND booking=?",
           j.booking,
         );
       });
@@ -230,7 +230,7 @@ export class Notifications {
     if (count >= 4 || due > Date.now() + day)
       return this.set(j, "failed", reason);
     this.db.run(
-      "UPDATE confirmation_jobs SET attempt=?,state='queued',due=?,reason=?,revision=revision+1 WHERE booking=? AND revision=?",
+      "UPDATE confirmation_jobs SET attempt=?,state='queued',due=?,reason=?,revision=revision+1 WHERE kind='confirmation' AND booking=? AND revision=?",
       count,
       due,
       reason,
@@ -281,7 +281,7 @@ export class Notifications {
       this.db.budget("mail:resend", 10, day);
       this.set(j, "queued", "", Date.now());
       this.db.run(
-        "UPDATE confirmation_jobs SET attempt=0,generation=? WHERE booking=?",
+        "UPDATE confirmation_jobs SET attempt=0,generation=? WHERE kind='confirmation' AND booking=?",
         grant.generation,
         id,
       );

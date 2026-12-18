@@ -460,7 +460,7 @@ export class Ledger {
       );
     if (o.kind === "create")
       this.db.run(
-        "DELETE FROM confirmation_jobs WHERE booking=? AND state='prepared'",
+        "DELETE FROM confirmation_jobs WHERE kind='confirmation' AND booking=? AND state='prepared'",
         o.booking,
       );
     if (o.kind === "create")
@@ -630,7 +630,7 @@ export class Ledger {
         }
         if (o.kind === "create")
           this.db.run(
-            "UPDATE confirmation_jobs SET state=CASE WHEN template='' THEN 'suppressed' ELSE 'queued' END,reason=CASE WHEN template='' THEN 'setup_required' ELSE '' END,due=?,revision=revision+1 WHERE booking=? AND state='prepared'",
+            "UPDATE confirmation_jobs SET state=CASE WHEN template='' THEN 'suppressed' ELSE 'queued' END,reason=CASE WHEN template='' THEN 'setup_required' ELSE '' END,due=?,revision=revision+1 WHERE kind='confirmation' AND booking=? AND state='prepared'",
             Date.now(),
             b.id,
           );
@@ -738,7 +738,7 @@ export class Ledger {
   }
   closeCancelled(b: Booking) {
     this.db.run(
-      "UPDATE confirmation_jobs SET state='suppressed',reason='cancelled',revision=revision+1 WHERE booking=? AND state IN ('prepared','queued')",
+      "UPDATE confirmation_jobs SET state='suppressed',reason='cancelled',revision=revision+1 WHERE kind='confirmation' AND booking=? AND state IN ('prepared','queued')",
       b.id,
     );
     this.db.run("DELETE FROM holds WHERE booking=?", b.id);

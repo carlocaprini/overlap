@@ -551,6 +551,37 @@ test("pre-feature ledger migration and opt-in preserve historical creates withou
   assert.equal(f.status(fresh.id).state, "accepted");
   assert.equal(f.messages.length, 1);
 });
+test("outbox migrates existing confirmations and keeps notification kinds isolated", async (t) => {
+  const f = await mailFixture(t);
+  const booking = await f.ledger.submit(f.input(), "guest", "status", allow);
+  const original = f.status(booking.id);
+  f.db.run("ALTER TABLE confirmation_jobs RENAME TO new_jobs");
+  f.db.run(
+    "CREATE TABLE confirmation_jobs(booking TEXT PRIMARY KEY,template TEXT NOT NULL,subject TEXT NOT NULL,sender TEXT NOT NULL,generation INTEGER NOT NULL,state TEXT NOT NULL,due INTEGER NOT NULL,attempt INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 1,reason TEXT NOT NULL DEFAULT '')",
+  );
+  f.db.run(
+    "INSERT INTO confirmation_jobs SELECT booking,template,subject,sender,generation,state,due,attempt,revision,reason FROM new_jobs",
+  );
+  f.db.run("DROP TABLE new_jobs");
+  f.db.migrate();
+  assert.deepEqual(f.status(booking.id), original);
+  f.db.run(
+    "INSERT INTO confirmation_jobs(booking,kind,template,subject,sender,generation,state,due) VALUES(?,'other','','','',0,'queued',0)",
+    booking.id,
+  );
+  await f.mail.drain();
+  assert.equal(f.status(booking.id).state, "accepted");
+  assert.equal(f.messages.length, 1);
+  assert.equal(
+    f.db.one<{ state: string }>(
+      "SELECT state FROM confirmation_jobs WHERE booking=? AND kind='other'",
+      booking.id,
+    )?.state,
+    "queued",
+  );
+  f.db.migrate();
+  assert.equal(f.status(booking.id).state, "accepted");
+});
 test("daily per-recipient limit normalizes addresses and leaves other confirmed guests independent", async (t) => {
   const f = await mailFixture(t);
   for (let i = 0; i < 7; i++) {

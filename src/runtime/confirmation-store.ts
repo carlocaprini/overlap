@@ -33,7 +33,7 @@ export function deliveryStatus(db: Store, id: string) {
     revision: number;
     senderReady: number;
   }>(
-    "SELECT j.state,j.reason,j.revision,EXISTS(SELECT 1 FROM gmail_grant g JOIN connections c ON c.identity=g.subject AND c.provider='google' WHERE g.health='verified' AND g.subject=j.subject AND g.email=j.sender) senderReady FROM confirmation_jobs j WHERE j.booking=?",
+    "SELECT j.state,j.reason,j.revision,EXISTS(SELECT 1 FROM gmail_grant g JOIN connections c ON c.identity=g.subject AND c.provider='google' WHERE g.health='verified' AND g.subject=j.subject AND g.email=j.sender) senderReady FROM confirmation_jobs j WHERE j.kind='confirmation' AND j.booking=?",
     id,
   );
   return job
@@ -48,7 +48,7 @@ export function stopConfirmations(db: Store, reason: string, link?: string) {
     ? " AND booking IN (SELECT id FROM bookings WHERE link=?)"
     : "";
   db.run(
-    "UPDATE confirmation_jobs SET reason=?,state=CASE WHEN state='sending' THEN state ELSE 'suppressed' END,revision=revision+CASE WHEN state='sending' THEN 0 ELSE 1 END WHERE state IN ('prepared','queued','sending')" +
+    "UPDATE confirmation_jobs SET reason=?,state=CASE WHEN state='sending' THEN state ELSE 'suppressed' END,revision=revision+CASE WHEN state='sending' THEN 0 ELSE 1 END WHERE kind='confirmation' AND state IN ('prepared','queued','sending')" +
       filter,
     reason,
     ...(link ? [link] : []),
@@ -56,7 +56,7 @@ export function stopConfirmations(db: Store, reason: string, link?: string) {
 }
 export function wakeConfirmation(db: Store, id: string) {
   db.run(
-    "UPDATE confirmation_jobs SET reason='',due=0,revision=revision+1 WHERE booking=? AND state='queued' AND reason='operation_pending'",
+    "UPDATE confirmation_jobs SET reason='',due=0,revision=revision+1 WHERE kind='confirmation' AND booking=? AND state='queued' AND reason='operation_pending'",
     id,
   );
 }
@@ -66,7 +66,7 @@ export function actionableConfirmations(db: Store) {
     JOIN config f ON json_extract(f.body,'$.host.confirmationEmail.enabled')=1
     JOIN json_each(f.body,'$.links') l ON json_extract(l.value,'$.id')=b.link
     LEFT JOIN gmail_grant g ON g.subject=(SELECT identity FROM connections WHERE provider='google')
-    WHERE b.state='confirmed' AND b.start+b.duration*60000>? AND b.salt<>'' AND b.manage<>'' AND b.guest<>'{}'
+    WHERE j.kind='confirmation' AND b.state='confirmed' AND b.start+b.duration*60000>? AND b.salt<>'' AND b.manage<>'' AND b.guest<>'{}'
     AND json_extract(l.value,'$.config.confirmationEmail.enabled')=1
     AND NOT EXISTS(SELECT 1 FROM ops o WHERE o.booking=b.id AND o.phase NOT IN ('done','failed'))
     AND ( (j.reason='setup_required' AND coalesce(g.health,'disconnected')<>'verified') OR
