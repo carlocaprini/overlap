@@ -1,5 +1,11 @@
 # overlap-scheduler
 
+## 0.3.2
+
+### Patch Changes
+
+- 39443ad: Reject line breaks when configuring the owner password so the generated credential can be entered in the Control Center.
+
 ## 0.3.1
 
 ### Patch Changes
