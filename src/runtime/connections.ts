@@ -643,7 +643,7 @@ export class Connections {
     check(this.epoch("google") === generation, "stale_grant", 409);
     return {
       busy: async (range: Interval) => {
-        const { file, revision } = this.db.config(),
+        const { file, bookingRevision } = this.db.config(),
           c = file.host.calendars;
         check(c.destination, "unavailable", 503);
         const failures = new Set<string>();
@@ -654,11 +654,11 @@ export class Connections {
         ) => {
           try {
             const result = await this.withProvider(provider, work);
-            if (this.db.config().revision === revision)
+            if (this.db.config().bookingRevision === bookingRevision)
               this.health(provider, "verified", observation);
             return result;
           } catch (e) {
-            if (this.db.config().revision === revision) {
+            if (this.db.config().bookingRevision === bookingRevision) {
               const historicalOnly =
                 provider === "google" &&
                 destination !== c.destination &&
@@ -694,7 +694,7 @@ export class Connections {
         ];
         const source = (id: string, complete: boolean) => {
           if (!complete) failures.add(id);
-          if (this.db.config().revision === revision)
+          if (this.db.config().bookingRevision === bookingRevision)
             this.sourceHealth(
               id,
               complete ? "verified" : "unavailable",
@@ -716,7 +716,7 @@ export class Connections {
               const owns = await google.owns(entry.external);
               const current = this.row("google");
               check(
-                this.db.config().revision === revision &&
+                this.db.config().bookingRevision === bookingRevision &&
                   current?.generation === generation &&
                   (JSON.parse(current.sources) as DirectorySource[]).some(
                     (s) =>

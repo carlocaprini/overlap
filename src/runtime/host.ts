@@ -13,6 +13,7 @@ import {
 import { midnight } from "../domain/availability";
 import { linkCard } from "../brand/card";
 import { catalog, scopes, type Actor } from "../mcp/tools";
+import { recordVisit } from "./statistics";
 import { overviewAgenda } from "./overview";
 import { mcp } from "../mcp/transport";
 import { Store, type SQL } from "./db";
@@ -157,6 +158,10 @@ export class HostObject extends DurableObject<Env> {
       this.db.run("DELETE FROM " + table + " WHERE expires<=?", now);
     this.db.run("DELETE FROM budgets WHERE until<=?", now);
     this.db.run("DELETE FROM audit WHERE at<?", now - 90 * day);
+    this.db.run("DELETE FROM stat_visits WHERE expires<=?", now);
+    const nextVisitExpiry = this.db.one<{ deadline: number | null }>(
+      "SELECT min(expires) deadline FROM stat_visits",
+    )?.deadline;
     const retentionDue = this.ledger.sweepRetention(now);
     const next = this.ledger.nextWork();
     const proofExpiry = this.db.one<{ deadline: number | null }>(
@@ -175,6 +180,7 @@ export class HostObject extends DurableObject<Env> {
           next || Infinity,
           expires || Infinity,
           proofExpiry ?? Infinity,
+          nextVisitExpiry ?? Infinity,
           retentionDue,
         ),
       ),
@@ -247,6 +253,14 @@ export class HostObject extends DurableObject<Env> {
       );
     return { s, validate };
   }
+  private async ownerPresent(req: Request) {
+    try {
+      await this.session(req, "owner", false, false);
+      return true;
+    } catch (e) {
+      return !(e instanceof Fault && e.status === 401);
+    }
+  }
   async fetch(req: Request) {
     try {
       return await this.route(req);
@@ -292,6 +306,60 @@ export class HostObject extends DurableObject<Env> {
     if (!get || isMcp) {
       const origin = req.headers.get("Origin");
       check((isMcp && !origin) || origin === url.origin, "forbidden", 403);
+    }
+    const visit = /^\/invites\/([\w-]{43})\/activity$/.exec(p);
+    if (visit) {
+      check(req.method === "POST", "method_not_allowed", 405);
+      check(
+        req.headers.get("Content-Type")?.split(";")[0] === "application/json",
+        "json_required",
+        415,
+      );
+      // Separate capacity from guest mutations. Never persist headers or an address for metrics.
+      this.db.budget("stat-ingestion", 120, 60000);
+      if (
+        !/bot|crawler|spider|preview|unfurl|facebookexternalhit|slackbot/i.test(
+          req.headers.get("User-Agent") ?? "",
+        ) &&
+        !(await this.ownerPresent(req))
+      ) {
+        const body = await bounded(req, 256);
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(body);
+        } catch {
+          throw new Fault("invalid_json");
+        }
+        const input = z
+          .strictObject({
+            visit: z.uuid(),
+            step: z.enum(["visit", "details"]),
+            generation: z.number().int().positive(),
+          })
+          .parse(parsed);
+        const { file } = this.db.config();
+        const link = this.db.one<{ id: string }>(
+          "SELECT id FROM shares WHERE key=?",
+          visit[1],
+        );
+        if (
+          link &&
+          input.generation === this.db.measurementGeneration(link.id) &&
+          file.links.some((l) => l.id === link.id && l.config.enabled)
+        ) {
+          this.db.writable();
+          const expiry = recordVisit(
+            this.db,
+            link.id,
+            input.visit,
+            input.step === "details",
+            file.host.profile.zone,
+            Date.now(),
+          );
+          if (expiry) await this.arm(expiry);
+        }
+      }
+      return new Response(null, { status: 204, headers: baseHeaders });
     }
     const ip = await digest(
       (req.headers.get("CF-Connecting-IP") || "local") +
@@ -490,6 +558,12 @@ export class HostObject extends DurableObject<Env> {
           synthetic: this.connections.synthetic,
         });
       }
+      if (get && p === "/admin/statistics")
+        return json(
+          await tools.get_link_statistics.call(
+            Object.fromEntries(url.searchParams),
+          ),
+        );
       if (get && p === "/admin/recovery-directory") {
         check(
           this.db.one(
@@ -799,7 +873,7 @@ export class HostObject extends DurableObject<Env> {
         return json({
           state: "cancelled",
           csrf: s.csrf,
-          revision: this.db.config().revision,
+          revision: this.db.config().bookingRevision,
         });
       check(
         b &&
@@ -813,7 +887,7 @@ export class HostObject extends DurableObject<Env> {
         return json({
           ...(await this.ledger.view(b, true)),
           csrf: s.csrf,
-          revision: this.db.config().revision,
+          revision: this.db.config().bookingRevision,
         });
       if (!draft && get && p === "/manage/slots")
         return json(await this.range(b.link, url, b.id));
@@ -838,6 +912,7 @@ export class HostObject extends DurableObject<Env> {
           "guest:" + b.id,
           "",
           validate,
+          await this.ownerPresent(req),
         );
         return guestOperation(result, this.ledger.booking(b.id)!.state);
       }
@@ -861,7 +936,7 @@ export class HostObject extends DurableObject<Env> {
     );
     if (!l && get && match[1] === "card") return fallbackCard();
     check(l, "unavailable", 404);
-    const { file, revision } = this.db.config(),
+    const { file, bookingRevision, revision } = this.db.config(),
       link = file.links.find((x) => x.id === l.id)?.config;
     if (!link?.enabled && get && match[1] === "card") return fallbackCard();
     check(
@@ -876,9 +951,17 @@ export class HostObject extends DurableObject<Env> {
         .parse(url.searchParams.get("lang")),
       text = translate(link, lang);
     if (match[1] === "card" && get) {
-      if (!link.preview || url.searchParams.get("v") !== String(revision))
+      const supplied = url.searchParams.get("v");
+      const version = Number(supplied);
+      if (
+        !link.preview ||
+        supplied !== String(version) ||
+        !Number.isSafeInteger(version) ||
+        version < bookingRevision ||
+        version > revision
+      )
         return Response.redirect(url.origin + "/project.png", 302);
-      const cacheKey = [l.id, revision, lang].join(":");
+      const cacheKey = [l.id, bookingRevision, lang].join(":");
       let bytes = this.cards.get(cacheKey);
       if (!bytes) {
         try {
@@ -898,7 +981,7 @@ export class HostObject extends DurableObject<Env> {
       return json({
         id: l.id,
         canonical: url.origin + invitationPath(match[2], link.slug, lang),
-        revision,
+        revision: bookingRevision,
         lang,
         host: file.host.profile.name,
         theme: link.theme.preset,
@@ -913,12 +996,19 @@ export class HostObject extends DurableObject<Env> {
         socialDescription: text.socialDescription || text.description,
         alt: text.imageAlt || text.title,
         image:
-          url.origin + "/card/" + match[2] + "?lang=" + lang + "&v=" + revision,
+          url.origin +
+          "/card/" +
+          match[2] +
+          "?lang=" +
+          lang +
+          "&v=" +
+          bookingRevision,
         siteKey: this.connections.synthetic
           ? null
           : this.env.TURNSTILE_SITE_KEY,
         paused: file.host.paused,
         horizon: link.horizon,
+        statistics: this.db.measurementGeneration(l.id),
       });
     if (get && match[3] === "slots") return json(await this.range(l.id, url));
     if (!get && match[3] === "book") {
@@ -928,6 +1018,7 @@ export class HostObject extends DurableObject<Env> {
         m = mutation.parse(input);
       check(m.kind === "create" && m.link === l.id, "invalid_request");
       const intent = await digest(canonical([s.hash, m]));
+      const ownerVisit = await this.ownerPresent(req);
       const active = this.pendingCreates.get(m.request);
       if (active) {
         check(active.intent === intent, "request_conflict", 409);
@@ -939,7 +1030,7 @@ export class HostObject extends DurableObject<Env> {
       check(link.enabled || replay, "unavailable", 404);
       if (replay || this.connections.synthetic)
         return guestOperation(
-          await this.ledger.submit(m, s.hash, s.hash, validate),
+          await this.ledger.submit(m, s.hash, s.hash, validate, ownerVisit),
         );
       const result = this.verifyAndCreate(
         m,
@@ -948,6 +1039,7 @@ export class HostObject extends DurableObject<Env> {
         challenge,
         url.hostname,
         validate,
+        ownerVisit,
       );
       this.pendingCreates.set(m.request, { intent, result });
       try {
@@ -965,6 +1057,7 @@ export class HostObject extends DurableObject<Env> {
     challenge: unknown,
     hostname: string,
     validate: () => void,
+    ownerVisit: boolean,
   ) {
     check(
       this.env.TURNSTILE_SECRET &&
@@ -1053,7 +1146,7 @@ export class HostObject extends DurableObject<Env> {
       "challenge_failed",
       403,
     );
-    return this.ledger.submit(m, actor, actor, validate);
+    return this.ledger.submit(m, actor, actor, validate, ownerVisit);
   }
   range(id: string, url: URL, moving?: string) {
     const tz = zone.parse(url.searchParams.get("zone") ?? "UTC");

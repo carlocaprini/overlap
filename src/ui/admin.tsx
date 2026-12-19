@@ -8,6 +8,7 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import { LinkStatistics } from "./statistics";
 import { Overview, healthText as healthLabel } from "./overview";
 import type { overviewAgenda } from "../runtime/overview";
 import { type Host, type Config } from "../domain/config";
@@ -590,6 +591,7 @@ interface Token {
   expires: number;
 }
 const scopeDescriptions: Record<Scope, string> = {
+  "statistics:read": "Read aggregate booking link statistics",
   "links:read": "View invitation settings and share links",
   "links:write": "Create, edit or disable invitations",
   "availability:read": "View available times and booking rules",
@@ -1105,6 +1107,7 @@ const tabs = [
   "Agent access",
   "Activity",
   "Configuration",
+  "Statistics",
 ];
 // Keep a draft bound to the revision that was visible on its first edit.
 function useOwnerDraft<T>(saved: T | undefined, revision: number | undefined) {
@@ -1548,6 +1551,13 @@ export function Admin() {
               <Overview
                 state={state}
                 navigate={navigate}
+                command={command}
+                pending={pending}
+              />
+            )}
+            {tab === "Statistics" && (
+              <LinkStatistics
+                state={state}
                 command={command}
                 pending={pending}
               />
