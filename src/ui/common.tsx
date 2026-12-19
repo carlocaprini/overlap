@@ -67,26 +67,28 @@ export async function api<T>(
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   });
+  let payload: unknown;
+  if (!r.ok && (path === "/login" || path === "/admin/state")) {
+    // Owner sign-in can recover using HTTP status alone. Guest writes need an explicit application outcome.
+    payload = (await r.json().catch(() => null)) ?? {};
+  } else {
+    payload = await r.json();
+  }
+  const data = payload as T & { error?: string; fields?: unknown };
   if (!r.ok) {
-    const data = (await r.json().catch(() => null)) as {
-      error?: unknown;
-      fields?: unknown;
-    } | null;
     const delay = Number(r.headers.get("Retry-After"));
     throw new ApiError(
-      typeof data?.error === "string" && data.error
-        ? data.error
-        : "unavailable",
+      data.error || "unavailable",
       r.status,
       Number.isInteger(delay) && delay > 0 ? delay : undefined,
-      Array.isArray(data?.fields)
+      Array.isArray(data.fields)
         ? data.fields
             .slice(0, 8)
             .filter((v): v is string => typeof v === "string")
         : [],
     );
   }
-  return (await r.json()) as T;
+  return data;
 }
 export function Brand({
   href = "/",

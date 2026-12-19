@@ -1,4 +1,10 @@
-import { test, expect, type Locator } from "@playwright/test";
+import {
+  test,
+  expect,
+  type Locator,
+  type Page,
+  type Route,
+} from "@playwright/test";
 import { defaultLink, emptyConfig } from "../../src/domain/config";
 import AxeBuilder from "@axe-core/playwright";
 async function controlContrast(control: Locator, outline = false) {
@@ -546,6 +552,21 @@ test.describe("guest-local dates and language preference", () => {
 test("a dropped create with an absent receipt retries under its original UUID", async ({
   page,
 }) => {
+  await checkGuestRetry(page, (route) => route.abort("connectionreset"));
+});
+
+test("a booking write with a bodyless 404 reconciles and retries under its original UUID", async ({
+  page,
+}) => {
+  await checkGuestRetry(page, (route) =>
+    route.fulfill({ status: 404, body: "" }),
+  );
+});
+
+async function checkGuestRetry(
+  page: Page,
+  failFirstBooking: (route: Route) => Promise<void>,
+) {
   const time = Date.now() + 86400000,
     keys: string[] = [];
   await page.route("**/api/v1/invites/example?*", (r) =>
@@ -569,7 +590,7 @@ test("a dropped create with an absent receipt retries under its original UUID", 
   await page.route("**/api/v1/invites/example/book", (r) => {
     keys.push(r.request().postDataJSON().request);
     return keys.length === 1
-      ? r.abort("connectionreset")
+      ? failFirstBooking(r)
       : r.fulfill({ json: { phase: "done" } });
   });
   await page.route("**/api/v1/status?*", (r) =>
@@ -593,8 +614,15 @@ test("a dropped create with an absent receipt retries under its original UUID", 
   await page.getByLabel("Name", { exact: true }).fill("Synthetic Guest");
   await page.getByLabel("Email", { exact: true }).fill("guest@example.invalid");
   const confirm = page.getByRole("button", { name: "Confirm booking" });
+  const reconciliation = page.waitForRequest(
+    (req) => new URL(req.url()).pathname === "/api/v1/status",
+  );
   await confirm.click();
-  await expect.poll(() => keys.length).toBe(1);
+  const statusRequest = await reconciliation;
+  expect(keys).toHaveLength(1);
+  expect(new URL(statusRequest.url()).searchParams.get("attempt")).toBe(
+    keys[0],
+  );
   await page.reload();
   await page.getByRole("button", { name: /Pick earliest/ }).click();
   await page.getByLabel("Name", { exact: true }).fill("Synthetic Guest");
@@ -605,7 +633,7 @@ test("a dropped create with an absent receipt retries under its original UUID", 
   ).toBeVisible();
   expect(keys.length).toBe(2);
   expect(keys[0]).toBe(keys[1]);
-});
+}
 
 for (const mode of ["loading", "empty", "error", "paused"] as const) {
   test("invitation state baseline " + mode, async ({ page }) => {
