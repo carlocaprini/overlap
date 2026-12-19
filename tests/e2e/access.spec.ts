@@ -297,9 +297,7 @@ test("owner form uses the input value and rotation invalidates existing sessions
       .fill("invalid synthetic password");
     expect(await submit(invalid)).toBe(401);
     await expect(
-      invalid.getByText(
-        "Sign-in failed. Check your password or try again later.",
-      ),
+      invalid.getByText("Password not accepted. Try again."),
     ).toBeVisible();
 
     await mf.setOptions(options(verifier(newPassword)));
@@ -323,3 +321,109 @@ test("owner form uses the input value and rotation invalidates existing sessions
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("owner sign-in reports throttling and connection failures", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto("/admin");
+  const field = page.getByLabel("Owner password");
+  const password = "synthetic input";
+  await field.fill(password);
+  const responses = [
+    {
+      status: 429,
+      headers: { "Retry-After": "42" },
+      notice: "Too many sign-in attempts. Try again in 42 seconds.",
+    },
+    {
+      status: 429,
+      notice: "Too many sign-in attempts. Wait a moment and try again.",
+    },
+    {
+      status: 503,
+      notice: "Sign-in service unavailable. Try again later.",
+    },
+    {
+      status: 0,
+      notice:
+        "Could not complete sign-in. Check your connection and try again.",
+    },
+  ];
+  for (const { status, headers, notice } of responses) {
+    await page.route(
+      "**/api/v1/login",
+      (route) =>
+        status
+          ? route.fulfill({ status, headers, json: { error: "unavailable" } })
+          : route.abort(),
+      { times: 1 },
+    );
+    await field.press("Enter");
+    await expect(page.getByRole("status")).toHaveText(notice);
+    await expect(field).toHaveValue(password);
+    await expect(page.getByRole("button", { name: "Sign in" })).toBeEnabled();
+  }
+});
+
+for (const expired of [false, true]) {
+  test(
+    "retry loading the Control Center " +
+      (expired
+        ? "returns to sign-in for a missing session"
+        : "uses the authenticated session"),
+    async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 720 });
+      await page.emulateMedia({
+        colorScheme: expired ? "dark" : "light",
+        reducedMotion: "reduce",
+      });
+      const initial = page.waitForResponse((r) =>
+        r.url().endsWith("/api/v1/admin/state"),
+      );
+      await page.goto("/admin");
+      expect((await initial).status()).toBe(401);
+      let posts = 0;
+      page.on("request", (r) => {
+        if (r.url().endsWith("/api/v1/login")) posts++;
+      });
+      await page.route(
+        "**/api/v1/admin/state",
+        (route) =>
+          route.fulfill({
+            status: 503,
+            json: { error: "temporarily_unavailable" },
+          }),
+        { times: 1 },
+      );
+      const field = page.getByLabel("Owner password");
+      await field.fill(process.env.OVERLAP_TEST_PASSWORD!);
+      await field.press("Enter");
+      await expect(page.getByRole("status")).toHaveText(
+        "Signed in, but the Control Center could not load.",
+      );
+      await expect(field).toHaveCount(0);
+      if (expired)
+        await page.route(
+          "**/api/v1/admin/state",
+          (route) =>
+            route.fulfill({ status: 401, json: { error: "unauthorized" } }),
+          { times: 1 },
+        );
+      await page
+        .getByRole("button", { name: "Retry loading Control Center" })
+        .press("Enter");
+      if (expired) {
+        await expect(page.getByRole("status")).toHaveText(
+          "Your sign-in session is unavailable. Sign in again.",
+        );
+        await expect(field).toHaveValue("");
+      } else {
+        await expect(
+          page.getByRole("button", { name: "Sign out" }),
+        ).toBeVisible();
+      }
+      expect(posts).toBe(1);
+    },
+  );
+}

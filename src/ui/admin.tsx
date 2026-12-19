@@ -1128,6 +1128,20 @@ function useOwnerDraft<T>(saved: T | undefined, revision: number | undefined) {
     },
   };
 }
+function signInError(error: unknown) {
+  if (error instanceof ApiError) {
+    if (error.status === 401) return "Password not accepted. Try again.";
+    if (error.status === 429) {
+      const seconds = error.retryAfterSeconds;
+      return seconds
+        ? `Too many sign-in attempts. Try again in ${seconds} ${seconds === 1 ? "second" : "seconds"}.`
+        : "Too many sign-in attempts. Wait a moment and try again.";
+    }
+    if (error.status >= 500)
+      return "Sign-in service unavailable. Try again later.";
+  }
+  return "Could not complete sign-in. Check your connection and try again.";
+}
 export function Admin() {
   const [state, set] = useState<State | null>(null),
     [auth, setAuth] = useState(false),
@@ -1148,6 +1162,8 @@ export function Admin() {
   >(null);
   const lock = useRef(false);
   const received = useRef(0);
+  const initialLoad = useRef<AbortController | null>(null);
+  const [retrySignInLoad, setRetrySignInLoad] = useState(false);
   const [refreshError, setRefreshError] = useState(false);
   const [refreshAttempt, retryRefresh] = useState(0);
   const acceptState = useCallback((r: State) => {
@@ -1156,8 +1172,14 @@ export function Admin() {
     setAuth(true);
     setRefreshError(false);
   }, []);
-  async function load() {
-    acceptState(await api<State>("/admin/state"));
+  async function load(signal?: AbortSignal) {
+    const result = await api<State>(
+      "/admin/state",
+      undefined,
+      undefined,
+      signal,
+    );
+    if (!signal?.aborted) acceptState(result);
   }
   useEffect(() => {
     if (!auth || tab !== "Overview" || !state || pending) return;
@@ -1209,9 +1231,13 @@ export function Admin() {
   useEffect(() => {
     document.documentElement.lang = "en";
     document.title = "Control Center · Overlap";
-    void load().catch((e) => {
-      if (e.status !== 401) setMsg("Control Center unavailable.", "error");
+    const controller = new AbortController();
+    initialLoad.current = controller;
+    void load(controller.signal).catch((e) => {
+      if (!controller.signal.aborted && e.status !== 401)
+        setMsg("Control Center unavailable.", "error");
     });
+    return () => controller.abort();
   }, []);
   const post: Post = async (path, data) => {
     if (lock.current) throw Error("busy");
@@ -1307,27 +1333,43 @@ export function Admin() {
       ...body,
     });
   };
-  async function login(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    const form = e.currentTarget;
-    const password = new FormData(form).get("password");
-    if (typeof password !== "string") return;
+  async function loadSignedInState() {
     setPending(true);
     try {
-      await api("/login", { password });
-      profileDraft.discard();
-      scheduleDraft.discard();
-      form.reset();
       await load();
+      setRetrySignInLoad(false);
       setMsg("");
-    } catch {
+    } catch (error) {
+      const needsSession = error instanceof ApiError && error.status === 401;
+      setRetrySignInLoad(!needsSession);
       setMsg(
-        "Sign-in failed. Check your password or try again later.",
+        needsSession
+          ? "Your sign-in session is unavailable. Sign in again."
+          : "Signed in, but the Control Center could not load.",
         "error",
       );
     } finally {
       setPending(false);
     }
+  }
+  async function login(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const password = new FormData(form).get("password");
+    if (typeof password !== "string" || pending) return;
+    initialLoad.current?.abort();
+    setPending(true);
+    try {
+      await api("/login", { password });
+    } catch (error) {
+      setMsg(signInError(error), "error");
+      setPending(false);
+      return;
+    }
+    form.reset();
+    profileDraft.discard();
+    scheduleDraft.discard();
+    await loadSignedInState();
   }
   const [dirtyLink, setDirtyLink] = useState(false);
   const allowLeave = () =>
@@ -1399,19 +1441,30 @@ export function Admin() {
       {!auth || !state ? (
         <main className="login">
           <h1>Control Center</h1>
-          <form onSubmit={(e) => void login(e)}>
-            <Field label="Owner password">
-              <input
-                type="password"
-                name="password"
-                required
-                autoComplete="current-password"
-              />
-            </Field>
-            <button className="primary" disabled={pending}>
-              Sign in
+          {retrySignInLoad ? (
+            <button
+              type="button"
+              className="primary"
+              disabled={pending}
+              onClick={() => void loadSignedInState()}
+            >
+              Retry loading Control Center
             </button>
-          </form>
+          ) : (
+            <form onSubmit={(e) => void login(e)}>
+              <Field label="Owner password">
+                <input
+                  type="password"
+                  name="password"
+                  required
+                  autoComplete="current-password"
+                />
+              </Field>
+              <button className="primary" disabled={pending}>
+                Sign in
+              </button>
+            </form>
+          )}
           {message && <Notice tone={messageTone}>{message}</Notice>}
         </main>
       ) : (
