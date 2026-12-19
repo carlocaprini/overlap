@@ -758,7 +758,7 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   await page.keyboard.press("Enter");
   await expect(
     page.getByRole("button", { name: "Enable collection" }),
-  ).toBeVisible();
+  ).toBeFocused();
   const disabled = await ctx.newPage();
   let signals = 0;
   disabled.on("request", (r) => {
@@ -818,11 +818,31 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
 test("owner cancellation reports confirmed, rejected and pending outcomes", async ({
   page,
 }) => {
-  await page.goto("/admin");
-  await page
-    .getByLabel("Owner password")
-    .fill(process.env.OVERLAP_TEST_PASSWORD!);
-  await page.getByRole("button", { name: "Sign in" }).click();
+  // This scenario exercises cancellation presentation with synthetic operation results.
+  // Its owner-state reads must also be independent of other guests in the flows suite.
+  await page.route("**/api/v1/admin/state*", (route) =>
+    route.fulfill({
+      json: {
+        revision: 1,
+        host: emptyConfig().host,
+        links: [],
+        health: [],
+        usage: { day: null, week: null },
+        agenda: {
+          asOf: Date.now(),
+          until: Date.now() + 86400000,
+          today: [],
+          next: null,
+          review: 0,
+          firstReview: null,
+        },
+        upcoming: [],
+        recoveryCount: 0,
+        recovery: [],
+        csrf: "test",
+      },
+    }),
+  );
   let phase = "failed",
     cancelled = false,
     removed = false;
@@ -852,6 +872,7 @@ test("owner cancellation reports confirmed, rejected and pending outcomes", asyn
     removed = true;
     return r.fulfill({ json: { ok: true } });
   });
+  await page.goto("/admin");
   await page.getByRole("button", { name: "Bookings", exact: true }).click();
   await page.getByRole("button", { name: /Scheduled meeting/ }).click();
   const cancel = page.getByRole("button", { name: "Cancel appointment" });

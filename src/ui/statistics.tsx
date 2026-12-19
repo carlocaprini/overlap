@@ -28,12 +28,12 @@ export function LinkStatistics({
     [attempt, retry] = useState(0);
   const [data, setData] = useState<Report | null>(null),
     [failed, setFailed] = useState(false);
-  const dailyHeading = useRef<HTMLHeadingElement>(null);
-  const focusBreakdown = useRef(false);
+  const focusAfterLoad = useRef<string | null>(null);
   useEffect(() => {
-    if (data && focusBreakdown.current && dailyHeading.current) {
-      focusBreakdown.current = false;
-      dailyHeading.current.focus();
+    if (data && focusAfterLoad.current) {
+      if (document.activeElement === document.body)
+        document.getElementById(focusAfterLoad.current)?.focus();
+      focusAfterLoad.current = null;
     }
   }, [data]);
   const before = page.at(-1);
@@ -80,7 +80,7 @@ export function LinkStatistics({
           <select
             value={range}
             onChange={(e) => {
-              focusBreakdown.current = false;
+              focusAfterLoad.current = null;
               setRange(e.target.value as Period);
               setPage([]);
             }}
@@ -94,7 +94,7 @@ export function LinkStatistics({
           <select
             value={link}
             onChange={(e) => {
-              focusBreakdown.current = false;
+              focusAfterLoad.current = null;
               setLink(e.target.value);
               setPage([]);
             }}
@@ -179,13 +179,17 @@ export function LinkStatistics({
               <article className="row-card" key={row.id}>
                 <h3>{names.get(row.id) ?? row.title}</h3>
                 <button
+                  id={"statistics-control-" + row.id}
                   disabled={pending || state.quarantine}
-                  onClick={() =>
+                  onClick={(event) => {
+                    focusAfterLoad.current = event.currentTarget.id;
                     void command("set_statistics_collection", {
                       id: row.id,
                       enabled: !row.enabled,
-                    }).catch(() => {})
-                  }
+                    }).catch(() => {
+                      focusAfterLoad.current = null;
+                    });
+                  }}
                 >
                   {row.enabled ? "Disable collection" : "Enable collection"}
                   <span className="sr">
@@ -215,7 +219,7 @@ export function LinkStatistics({
                 {!link && (
                   <button
                     onClick={() => {
-                      focusBreakdown.current = true;
+                      focusAfterLoad.current = "statistics-daily-heading";
                       setLink(row.id);
                       setPage([]);
                     }}
@@ -232,7 +236,7 @@ export function LinkStatistics({
           )}
           {link && (
             <>
-              <h3 ref={dailyHeading} tabIndex={-1}>
+              <h3 id="statistics-daily-heading" tabIndex={-1}>
                 Daily breakdown
               </h3>
               {data.days.length ? (
@@ -253,7 +257,7 @@ export function LinkStatistics({
               {!!page.length && (
                 <button
                   onClick={() => {
-                    focusBreakdown.current = true;
+                    focusAfterLoad.current = "statistics-daily-heading";
                     setPage((p) => p.slice(0, -1));
                   }}
                 >
@@ -263,7 +267,7 @@ export function LinkStatistics({
               {data.next && (
                 <button
                   onClick={() => {
-                    focusBreakdown.current = true;
+                    focusAfterLoad.current = "statistics-daily-heading";
                     setPage((p) => [...p, data.next!]);
                   }}
                 >

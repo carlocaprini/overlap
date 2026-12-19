@@ -936,7 +936,7 @@ export class HostObject extends DurableObject<Env> {
     );
     if (!l && get && match[1] === "card") return fallbackCard();
     check(l, "unavailable", 404);
-    const { file, bookingRevision: revision } = this.db.config(),
+    const { file, bookingRevision, revision } = this.db.config(),
       link = file.links.find((x) => x.id === l.id)?.config;
     if (!link?.enabled && get && match[1] === "card") return fallbackCard();
     check(
@@ -951,9 +951,17 @@ export class HostObject extends DurableObject<Env> {
         .parse(url.searchParams.get("lang")),
       text = translate(link, lang);
     if (match[1] === "card" && get) {
-      if (!link.preview || url.searchParams.get("v") !== String(revision))
+      const supplied = url.searchParams.get("v");
+      const version = Number(supplied);
+      if (
+        !link.preview ||
+        supplied !== String(version) ||
+        !Number.isSafeInteger(version) ||
+        version < bookingRevision ||
+        version > revision
+      )
         return Response.redirect(url.origin + "/project.png", 302);
-      const cacheKey = [l.id, revision, lang].join(":");
+      const cacheKey = [l.id, bookingRevision, lang].join(":");
       let bytes = this.cards.get(cacheKey);
       if (!bytes) {
         try {
@@ -973,7 +981,7 @@ export class HostObject extends DurableObject<Env> {
       return json({
         id: l.id,
         canonical: url.origin + invitationPath(match[2], link.slug, lang),
-        revision,
+        revision: bookingRevision,
         lang,
         host: file.host.profile.name,
         theme: link.theme.preset,
@@ -988,7 +996,13 @@ export class HostObject extends DurableObject<Env> {
         socialDescription: text.socialDescription || text.description,
         alt: text.imageAlt || text.title,
         image:
-          url.origin + "/card/" + match[2] + "?lang=" + lang + "&v=" + revision,
+          url.origin +
+          "/card/" +
+          match[2] +
+          "?lang=" +
+          lang +
+          "&v=" +
+          bookingRevision,
         siteKey: this.connections.synthetic
           ? null
           : this.env.TURNSTILE_SITE_KEY,
