@@ -185,6 +185,7 @@ test("localized fallback, legacy default, separate links and MCP patches", async
     "done",
   );
   assert.equal(titles[2], "Meeting");
+  assert.equal(summaries[2], "Meeting");
 });
 
 test("MCP can initialize a language on legacy links and explicitly clear both", async () => {
@@ -235,20 +236,22 @@ test("uncertain create retries retain the original rendered calendar title", asy
     it: "",
   };
   db.save(cfg.file, cfg.revision, "owner", "edit");
-  provider.uncertain = true;
+  provider.afterWrite = async () => { throw Error("response lost"); };
   const result = await ledger.submit(input(), "guest", "status", ok);
   assert.equal(result.phase, "intent");
   const changed = db.config();
   changed.file.links[0].config.eventTitle = { en: "Changed", it: "" };
   db.save(changed.file, changed.revision, "owner", "edit");
-  const recorded = await ledger.intent(
-    ledger.booking(result.id)!,
-    ledger.operation(result.operation)!,
-  );
-  assert.equal(recorded.title, "Original Sample Guest");
-  provider.uncertain = false;
-  await provider.write("create", recorded);
+  const observedTitles: string[] = [];
+  const observe = provider.observe.bind(provider);
+  provider.observe = async (intent) => {
+    observedTitles.push(intent.title);
+    return observe(intent);
+  };
+  provider.afterWrite = undefined;
   await ledger.reconcile(result.operation);
+  assert.deepEqual(observedTitles, ["Original Sample Guest"]);
+  assert.equal(provider.writes, 1);
   assert.equal(ledger.booking(result.id)!.state, "confirmed");
   assert.equal(
     (
