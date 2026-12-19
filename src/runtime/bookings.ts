@@ -3,6 +3,8 @@ import { guestDetails } from "../domain/guest";
 import {
   type Locale,
   bookingPresentation,
+  renderEventTitle,
+  localDate,
   zone,
   locale,
 } from "../domain/config";
@@ -68,13 +70,15 @@ export interface Booking extends Hold {
   etag: string;
   meet: string;
   ended: number | null;
+  stat_owner?: number;
 }
 // Meeting intent shares the private guest payload's retention and archive lifecycle.
 function bookingDetails(b: Booking) {
-  const { meeting, ...guest } = JSON.parse(b.guest) as Guest & {
+  const { meeting, eventTitle, ...guest } = JSON.parse(b.guest) as Guest & {
     meeting?: MeetingView;
+    eventTitle?: string;
   };
-  return { guest, meeting };
+  return { guest, meeting, eventTitle };
 }
 export function bookingContact(b: Booking) {
   const { guest, meeting } = bookingDetails(b);
@@ -103,6 +107,7 @@ export interface Op {
   fence: number;
   dispatch_etag: string;
   delete_ack: number;
+  stat_owner?: number;
   error: string;
 }
 const pendingConferences =
@@ -182,7 +187,7 @@ export class Ledger {
   }
   async available(id: string, range: Interval, moving?: string) {
     this.db.writable();
-    const { revision, file } = this.db.config(),
+    const { bookingRevision: revision, file } = this.db.config(),
       l = file.links.find((l) => l.id === id);
     check(l, "unavailable", 404);
     const b = moving ? this.booking(moving) : null;
@@ -223,7 +228,7 @@ export class Ledger {
       busy = await load;
     }
     check(
-      validCoverage() && this.db.config().revision === revision,
+      validCoverage() && this.db.config().bookingRevision === revision,
       "stale_revision",
       409,
     );
@@ -248,6 +253,7 @@ export class Ledger {
     actor: string,
     statusHash: string,
     authorize: () => void,
+    ownerVisit = actor === "owner",
   ) {
     this.db.writable();
     const m = mutation.parse(input);
@@ -271,7 +277,7 @@ export class Ledger {
         );
         return true;
       }
-      const { revision, file } = this.db.config(),
+      const { revision, bookingRevision, file } = this.db.config(),
         l = file.links.find((l) => l.id === m.link);
       check(l, "unavailable", 404);
       const old = m.kind === "create" ? undefined : this.booking(id);
@@ -308,7 +314,11 @@ export class Ledger {
           }
         : l.config;
       if (m.kind === "create" || m.kind === "move") {
-        check(revision === m.revision, "stale_revision", 409);
+        check(
+          m.revision >= bookingRevision && m.revision <= revision,
+          "stale_revision",
+          409,
+        );
         check(file.host.calendars.destination, "unavailable", 503);
         check(m.start && m.start % MIN === 0, "invalid_start");
         target = m.start;
@@ -358,8 +368,15 @@ export class Ledger {
             }
           : undefined;
         this.db.rememberDestination(file.host.calendars.destination!);
+        const titles = link.eventTitle;
+        const template =
+          titles?.[guest.locale] ||
+          titles?.[guest.locale === "en" ? "it" : "en"];
+        const eventTitle = template
+          ? renderEventTitle(template, file.host.profile.name, guest.name)
+          : undefined;
         this.db.run(
-          "INSERT INTO bookings(id,link,version,state,start,duration,before,after,destination,event,guest,snapshot,salt,manage,status,etag,meet,ended) VALUES(?,?,1,'pending',?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
+          "INSERT INTO bookings(id,link,version,state,start,duration,before,after,destination,event,guest,snapshot,salt,manage,status,etag,meet,ended,stat_owner) VALUES(?,?,1,'pending',?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
           id,
           l.id,
           target,
@@ -368,7 +385,7 @@ export class Ledger {
           link.after,
           file.host.calendars.destination,
           id.replace(/-/g, ""),
-          JSON.stringify({ ...guest, meeting }),
+          JSON.stringify({ ...guest, meeting, eventTitle }),
           JSON.stringify(
             bookingPresentation(link, file.host.profile.name, m.guest.locale),
           ),
@@ -377,18 +394,20 @@ export class Ledger {
           statusHash,
           "",
           "",
+          Number(ownerVisit),
         );
       }
       this.db.run(
-        "INSERT INTO ops(id,booking,kind,actor,fingerprint,target,revision,phase,attempt,due) VALUES(?,?,?,?,?,?,?,'prepared',0,?)",
+        "INSERT INTO ops(id,booking,kind,actor,fingerprint,target,revision,phase,attempt,due,stat_owner) VALUES(?,?,?,?,?,?,?,'prepared',0,?,?)",
         m.request,
         id,
         m.kind,
         actor,
         fp,
         target,
-        revision,
+        bookingRevision,
         Date.now() + 15000,
+        Number(ownerVisit),
       );
       this.db.audit(actor, m.kind, id, "prepared", m.request);
       return false;
@@ -410,7 +429,7 @@ export class Ledger {
     };
   }
   async intent(b: Booking, o: Op): Promise<EventIntent> {
-    const { guest, meeting } = bookingDetails(b),
+    const { guest, meeting, eventTitle } = bookingDetails(b),
       snapshot: { title: string } = JSON.parse(b.snapshot);
     const token = await capability(this.key, b.id, b.salt);
     return {
@@ -422,7 +441,7 @@ export class Ledger {
       duration: b.duration,
       guest,
       externalUrl: meeting?.url,
-      title: snapshot.title,
+      title: eventTitle ?? snapshot.title,
       description:
         (guest.locale === "it"
           ? "Gestisci la prenotazione"
@@ -549,10 +568,10 @@ export class Ledger {
               "booking_unavailable",
               503,
             );
-            const { file, revision } = this.db.config();
+            const { file, bookingRevision } = this.db.config();
             const l = file.links.find((l) => l.id === b.link)!;
             check(
-              revision === o.revision &&
+              bookingRevision === o.revision &&
                 o.target >= Date.now() + l.config.notice * MIN,
               "stale_revision",
               409,
@@ -582,7 +601,7 @@ export class Ledger {
         this.db.tx(() => {
           const cur = this.operation(id);
           if (cur?.phase !== "intent" || cur.fence !== claim) return;
-          this.closeCancelled(b);
+          this.closeCancelled(b, o.stat_owner);
           this.db.run(
             "UPDATE ops SET phase=?,error=? WHERE id=?",
             o.kind === "cancel" ? "done" : "failed",
@@ -605,7 +624,7 @@ export class Ledger {
         const current = this.operation(id);
         if (current?.phase !== "intent" || current.fence !== claim) return;
         if (o.kind === "cancel") {
-          this.closeCancelled(b);
+          this.closeCancelled(b, o.stat_owner);
         } else {
           this.db.run(
             "DELETE FROM holds WHERE booking=? AND start<>?",
@@ -613,7 +632,10 @@ export class Ledger {
             o.target,
           );
           this.db.run(
-            "UPDATE bookings SET state='confirmed',start=?,etag=?,meet=?,version=version+1 WHERE id=?",
+            "UPDATE bookings SET state='confirmed',stat_confirmed=coalesce(stat_confirmed,?),start=?,etag=?,meet=?,version=version+1 WHERE id=?",
+            o.kind === "create" && !b.stat_owner
+              ? this.measurementDay(b.link)
+              : null,
             o.target,
             observed!.etag,
             observed!.meet,
@@ -721,10 +743,17 @@ export class Ledger {
       });
     }
   }
-  closeCancelled(b: Booking) {
+  private measurementDay(link: string) {
+    const { file } = this.db.config();
+    return file.links.some((l) => l.id === link && l.statistics !== false)
+      ? localDate(Date.now(), file.host.profile.zone).toString()
+      : null;
+  }
+  closeCancelled(b: Booking, ownerOperation = 0) {
     this.db.run("DELETE FROM holds WHERE booking=?", b.id);
     const updated = this.db.one<{ version: number }>(
-      "UPDATE bookings SET state='cancelled',manage='',salt='',meet='',ended=?,version=version+1 WHERE id=? RETURNING version",
+      "UPDATE bookings SET state='cancelled',stat_cancelled=CASE WHEN state='confirmed' OR EXISTS(SELECT 1 FROM ops WHERE booking=bookings.id AND kind='create' AND phase='done') THEN coalesce(stat_cancelled,?) ELSE stat_cancelled END,manage='',salt='',meet='',ended=?,version=version+1 WHERE id=? RETURNING version",
+      b.stat_owner || ownerOperation ? null : this.measurementDay(b.link),
       Date.now(),
       b.id,
     );
@@ -868,7 +897,7 @@ export class Ledger {
       if (event?.cancelled && event.id === b.event) {
         this.db.tx(() => {
           if (!current()) return;
-          this.closeCancelled(b);
+          this.closeCancelled(b, op.stat_owner);
           this.db.run(
             "UPDATE ops SET phase=?,error=? WHERE id=?",
             op.kind === "cancel" ? "done" : "failed",

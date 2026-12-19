@@ -17,6 +17,7 @@ import { linkCard } from "../brand/card";
 import { base64, canonical, check, digest } from "../runtime/security";
 import type { Store } from "../runtime/db";
 import type { Connections } from "../runtime/connections";
+import { period, statistics } from "../runtime/statistics";
 import { bookingContact, type Booking, type Ledger } from "../runtime/bookings";
 import { type Scope } from "../domain/scopes";
 export { scopes, type Scope } from "../domain/scopes";
@@ -50,6 +51,7 @@ const mutateLink = z
         it: linkSchema.shape.text.shape.it.partial().optional(),
       })
       .optional(),
+    eventTitle: linkSchema.shape.eventTitle.unwrap().partial().optional(),
     meeting: z
       .strictObject({
         method: z.enum(["google_meet", "custom_url"]).optional(),
@@ -311,9 +313,16 @@ export function catalog(
     "availability:read",
     "Read eligible UTC starts in a bounded interval.",
     { ...id, from: z.number().int(), to: z.number().int() },
-    (v) => {
+    async (v) => {
       check(v.to > v.from && v.to - v.from <= 8 * 86400000, "invalid_range");
-      return ledger.available(v.id, [v.from, v.to]);
+      const available = await ledger.available(v.id, [v.from, v.to]);
+      const current = db.config();
+      check(
+        current.bookingRevision === available.revision,
+        "stale_revision",
+        409,
+      );
+      return { ...available, revision: current.revision };
     },
   );
   add(
@@ -386,6 +395,31 @@ export function catalog(
       const { revision, file } = db.config();
       return { revision, profile: file.host.profile };
     },
+  );
+  if (actor.id === "owner")
+    add(
+      "set_statistics_collection",
+      "settings:write",
+      "Set local statistics collection for one booking link.",
+      { ...base, ...id, enabled: z.boolean() },
+      (v) =>
+        edit("statistics_setting", "settings:write", v, (f) => {
+          const target = link(f, v.id);
+          if (v.enabled) delete target.statistics;
+          else target.statistics = false;
+          return { enabled: v.enabled };
+        }),
+    );
+  add(
+    "get_link_statistics",
+    "statistics:read",
+    "Compare link statistics or read a link's daily event counts. Days follow the host timezone at collection; active is a current snapshot.",
+    {
+      period: period.default("7"),
+      id: uuid.optional(),
+      before: z.iso.date().optional(),
+    },
+    (v) => statistics(db, v.period, v.id, v.before),
   );
   add(
     "update_host_settings",

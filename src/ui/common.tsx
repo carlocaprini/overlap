@@ -4,6 +4,8 @@ import {
   type MouseEventHandler,
   type ReactNode,
 } from "react";
+import { optionalStorage } from "./storage";
+const themeStorage = optionalStorage("localStorage");
 import type { Locale } from "../domain/config";
 export const repo = "https://github.com/carlocaprini/overlap";
 export const language = (): Locale => {
@@ -32,7 +34,7 @@ export function useLanguage(syncDocument = true) {
           "/";
         u.searchParams.set("lang", next);
       } else u.searchParams.set("lang", next);
-      history.replaceState(null, "", u);
+      history.replaceState(history.state, "", u);
     },
   ] as const;
 }
@@ -67,7 +69,14 @@ export async function api<T>(
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   });
-  const data = (await r.json()) as T & { error?: string; fields?: unknown };
+  let payload: unknown;
+  if (!r.ok && (path === "/login" || path === "/admin/state")) {
+    // Owner sign-in can recover using HTTP status alone. Guest writes need an explicit application outcome.
+    payload = (await r.json().catch(() => null)) ?? {};
+  } else {
+    payload = await r.json();
+  }
+  const data = payload as T & { error?: string; fields?: unknown };
   if (!r.ok) {
     const delay = Number(r.headers.get("Retry-After"));
     throw new ApiError(
@@ -99,11 +108,11 @@ export function Brand({
 }
 export function Theme({ lang = "en" }: { lang?: Locale }) {
   const [mode, set] = useState(
-    () => localStorage.getItem("overlap.theme") || "system",
+    () => themeStorage.getItem("overlap.theme") || "system",
   );
   useEffect(() => {
     document.documentElement.dataset.mode = mode;
-    localStorage.setItem("overlap.theme", mode);
+    themeStorage.setItem("overlap.theme", mode);
   }, [mode]);
   return (
     <label className="compact">

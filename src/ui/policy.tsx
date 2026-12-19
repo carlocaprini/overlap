@@ -109,6 +109,24 @@ export function Policy({
   zone: string;
   errorId?: string;
 }) {
+  const copyTitleId = useId();
+  const [copySource, setCopySource] = useState<number | null>(null);
+  const [targets, setTargets] = useState<number[]>([]);
+  const [copyFeedback, setCopyFeedback] = useState("");
+  const copyButton = useRef<HTMLButtonElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const openCopy = (source: number, button: HTMLButtonElement) => {
+    copyButton.current = button;
+    setCopyFeedback("");
+    setTargets([]);
+    setCopySource(source);
+    requestAnimationFrame(() => dialog.current?.showModal());
+  };
+  const closeCopy = () => {
+    dialog.current?.close();
+    setCopySource(null);
+    requestAnimationFrame(() => copyButton.current?.focus());
+  };
   const attributes = (path: string) => {
     const invalid = invalidPaths.some(
       (issue) => path === issue || path.startsWith(issue + "."),
@@ -143,6 +161,12 @@ export function Policy({
           <div className="weekday-name">
             <strong>{weekdays[i]}</strong>
             {!w.length && <small>Closed</small>}
+            <button
+              type="button"
+              onClick={(event) => openCopy(i, event.currentTarget)}
+            >
+              Copy hours for {weekdays[i]}
+            </button>
           </div>
           <WindowsEditor
             path={`weekly.${i}`}
@@ -158,6 +182,105 @@ export function Policy({
           />
         </div>
       ))}
+      <p role="status">{copyFeedback}</p>
+      {copySource !== null && value.weekly && (
+        <dialog
+          ref={dialog}
+          aria-labelledby={copyTitleId}
+          onCancel={(event) => {
+            event.preventDefault();
+            closeCopy();
+          }}
+        >
+          <h3 id={copyTitleId}>Copy hours from {weekdays[copySource]}</h3>
+          <p>
+            {value.weekly[copySource].length
+              ? value.weekly[copySource]
+                  .map(([start, end]) => hm(start) + "–" + hm(end % 1440))
+                  .join(", ")
+              : "Closed"}
+          </p>
+          <p>Apply replaces all weekly hours on the selected days.</p>
+          <fieldset>
+            <legend>Copy to</legend>
+            {weekdays.map(
+              (day, index) =>
+                index !== copySource && (
+                  <label key={day}>
+                    <input
+                      type="checkbox"
+                      checked={targets.includes(index)}
+                      onChange={(event) =>
+                        setTargets(
+                          event.target.checked
+                            ? [...targets, index]
+                            : targets.filter((target) => target !== index),
+                        )
+                      }
+                    />{" "}
+                    {day}
+                    {value.weekly![index].length > 0
+                      ? " (existing hours will be replaced)"
+                      : ""}
+                  </label>
+                ),
+            )}
+          </fieldset>
+          <div className="actions">
+            <button
+              type="button"
+              onClick={() =>
+                setTargets([0, 1, 2, 3, 4].filter((day) => day !== copySource))
+              }
+            >
+              Weekdays
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setTargets(
+                  weekdays
+                    .map((_, day) => day)
+                    .filter((day) => day !== copySource),
+                )
+              }
+            >
+              All days
+            </button>
+            <button type="button" onClick={() => setTargets([])}>
+              Clear selection
+            </button>
+          </div>
+          <div className="actions">
+            <button
+              type="button"
+              disabled={!targets.length}
+              onClick={() => {
+                const copied = value.weekly![copySource];
+                set({
+                  ...value,
+                  weekly: value.weekly!.map((old, index) =>
+                    targets.includes(index)
+                      ? copied.map(([start, end]) => [start, end])
+                      : old,
+                  ),
+                });
+                setCopyFeedback(
+                  "Copied hours to " +
+                    targets.map((day) => weekdays[day]).join(", ") +
+                    ".",
+                );
+                closeCopy();
+              }}
+            >
+              Apply
+            </button>
+            <button type="button" onClick={closeCopy}>
+              Cancel
+            </button>
+          </div>
+        </dialog>
+      )}
       <h3>Date exceptions</h3>
       {value.overrides.map((o, i) => {
         const update = (patch: Partial<typeof o>) =>

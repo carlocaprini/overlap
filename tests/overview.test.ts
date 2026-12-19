@@ -17,7 +17,7 @@ for (const [season, from, until] of [
         tomorrow = Date.parse(until);
       function seed(id: string, start: number, state = "confirmed") {
         db.run(
-          "INSERT INTO bookings VALUES(?, 'link', 1, ?, ?,30,0,0,'dest',?,'{}',?,'','','','','',NULL)",
+          "INSERT INTO bookings(id,link,version,state,start,duration,before,after,destination,event,guest,snapshot,salt,manage,status,etag,meet,ended) VALUES(?, 'link', 1, ?, ?,30,0,0,'dest',?,'{}',?,'','','','','',NULL)",
           id,
           state,
           start,
