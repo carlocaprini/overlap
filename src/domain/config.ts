@@ -122,7 +122,10 @@ export const linkSchema = z
     enabled: z.boolean(),
     text: z.strictObject({ en: copy, it: copy }),
     eventTitle: z
-      .strictObject({ en: eventTitleTemplate, it: eventTitleTemplate })
+      .strictObject({
+        en: eventTitleTemplate.default(""),
+        it: eventTitleTemplate.default(""),
+      })
       .optional(),
     shareLocale: locale,
     preview: z.boolean(),

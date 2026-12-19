@@ -4,6 +4,7 @@ import { fixture } from "./support";
 import { eventTitleTemplate, renderEventTitle } from "../src/domain/config";
 import { catalog } from "../src/mcp/tools";
 import type { Connections } from "../src/runtime/connections";
+import { Google } from "../src/providers/calendar";
 import type { Mutation } from "../src/runtime/bookings";
 
 const ok = () => {};
@@ -37,8 +38,14 @@ test("event title templates accept only bounded literal placeholders", () => {
 for (const language of ["en", "it"] as const) {
   test(
     "calendar title snapshots per link and language: " + language,
-    async () => {
+    async (t) => {
       const { db, ledger, provider, input, id } = fixture();
+      const summaries: string[] = [];
+      t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+        summaries.push(JSON.parse(String(init?.body)).summary);
+        return new Response(null, { status: 204 });
+      });
+      const google = new Google("synthetic");
       const { file, revision } = db.config();
       file.host.profile.name = "Sample Host";
       file.links[0].config.eventTitle = {
@@ -50,6 +57,7 @@ for (const language of ["en", "it"] as const) {
       const write = provider.write.bind(provider);
       provider.write = async (kind, intent) => {
         titles.push(intent.title);
+        if (kind !== "cancel") await google.write(kind, intent);
         return write(kind, intent);
       };
       const m = input();
@@ -61,6 +69,7 @@ for (const language of ["en", "it"] as const) {
           ? "Incontro Guest {{host.name}}"
           : "Session Sample Host & Guest {{host.name}}";
       assert.equal(titles[0], expected);
+      assert.equal(summaries[0], expected);
       const saved = ledger.booking(created.id)!;
       assert.equal(
         JSON.parse(saved.snapshot).title,
@@ -106,8 +115,14 @@ for (const language of ["en", "it"] as const) {
   );
 }
 
-test("localized fallback, legacy default, separate links and MCP patches", async () => {
+test("localized fallback, legacy default, separate links and MCP patches", async (t) => {
   const { db, ledger, input, provider } = fixture();
+  const summaries: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    summaries.push(JSON.parse(String(init?.body)).summary);
+    return new Response(null, { status: 204 });
+  });
+  const google = new Google("synthetic");
   const { file, revision } = db.config();
   file.links[0].config.eventTitle = { en: "English {{guest.name}}", it: "" };
   const other = crypto.randomUUID();
@@ -143,6 +158,7 @@ test("localized fallback, legacy default, separate links and MCP patches", async
   const write = provider.write.bind(provider);
   provider.write = async (kind, intent) => {
     titles.push(intent.title);
+    if (kind !== "cancel") await google.write(kind, intent);
     return write(kind, intent);
   };
   const first = input();
@@ -159,6 +175,7 @@ test("localized fallback, legacy default, separate links and MCP patches", async
     "done",
   );
   assert.deepEqual(titles, ["English Sample Guest", "Secondo"]);
+  assert.deepEqual(summaries, titles);
   const legacy = db.config();
   delete legacy.file.links[0].config.eventTitle;
   db.save(legacy.file, legacy.revision, "owner", "edit");
@@ -168,4 +185,78 @@ test("localized fallback, legacy default, separate links and MCP patches", async
     "done",
   );
   assert.equal(titles[2], "Meeting");
+});
+
+test("MCP can initialize a language on legacy links and explicitly clear both", async () => {
+  const { db, ledger, input, id } = fixture();
+  const actor = { id: "owner", canReadLinks: () => true, allow: () => {} };
+  const tools = catalog(
+    db,
+    {} as Connections,
+    ledger,
+    actor,
+    "https://example.invalid",
+  );
+  await tools.update_booking_link.call({
+    id,
+    revision: db.config().revision,
+    request: crypto.randomUUID(),
+    patch: { eventTitle: { en: "Configured" } },
+  });
+  assert.deepEqual(db.config().file.links[0].config.eventTitle, {
+    en: "Configured",
+    it: "",
+  });
+  await tools.update_booking_link.call({
+    id,
+    revision: db.config().revision,
+    request: crypto.randomUUID(),
+    patch: { eventTitle: { en: "", it: "" } },
+  });
+  assert.deepEqual(db.config().file.links[0].config.eventTitle, {
+    en: "",
+    it: "",
+  });
+  const result = await ledger.submit(input(), "guest", "status", ok);
+  const title = (
+    await ledger.intent(
+      ledger.booking(result.id)!,
+      ledger.operation(result.operation)!,
+    )
+  ).title;
+  assert.equal(title, "Meeting");
+});
+
+test("uncertain create retries retain the original rendered calendar title", async () => {
+  const { db, ledger, provider, input } = fixture();
+  const cfg = db.config();
+  cfg.file.links[0].config.eventTitle = {
+    en: "Original {{guest.name}}",
+    it: "",
+  };
+  db.save(cfg.file, cfg.revision, "owner", "edit");
+  provider.uncertain = true;
+  const result = await ledger.submit(input(), "guest", "status", ok);
+  assert.equal(result.phase, "intent");
+  const changed = db.config();
+  changed.file.links[0].config.eventTitle = { en: "Changed", it: "" };
+  db.save(changed.file, changed.revision, "owner", "edit");
+  const recorded = await ledger.intent(
+    ledger.booking(result.id)!,
+    ledger.operation(result.operation)!,
+  );
+  assert.equal(recorded.title, "Original Sample Guest");
+  provider.uncertain = false;
+  await provider.write("create", recorded);
+  await ledger.reconcile(result.operation);
+  assert.equal(ledger.booking(result.id)!.state, "confirmed");
+  assert.equal(
+    (
+      await ledger.intent(
+        ledger.booking(result.id)!,
+        ledger.operation(result.operation)!,
+      )
+    ).title,
+    "Original Sample Guest",
+  );
 });

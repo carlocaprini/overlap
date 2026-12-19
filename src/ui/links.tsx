@@ -495,12 +495,7 @@ export function Links({
                     ...draft.eventTitle,
                     [lang]: e.target.value,
                   };
-                  const { eventTitle: _eventTitle, ...rest } = draft;
-                  set(
-                    titles.en || titles.it
-                      ? { ...rest, eventTitle: titles }
-                      : rest,
-                  );
+                  set({ ...draft, eventTitle: titles });
                 }}
               />
             </Field>
@@ -517,7 +512,7 @@ export function Links({
                     draft.eventTitle?.[lang] ||
                       draft.eventTitle?.[lang === "en" ? "it" : "en"] ||
                       "",
-                    host,
+                    "Sample Host",
                     "Sample Guest",
                   )
                 : translate(draft, lang).title}

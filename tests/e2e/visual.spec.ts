@@ -2734,9 +2734,9 @@ test("owner configures localized calendar event titles independently of invitati
   await page.getByRole("button",{name:"Edit",exact:true}).click();
   const title=page.getByLabel("Calendar event title");
   await title.fill("Call {{guest.name}} with {{host.name}}");
-  await expect(page.getByText("Preview: Call Sample Guest with Host")).toBeVisible();
+  await expect(page.getByText("Preview: Call Sample Guest with Sample Host")).toBeVisible();
   await page.getByLabel("Content language").selectOption("it");
-  await expect(page.getByText("Preview: Call Sample Guest with Host")).toBeVisible();
+  await expect(page.getByText("Preview: Call Sample Guest with Sample Host")).toBeVisible();
   await title.fill("Incontro {{guest.name}}");
   await page.getByRole("button",{name:"Save invitation"}).click();
   await expect.poll(()=>state.revision).toBe(2);
@@ -2750,4 +2750,10 @@ test("owner configures localized calendar event titles independently of invitati
   await page.getByRole("button",{name:"Save invitation"}).click();
   await expect(page.getByRole("alert").filter({hasText:"Check the invitation settings"})).toContainText("Use only");
   expect(state.revision).toBe(2);
+  await page.getByLabel("Calendar event title").fill("");
+  await page.getByLabel("Content language").selectOption("it");
+  await page.getByLabel("Calendar event title").fill("");
+  await page.getByRole("button",{name:"Save invitation"}).click();
+  await expect.poll(()=>state.revision).toBe(3);
+  expect(state.links[0].config.eventTitle).toEqual({en:"",it:""});
 });
