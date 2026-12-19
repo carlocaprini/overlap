@@ -3,6 +3,7 @@ import { guestDetails } from "../domain/guest";
 import {
   type Locale,
   bookingPresentation,
+  renderEventTitle,
   localDate,
   zone,
   locale,
@@ -73,10 +74,11 @@ export interface Booking extends Hold {
 }
 // Meeting intent shares the private guest payload's retention and archive lifecycle.
 function bookingDetails(b: Booking) {
-  const { meeting, ...guest } = JSON.parse(b.guest) as Guest & {
+  const { meeting, eventTitle, ...guest } = JSON.parse(b.guest) as Guest & {
     meeting?: MeetingView;
+    eventTitle?: string;
   };
-  return { guest, meeting };
+  return { guest, meeting, eventTitle };
 }
 export function bookingContact(b: Booking) {
   const { guest, meeting } = bookingDetails(b);
@@ -366,6 +368,13 @@ export class Ledger {
             }
           : undefined;
         this.db.rememberDestination(file.host.calendars.destination!);
+        const titles = link.eventTitle;
+        const template =
+          titles?.[guest.locale] ||
+          titles?.[guest.locale === "en" ? "it" : "en"];
+        const eventTitle = template
+          ? renderEventTitle(template, file.host.profile.name, guest.name)
+          : undefined;
         this.db.run(
           "INSERT INTO bookings(id,link,version,state,start,duration,before,after,destination,event,guest,snapshot,salt,manage,status,etag,meet,ended,stat_owner) VALUES(?,?,1,'pending',?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
           id,
@@ -376,7 +385,7 @@ export class Ledger {
           link.after,
           file.host.calendars.destination,
           id.replace(/-/g, ""),
-          JSON.stringify({ ...guest, meeting }),
+          JSON.stringify({ ...guest, meeting, eventTitle }),
           JSON.stringify(
             bookingPresentation(link, file.host.profile.name, m.guest.locale),
           ),
@@ -420,7 +429,7 @@ export class Ledger {
     };
   }
   async intent(b: Booking, o: Op): Promise<EventIntent> {
-    const { guest, meeting } = bookingDetails(b),
+    const { guest, meeting, eventTitle } = bookingDetails(b),
       snapshot: { title: string } = JSON.parse(b.snapshot);
     const token = await capability(this.key, b.id, b.salt);
     return {
@@ -432,7 +441,7 @@ export class Ledger {
       duration: b.duration,
       guest,
       externalUrl: meeting?.url,
-      title: snapshot.title,
+      title: eventTitle ?? snapshot.title,
       description:
         (guest.locale === "it"
           ? "Gestisci la prenotazione"

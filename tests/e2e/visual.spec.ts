@@ -2718,3 +2718,42 @@ test("weekly copies persist through host and link editors", async ({ page }) => 
   await page.getByRole("button",{name:"Scheduling",exact:true}).click();
   await expect(page.getByLabel("Window start, Friday, interval 1")).toHaveValue("09:00");
 });
+
+test("owner configures localized calendar event titles independently of invitation copy", async ({page}) => {
+  const {host}=emptyConfig();
+  const config=defaultLink();
+  const state={host,links:[{id:"sample",key:"example",config}],health:[],csrf:"test",usage:{day:null,week:null},agenda:{asOf:1,until:2,today:[],next:null,review:0,firstReview:null},upcoming:[],recoveryCount:0,recovery:[],revision:1};
+  await page.route("**/api/v1/admin/state*",route=>route.fulfill({json:state}));
+  await page.route("**/api/v1/admin/tools/update_booking_link",async route=>{
+    state.links[0].config=route.request().postDataJSON().patch;
+    state.revision++;
+    await route.fulfill({json:{revision:state.revision}});
+  });
+  await page.goto("/admin");
+  await page.getByRole("button",{name:"Links",exact:true}).click();
+  await page.getByRole("button",{name:"Edit",exact:true}).click();
+  const title=page.getByLabel("Calendar event title");
+  await title.fill("Call {{guest.name}} with {{host.name}}");
+  await expect(page.getByText("Preview: Call Sample Guest with Sample Host")).toBeVisible();
+  await page.getByLabel("Content language").selectOption("it");
+  await expect(page.getByText("Preview: Call Sample Guest with Sample Host")).toBeVisible();
+  await title.fill("Incontro {{guest.name}}");
+  await page.getByRole("button",{name:"Save invitation"}).click();
+  await expect.poll(()=>state.revision).toBe(2);
+  expect(state.links[0].config.eventTitle).toEqual({en:"Call {{guest.name}} with {{host.name}}",it:"Incontro {{guest.name}}"});
+  expect(state.links[0].config.text.en.title).toBe("Meeting");
+  await page.reload();
+  await page.getByRole("button",{name:"Links",exact:true}).click();
+  await page.getByRole("button",{name:"Edit",exact:true}).click();
+  await expect(page.getByLabel("Calendar event title")).toHaveValue("Call {{guest.name}} with {{host.name}}");
+  await page.getByLabel("Calendar event title").fill("Bad {{guest.email}}");
+  await page.getByRole("button",{name:"Save invitation"}).click();
+  await expect(page.getByRole("alert").filter({hasText:"Check the invitation settings"})).toContainText("Use only");
+  expect(state.revision).toBe(2);
+  await page.getByLabel("Calendar event title").fill("");
+  await page.getByLabel("Content language").selectOption("it");
+  await page.getByLabel("Calendar event title").fill("");
+  await page.getByRole("button",{name:"Save invitation"}).click();
+  await expect.poll(()=>state.revision).toBe(3);
+  expect(state.links[0].config.eventTitle).toEqual({en:"",it:""});
+});
