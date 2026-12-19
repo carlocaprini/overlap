@@ -2,59 +2,6 @@ import { useEffect, type ReactNode } from "react";
 import type { Locale } from "../domain/config";
 import { Brand, LocalePicker, Theme, repo, tr, useLanguage } from "./common";
 
-function TimePoster({ lang }: { lang: Locale }) {
-  return (
-    <svg
-      className="poster"
-      viewBox="0 0 480 380"
-      aria-hidden="true"
-      focusable="false"
-    >
-      <defs>
-        <pattern
-          id="poster-grid"
-          width="60"
-          height="380"
-          patternUnits="userSpaceOnUse"
-        >
-          <path d="M.5 0v380" stroke="#241b2f" opacity=".14" />
-        </pattern>
-      </defs>
-      <rect width="480" height="380" rx="22" fill="#ffb79b" />
-      <rect width="480" height="380" rx="22" fill="url(#poster-grid)" />
-      <g fill="#241b2f" fontWeight="700">
-        <text x="32" y="46" fontSize="24">
-          overlap.
-        </text>
-        <image href="/mark.svg" x="85" y="57" width="310" height="210" />
-        <text x="32" y="286" fontSize="18">
-          {lang === "it" ? "Scegli un orario" : "Choose a time"}
-        </text>
-        {["10:00", "10:30", "11:00"].map((time, i) => (
-          <g key={time} transform={`translate(${32 + i * 143} 303)`}>
-            <rect
-              width="126"
-              height="48"
-              rx="10"
-              fill={i === 0 ? "var(--primary)" : "var(--surface)"}
-              stroke={i === 0 ? "var(--primary)" : "var(--control-border)"}
-            />
-            <text
-              x="63"
-              y="32"
-              textAnchor="middle"
-              fontSize="25"
-              fill={i === 0 ? "var(--on-primary)" : "var(--text)"}
-            >
-              {time}
-            </text>
-          </g>
-        ))}
-      </g>
-    </svg>
-  );
-}
-
 export function ProjectHeader({ lang }: { lang: Locale }) {
   return (
     <header className="mast">
@@ -77,129 +24,405 @@ export function HomePage({
   preferences?: ReactNode;
 }) {
   const t = (en: string, it: string) => tr(lang, en, it);
+  const demo = lang === "it" ? "/it/demo/" : "/demo/?lang=en";
+  const nav = (
+    <>
+      <a href="#how-it-works">{t("How it works", "Come funziona")}</a>
+      <a href="#availability">{t("Availability", "Disponibilità")}</a>
+      <a href="#business">{t("For businesses", "Per le aziende")}</a>
+      <a href={repo}>GitHub</a>
+      <a className="home-cta" href={demo}>
+        {t("Try the demo", "Prova la demo")}
+      </a>
+    </>
+  );
   const steps = [
     [
-      t("Connect your calendars", "Collega i tuoi calendari"),
+      t("Connect calendars", "Collega i calendari"),
       t(
-        "Choose which calendars count as busy from one Google account and, if you use it, one iCloud account. Overlap writes appointments to the Google calendar you choose. iCloud is read-only.",
-        "Scegli quali calendari controllare nel tuo account Google e, se lo usi, in un account iCloud. Gli appuntamenti vengono salvati nel calendario Google che indichi. iCloud viene consultato solo per la disponibilità.",
+        "Choose the Google and optional iCloud calendars Overlap checks for conflicts. New appointments go to your selected Google calendar.",
+        "Scegli i calendari Google e, se vuoi, iCloud che Overlap controlla per individuare gli impegni. I nuovi appuntamenti vengono aggiunti al calendario Google selezionato.",
       ),
     ],
     [
-      t("Set the terms of each invitation", "Decidi quando ricevere"),
+      t("Set your rules", "Imposta le tue regole"),
       t(
-        "In the private Control Center, set your weekly hours, days off, breaks and booking limits. Share a short link for a quick call or a longer appointment for a consultation.",
-        "Nel Control Center privato imposti orari settimanali, giorni di chiusura, pause e limiti di prenotazione. Puoi creare un invito da 15 minuti per una chiamata e uno da 60 per una consulenza.",
+        "Define your hours, exceptions and limits, then tailor individual invitations.",
+        "Definisci orari, eccezioni e limiti, poi adatta i singoli inviti.",
       ),
     ],
     [
-      t("Let your guest choose a time", "Lascia scegliere a chi prenota"),
+      t("Share an invitation", "Condividi un invito"),
       t(
-        "Guests see free times in their own time zone and book without an account. Their confirmation lets them reschedule or cancel. The invitation can include a Google Meet link.",
-        "Chi riceve il link vede gli orari liberi nel proprio fuso orario e prenota senza creare un account. Dalla conferma può spostare o annullare l’incontro. L’invito può includere un link Google Meet.",
+        "Send a link. Your guest chooses a suitable time and books without creating an account.",
+        "Invia un link. Chi lo riceve sceglie un orario e prenota senza creare un account.",
       ),
     ],
   ];
   return (
-    <>
-      <ProjectHeader lang={lang} />
-      <main className="home">
-        <section className="hero">
-          <div>
-            <h1>
-              {t("Where our", "Dove il nostro")}
-              <br />
-              <em>{t("time meets.", "tempo si incontra.")}</em>
-            </h1>
-            <p>
-              {t(
-                "An open-source scheduler you host yourself. Share a booking link that respects your working hours and the time you keep for yourself.",
-                "Overlap è un’agenda open source che puoi installare sulla tua infrastruttura. Condividi un invito che rispetta i tuoi orari e il tempo che tieni per te.",
-              )}
-            </p>
-            <div className="actions">
-              <a
-                className="button primary"
-                href={lang === "it" ? "/it/demo/" : "/demo/?lang=en"}
-              >
-                {t("Try the demo", "Prova la demo")}
-              </a>
-              <a className="button" href="#installation">
-                {t("Install Overlap", "Installa Overlap")}
-              </a>
-              <a href="#how-it-works">{t("How it works", "Come funziona")}</a>
-            </div>
-          </div>
-          <TimePoster lang={lang} />
-        </section>
-        <section id="how-it-works" className="home-section">
-          <h2>{t("How Overlap works", "Come funziona Overlap")}</h2>
-          <article className="agent-intro">
+    <div className="homepage">
+      <div className="home-dark home-top">
+        <header className="home-header">
+          <Brand href={lang === "it" ? "/it/" : "/?lang=en"} />
+          <nav
+            className="home-desktop-nav"
+            aria-label={t("Main navigation", "Navigazione principale")}
+          >
+            {nav}
+          </nav>
+          <details className="home-menu">
+            <summary>{t("Menu", "Menu")}</summary>
+            <nav aria-label={t("Main navigation", "Navigazione principale")}>
+              {nav}
+            </nav>
+          </details>
+        </header>
+      </div>
+      <main id="main-content">
+        <div className="home-dark home-top">
+          <section className="home-hero home-wrap">
             <div>
-              <h3>
+              <h1>
                 {t(
-                  "Manage Overlap from your agent",
-                  "Gestisci Overlap dal tuo agente",
+                  "Where our time meets.",
+                  "Dove il nostro tempo si incontra.",
                 )}
-              </h3>
+              </h1>
+              <h2>
+                {t(
+                  "Share your availability, on your terms.",
+                  "Condividi la tua disponibilità, alle tue condizioni.",
+                )}
+              </h2>
               <p>
                 {t(
-                  "Overlap has a built-in Model Context Protocol (MCP) server. In the Control Center, choose what your agent can do: create invitations, change your availability, pause bookings or check the calendar connections.",
-                  "Overlap nasce con un server MCP (Model Context Protocol) integrato. Dal Control Center scegli cosa può fare il tuo agente: creare inviti, modificare gli orari, sospendere le prenotazioni o controllare le connessioni ai calendari.",
+                  "Create booking invitations for different conversations. Connect your calendars and choose the rules that protect your time.",
+                  "Crea inviti per incontri diversi. Collega i tuoi calendari e scegli le regole che proteggono il tuo tempo.",
                 )}
               </p>
-              <a href="/guides/mcp/" hrefLang="en">
+              <div className="home-actions">
+                <a className="home-cta" href={demo}>
+                  {t("Try the demo", "Prova la demo")}
+                </a>
+                <a className="home-outline" href="#how-it-works">
+                  {t("Explore how it works", "Scopri come funziona")}
+                </a>
+              </div>
+              <p className="home-context">
                 {t(
-                  "Connect your agent",
-                  "Guida per collegare il tuo agente (in inglese)",
+                  "Open source · Self-hosted · One host",
+                  "Open source · Self-hosted · Per una persona",
                 )}
-              </a>
+              </p>
             </div>
-            <blockquote>
-              {t(
-                "“Create a 30-minute consultation link and leave 15 minutes free after each appointment.”",
-                "«Crea un invito da 30 minuti per le consulenze e lasciami 15 minuti liberi dopo ogni appuntamento.»",
-              )}
-            </blockquote>
-          </article>
-          <div className="feature-grid">
-            {steps.map(([title, body]) => (
+            <figure className="home-figure">
+              <img
+                src={`/home-fixtures/intro-${lang}.png`}
+                alt={t(
+                  "A simulated 30-minute invitation with available times in UTC.",
+                  "Un invito simulato di 30 minuti con orari disponibili in UTC.",
+                )}
+              />
+              <figcaption>
+                {t(
+                  "Simulated data. The demo sends no emails and creates no calendar events.",
+                  "Dati simulati. La demo non invia email e non crea eventi nel calendario.",
+                )}
+              </figcaption>
+            </figure>
+          </section>
+        </div>
+        <section id="how-it-works" className="home-block home-wrap">
+          <h2>
+            {t(
+              "Made for the way you spend your time",
+              "Pensato per il modo in cui gestisci il tuo tempo",
+            )}
+          </h2>
+          <div className="home-steps">
+            {steps.map(([title, body], i) => (
               <article key={title}>
+                <span className="home-number">{i + 1}</span>
                 <h3>{title}</h3>
                 <p>{body}</p>
               </article>
             ))}
           </div>
         </section>
-        <section className="home-section project-info">
+        <section className="home-block home-wrap">
+          <h2>
+            {t(
+              "An invitation for every conversation",
+              "Un invito per ogni conversazione",
+            )}
+          </h2>
+          <p className="home-lede">
+            {t(
+              "Create booking links with different durations, availability and presentation.",
+              "Crea link di prenotazione con durate, disponibilità e presentazioni diverse.",
+            )}
+          </p>
+          <div className="home-examples">
+            <article>
+              <h3>{t("Intro call", "Prima conversazione")}</h3>
+              <figure className="home-figure">
+                <img
+                  src={`/home-fixtures/intro-${lang}.png`}
+                  alt={t(
+                    "Simulated intro call: five 30-minute starts on Tuesday in UTC.",
+                    "Prima conversazione simulata: cinque orari da 30 minuti di martedì in UTC.",
+                  )}
+                />
+                <figcaption>
+                  {t(
+                    "Synthetic example · Tuesday and Thursday mornings · 24 hours’ notice",
+                    "Esempio simulato · martedì e giovedì mattina · 24 ore di preavviso",
+                  )}
+                </figcaption>
+              </figure>
+            </article>
+            <article>
+              <h3>{t("Consultation", "Consulenza")}</h3>
+              <figure className="home-figure">
+                <img
+                  src={`/home-fixtures/consultation-${lang}.png`}
+                  alt={t(
+                    "Simulated consultation: eight available 60-minute starts on Tuesday in UTC.",
+                    "Consulenza simulata: otto orari disponibili da 60 minuti di martedì in UTC.",
+                  )}
+                />
+                <figcaption>
+                  {t(
+                    "Synthetic example · Tuesday and Thursday, 10:00–13:00 · 15-minute after-buffer · maximum three meetings a day",
+                    "Esempio simulato · martedì e giovedì, 10:00–13:00 · 15 minuti di pausa dopo · massimo tre incontri al giorno",
+                  )}
+                </figcaption>
+              </figure>
+            </article>
+          </div>
+        </section>
+        <section id="availability" className="home-block home-wrap home-split">
           <div>
-            <h2>{t("What your guests see", "Cosa vede chi prenota")}</h2>
+            <h2>
+              {t(
+                "Availability that works around your life",
+                "Disponibilità che rispetta la tua giornata",
+              )}
+            </h2>
             <p>
               {t(
-                "Each link opens its own invitation, in English or Italian. Guests see the available times and the details you’ve chosen to share. Your event titles, calendar names and other guests’ bookings stay private.",
-                "Ogni link apre il suo invito, in italiano o in inglese. Chi prenota vede gli orari disponibili e i dettagli che hai scelto di condividere. I titoli degli eventi, i nomi dei calendari e gli appuntamenti degli altri ospiti restano privati.",
+                "Start with your general hours and tailor each invitation. Overlap checks your chosen calendars and shows times that fit your rules.",
+                "Parti dalla tua disponibilità generale e adatta ogni invito. Overlap controlla i calendari scelti e mostra gli orari compatibili con le tue regole.",
+              )}
+            </p>
+            <ul className="home-features">
+              <li>
+                {t(
+                  "Weekly hours and date exceptions",
+                  "Orari settimanali ed eccezioni",
+                )}
+              </li>
+              <li>
+                {t(
+                  "Link-specific hours within host availability",
+                  "Orari specifici per invito all’interno della disponibilità generale",
+                )}
+              </li>
+              <li>
+                {t(
+                  "Buffers, minimum notice, booking horizon and start interval",
+                  "Pause, preavviso, anticipo massimo e intervallo tra gli orari",
+                )}
+              </li>
+              <li>
+                {t(
+                  "Daily and weekly limits by meeting count or minutes",
+                  "Limiti giornalieri e settimanali per numero di incontri o minuti",
+                )}
+              </li>
+            </ul>
+            <p>
+              {t(
+                "Link hours restrict host hours. Conflicts, the whole meeting and buffer interval, exceptions and limits also affect the times shown.",
+                "Gli orari dell’invito restringono quelli generali. Anche impegni, durata completa e pause, eccezioni e limiti influiscono sugli orari mostrati.",
               )}
             </p>
           </div>
-          <div id="installation">
-            <h2>{t("Run your own Overlap", "Installa il tuo Overlap")}</h2>
+          <figure className="home-figure">
+            <img
+              src="/home-fixtures/availability.png"
+              alt={t(
+                "Synthetic Control Center host availability, weekly hours and booking limits.",
+                "Disponibilità generale sintetica nel Control Center: orari settimanali e limiti di prenotazione.",
+              )}
+            />
+            <figcaption>
+              {t(
+                "Synthetic Control Center example · interface in English",
+                "Esempio simulato del Control Center · interfaccia in inglese",
+              )}
+            </figcaption>
+          </figure>
+        </section>
+        <section className="home-block home-wrap home-split">
+          <div>
+            <h2>{t("Easy for your guests", "Semplice per chi prenota")}</h2>
             <p>
               {t(
-                "Overlap is open source under the MIT license. Each installation serves one host. To run it on Cloudflare Workers, you need a Cloudflare account, Turnstile keys, a private owner password and Google OAuth credentials for calendar access.",
-                "Overlap è open source con licenza MIT. Ogni installazione gestisce l’agenda di una persona. Per ospitarlo su Cloudflare Workers servono un account Cloudflare, le chiavi Turnstile, una password privata per il Control Center e credenziali Google OAuth per l’accesso ai calendari.",
+                "Guests see available times in their own time zone, book without an account and can reschedule or cancel from their confirmation.",
+                "Chi riceve l’invito vede gli orari disponibili nel proprio fuso orario, prenota senza account e può spostare o annullare l’appuntamento dalla conferma.",
               )}
             </p>
             <p>
               {t(
-                "You can try the app locally with simulated calendars.",
-                "Puoi provarlo in locale con calendari simulati.",
+                "Invitations are available in English and Italian. Depending on your settings, use Google Meet, an existing meeting link or an optional link supplied by your guest.",
+                "Gli inviti sono disponibili in italiano e inglese. In base alle impostazioni puoi usare Google Meet, un link esistente o un link fornito da chi prenota.",
               )}
             </p>
-            <a href="/guides/install/" hrefLang="en">
+            <a className="button primary" href={demo}>
+              {t("Try a simulated booking", "Prova una prenotazione simulata")}
+            </a>
+          </div>
+          <div className="home-phones">
+            <figure className="home-figure">
+              <img
+                src={`/home-fixtures/mobile-${lang}.png`}
+                alt={t(
+                  "Simulated mobile time selection.",
+                  "Scelta simulata dell’orario su cellulare.",
+                )}
+              />
+              <figcaption>
+                {t("Simulated time selection", "Scelta simulata dell’orario")}
+              </figcaption>
+            </figure>
+            <figure className="home-figure">
+              <img
+                src={`/home-fixtures/receipt-${lang}.png`}
+                alt={t(
+                  "Separate simulated confirmed booking with calendar download.",
+                  "Conferma simulata separata con download per il calendario.",
+                )}
+              />
+              <figcaption>
+                {t(
+                  "Separate simulated confirmation",
+                  "Conferma simulata separata",
+                )}
+              </figcaption>
+            </figure>
+          </div>
+        </section>
+        <section className="home-block home-wrap home-split">
+          <div>
+            <h2>
               {t(
-                "Read the installation guide",
-                "Leggi la guida all’installazione (in inglese)",
+                "Understand how your links are used",
+                "Capisci come vengono usati i tuoi link",
               )}
+            </h2>
+            <p>
+              {t(
+                "See visits, visits reaching the details step and verified bookings for each link. You can turn collection off for individual links.",
+                "Consulta le visite, i passaggi ai dettagli e le prenotazioni verificate per ogni link. Puoi disattivare la raccolta per ciascun invito.",
+              )}
+            </p>
+          </div>
+          <div>
+            <p>
+              {t(
+                "Counts represent visits, not unique people. Activity by a signed-in owner is excluded; activity without that session can count. Statistics are first-party and stay in your installation, without a third-party analytics service.",
+                "I conteggi rappresentano visite, non persone uniche. L’attività del proprietario autenticato è esclusa; quella senza sessione può essere conteggiata. Le statistiche sono raccolte direttamente e restano nell’installazione, senza servizi di analisi esterni.",
+              )}
+            </p>
+            <p>
+              {t(
+                "Collection starts by default when a link is created or upgraded, and starts again when enabled after being turned off.",
+                "La raccolta inizia per impostazione predefinita alla creazione o all’aggiornamento di un invito e riprende quando viene riattivata.",
+              )}
+            </p>
+            <a href="/guides/statistics/" hrefLang="en">
+              {t(
+                "Read the statistics guide",
+                "Leggi la guida alle statistiche (in inglese)",
+              )}
+            </a>
+          </div>
+        </section>
+        <section className="home-agent home-dark">
+          <div className="home-wrap home-split">
+            <div>
+              <h2>{t("Work with your agent", "Lavora con il tuo agente")}</h2>
+              <p>
+                {t(
+                  "Use Overlap’s built-in MCP server to manage invitations and availability with an agent. Choose its permissions and revoke access when you need to.",
+                  "Usa il server MCP integrato per gestire inviti e disponibilità con un agente. Scegli i permessi e revoca l’accesso quando vuoi.",
+                )}
+              </p>
+              <a href="/guides/mcp/" hrefLang="en">
+                {t("Read the MCP guide", "Leggi la guida MCP (in inglese)")}
+              </a>
+            </div>
+            <div className="home-dialogue">
+              <blockquote>
+                {t(
+                  "“Duplicate my consultation invitation, set it to 60 minutes and leave it disabled.”",
+                  "«Duplica il mio invito per le consulenze, impostalo a 60 minuti e lascialo disattivato.»",
+                )}
+              </blockquote>
+              <blockquote>
+                {t(
+                  "“A disabled 60-minute copy is ready to review.”",
+                  "«La copia disattivata da 60 minuti è pronta da controllare.»",
+                )}
+              </blockquote>
+            </div>
+          </div>
+        </section>
+        <section className="home-block home-wrap home-split">
+          <div>
+            <h2>{t("Built in the open", "Costruito in modo aperto")}</h2>
+            <p>
+              {t(
+                "Open source · Self-hosted · One host",
+                "Open source · Self-hosted · Per una persona",
+              )}
+            </p>
+          </div>
+          <div>
+            <p>
+              {t(
+                "Overlap is an open-source, self-hosted scheduler for one host. Explore the code, run your own installation and contribute to the project. Licensed under MIT.",
+                "Overlap è uno strumento di prenotazione open source e self-hosted per una persona. Esplora il codice, gestisci la tua installazione e contribuisci al progetto. Licenza MIT.",
+              )}
+            </p>
+            <a href={repo}>{t("Explore on GitHub", "Esplora su GitHub")}</a>
+            <p>
+              <a href="/guides/install/" hrefLang="en">
+                {t(
+                  "Read the installation guide",
+                  "Leggi la guida all’installazione (in inglese)",
+                )}
+              </a>
+            </p>
+          </div>
+        </section>
+        <section id="business" className="home-business">
+          <div className="home-wrap">
+            <h2>
+              {t(
+                "A scheduling challenge of your own?",
+                "Hai un’esigenza simile nella tua azienda?",
+              )}
+            </h2>
+            <p>
+              {t(
+                "Talk to Carlo, the creator of Overlap, about adopting it or building a solution for your business.",
+                "Parla con Carlo, il creatore di Overlap, per valutare come adottarlo o realizzare una soluzione per la tua azienda.",
+              )}
+            </p>
+            <a className="button primary" href="https://carlocaprini.com/">
+              {t("Contact Carlo", "Contatta Carlo")}
             </a>
           </div>
         </section>
@@ -207,11 +430,12 @@ export function HomePage({
       <footer className="home-footer">
         <Brand href={lang === "it" ? "/it/" : "/?lang=en"} />
         <div className="footer-links">
+          <a href={repo}>GitHub</a>
+          <a href="/license.txt">{t("MIT license", "Licenza MIT")}</a>
           <span>
             {t("Created by", "Creato da")}{" "}
             <a href="https://carlocaprini.com/">Carlo Caprini</a>
           </span>
-          <a href="/license.txt">{t("MIT license", "Licenza MIT")}</a>
           <a href={repo + "/issues"}>{t("Feedback", "Segnalazioni")}</a>
         </div>
         <div className="preferences">
@@ -227,7 +451,7 @@ export function HomePage({
           )}
         </div>
       </footer>
-    </>
+    </div>
   );
 }
 

@@ -493,7 +493,7 @@ test.describe("guest-local dates and language preference", () => {
     await page.goto("/it/");
     await page.getByLabel("Lingua").selectOption("en");
     await page.reload();
-    await page.getByRole("link", { name: /Try the demo/ }).click();
+    await page.locator(".home-hero").getByRole("link", { name: /Try the demo/ }).click();
     await expect(
       page.getByRole("button", { name: /Pick earliest time/ }),
     ).toBeVisible();
@@ -1519,56 +1519,34 @@ for (const demo of [false, true]) {
   );
 }
 
-test("homepage preferences, booking guide and poster work across viewport sizes", async ({
+test("homepage navigation, preferences and static content work across viewports", async ({
   page,
 }) => {
   await page.goto("/it/");
   const footer = page.getByRole("contentinfo");
-  const header = page.getByRole("banner");
-  await expect(header.getByRole("combobox")).toHaveCount(0);
-  await expect(
-    header.getByRole("link", { name: "GitHub", exact: true }),
-  ).toHaveAttribute("href", /github\.com\/[^/]+\/overlap$/);
   for (const width of [320, 390, 768, 1280]) {
     await page.setViewportSize({ width, height: 840 });
     await page.evaluate(() => document.fonts.ready);
-    const geometry = await page.locator("svg.poster").evaluate((poster) => {
-      const frame = poster.getBoundingClientRect();
-      return {
-        fullPage: document.documentElement.scrollWidth <= innerWidth,
-        withinHero:
-          frame.left >= 0 &&
-          frame.right <= innerWidth &&
-          frame.width > 0 &&
-          frame.height > 0,
-        artwork: [...poster.querySelectorAll("image,text")].every((el) => {
-          const box = el.getBoundingClientRect();
-          return (
-            box.width > 0 &&
-            box.height > 0 &&
-            box.left > frame.left &&
-            box.top > frame.top &&
-            box.right < frame.right &&
-            box.bottom < frame.bottom
-          );
-        }),
-      };
-    });
-    expect(geometry).toEqual({
-      fullPage: true,
-      withinHero: true,
-      artwork: true,
-    });
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+    await expect(page.locator(".home-hero img")).toBeVisible();
+    expect(await page.locator(".home-hero img").evaluate((image) => {
+      const bounds = image.getBoundingClientRect();
+      return bounds.width > 0 && bounds.height > 0 && bounds.left >= 0 && bounds.right <= innerWidth;
+    })).toBe(true);
   }
+  await expect(
+    page.getByRole("banner").getByRole("link", { name: "GitHub", exact: true }),
+  ).toHaveAttribute("href", /github\.com\/[^/]+\/overlap$/);
   await page.getByRole("link", { name: "Come funziona", exact: true }).click();
   await expect(
-    page.getByRole("heading", { name: "Come funziona Overlap" }),
+    page.getByRole("heading", {
+      name: "Pensato per il modo in cui gestisci il tuo tempo",
+    }),
   ).toBeInViewport();
-  await expect(
-    page
-      .locator("#how-it-works")
-      .getByRole("heading", { name: "Gestisci Overlap dal tuo agente" }),
-  ).toBeVisible();
   await expect(
     footer.getByRole("link", { name: "Carlo Caprini" }),
   ).toHaveAttribute("href", "https://carlocaprini.com/");
@@ -1576,25 +1554,32 @@ test("homepage preferences, booking guide and poster work across viewport sizes"
   await expect(page.locator("html")).toHaveAttribute("data-mode", "dark");
   await footer.getByRole("combobox", { name: "Lingua" }).selectOption("en");
   await expect(
-    page.getByRole("heading", { name: "How Overlap works" }),
+    page.getByRole("heading", { name: "Made for the way you spend your time" }),
   ).toBeVisible();
   await expect(
-    page.getByRole("link", { name: "Try the demo", exact: true }),
+    page.locator(".home-hero").getByRole("link", { name: "Try the demo" }),
   ).toHaveAttribute("href", "/demo/?lang=en");
   await expect(page).toHaveTitle("Where our time meets · Overlap");
+  await expect(
+    page.getByRole("link", { name: "Read the installation guide" }),
+  ).toHaveAttribute("href", "/guides/install/");
   await page.reload();
   await expect(footer.getByLabel("Theme")).toHaveValue("dark");
   for (const [url, heading] of [
-    ["/", "How Overlap works"],
-    ["/it/", "Come funziona Overlap"],
+    ["/", "Made for the way you spend your time"],
+    ["/it/", "Pensato per il modo in cui gestisci il tuo tempo"],
   ]) {
     const response = await page.request.get(url);
-    expect(await response.text()).toContain(heading);
+    const html = await response.text();
+    expect(html).toContain(heading);
+    expect(html).toContain('name="description"');
+    expect(html).toContain('property="og:title"');
+    expect(html).toContain('name="twitter:description"');
+    expect(html).toContain('rel="canonical"');
+    expect(html).toContain('hreflang="en"');
+    expect(html).toContain('hreflang="it"');
   }
-  const agentGuide = page
-    .locator("#how-it-works")
-    .getByRole("link", { name: "Connect your agent" });
-  await agentGuide.click();
+  await page.getByRole("link", { name: "Read the MCP guide" }).click();
   await expect(
     page.getByRole("heading", { name: "Delegated MCP access" }),
   ).toBeVisible();
@@ -1607,7 +1592,9 @@ test("homepage preferences, booking guide and poster work across viewport sizes"
     (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
   ).toEqual([]);
   await page.getByRole("link", { name: "Installation guide" }).click();
-  await expect(page.getByRole("heading", { name: "Manual installation" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Manual installation" }),
+  ).toBeVisible();
   await page.getByRole("link", { name: "connect your agent and list your booking links" }).click();
   await expect(page).toHaveURL(/\/guides\/mcp\/$/);
   await expect(page.getByRole("heading", { name: "List your booking links" })).toBeVisible();
@@ -1808,31 +1795,40 @@ test("owner can resolve a schedule conflict, protect a draft and share in the sa
   ).toHaveAttribute("href", "/guides/mcp/");
 });
 
-test("homepage time illustration matches booking controls in both display modes", async ({
+test("homepage mobile navigation and demo work without animation", async ({
   page,
+  browser,
 }) => {
   for (const mode of ["light", "dark"] as const) {
-    await page.emulateMedia({ colorScheme: mode });
+    await page.emulateMedia({ colorScheme: mode, reducedMotion: "reduce" });
+    await page.setViewportSize({ width: 320, height: 700 });
     await page.goto("/it/");
-    await page.setViewportSize({ width: 320, height: 568 });
-    await page.evaluate(() => document.fonts.ready);
-    await expect(
-      page.getByRole("link", { name: "Prova la demo" }),
-    ).toBeInViewport({ ratio: 1 });
-    await expect(
-      page.getByRole("link", { name: "Installa Overlap", exact: true }),
-    ).toBeInViewport({ ratio: 1 });
-    const swatches = await page
-      .locator(".poster g[transform] rect")
-      .evaluateAll((nodes) =>
-        nodes.slice(0, 2).map((node) => getComputedStyle(node).fill),
-      );
-    await page.getByRole("link", { name: "Prova la demo" }).click();
-    const active = page.locator(".date-tabs button[aria-pressed=true]").first();
-    const slot = page.locator("[data-slot]").first();
-    await expect(active).toHaveCSS("border-bottom-color", swatches[0]);
-    await expect(slot).toHaveCSS("background-color", swatches[1]);
+    await page.getByText("Menu", { exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await page
+      .getByRole("link", { name: "Disponibilità", exact: true })
+      .click();
+    await expect(page.locator("#availability")).toBeInViewport();
+    expect(
+      (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+    ).toEqual([]);
+    await page
+      .locator(".home-hero")
+      .getByRole("link", { name: "Prova la demo" })
+      .click();
+    await expect(page).toHaveURL(/\/it\/demo\//);
   }
+  const context = await browser.newContext({
+    javaScriptEnabled: false,
+    viewport: { width: 320, height: 700 },
+  });
+  const noJs = await context.newPage();
+  await noJs.goto("/it/");
+  await noJs.getByText("Menu", { exact: true }).click();
+  await noJs.getByRole("link", { name: "Disponibilità", exact: true }).click();
+  await expect(noJs).toHaveURL(/#availability$/);
+  await expect(noJs.locator("#availability")).toBeInViewport();
+  await context.close();
 });
 
 test("month checks only the chosen week and preserves filtered dates and UTC selection", async ({
