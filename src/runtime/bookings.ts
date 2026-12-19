@@ -3,6 +3,7 @@ import { guestDetails } from "../domain/guest";
 import {
   type Locale,
   bookingPresentation,
+  localDate,
   zone,
   locale,
 } from "../domain/config";
@@ -68,6 +69,7 @@ export interface Booking extends Hold {
   etag: string;
   meet: string;
   ended: number | null;
+  stat_owner?: number;
 }
 // Meeting intent shares the private guest payload's retention and archive lifecycle.
 function bookingDetails(b: Booking) {
@@ -103,6 +105,7 @@ export interface Op {
   fence: number;
   dispatch_etag: string;
   delete_ack: number;
+  stat_owner?: number;
   error: string;
 }
 const pendingConferences =
@@ -248,6 +251,7 @@ export class Ledger {
     actor: string,
     statusHash: string,
     authorize: () => void,
+    ownerVisit = actor === "owner",
   ) {
     this.db.writable();
     const m = mutation.parse(input);
@@ -359,7 +363,7 @@ export class Ledger {
           : undefined;
         this.db.rememberDestination(file.host.calendars.destination!);
         this.db.run(
-          "INSERT INTO bookings(id,link,version,state,start,duration,before,after,destination,event,guest,snapshot,salt,manage,status,etag,meet,ended) VALUES(?,?,1,'pending',?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
+          "INSERT INTO bookings(id,link,version,state,start,duration,before,after,destination,event,guest,snapshot,salt,manage,status,etag,meet,ended,stat_owner) VALUES(?,?,1,'pending',?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
           id,
           l.id,
           target,
@@ -377,10 +381,11 @@ export class Ledger {
           statusHash,
           "",
           "",
+          Number(ownerVisit),
         );
       }
       this.db.run(
-        "INSERT INTO ops(id,booking,kind,actor,fingerprint,target,revision,phase,attempt,due) VALUES(?,?,?,?,?,?,?,'prepared',0,?)",
+        "INSERT INTO ops(id,booking,kind,actor,fingerprint,target,revision,phase,attempt,due,stat_owner) VALUES(?,?,?,?,?,?,?,'prepared',0,?,?)",
         m.request,
         id,
         m.kind,
@@ -389,6 +394,7 @@ export class Ledger {
         target,
         revision,
         Date.now() + 15000,
+        Number(ownerVisit),
       );
       this.db.audit(actor, m.kind, id, "prepared", m.request);
       return false;
@@ -582,7 +588,7 @@ export class Ledger {
         this.db.tx(() => {
           const cur = this.operation(id);
           if (cur?.phase !== "intent" || cur.fence !== claim) return;
-          this.closeCancelled(b);
+          this.closeCancelled(b, o.stat_owner);
           this.db.run(
             "UPDATE ops SET phase=?,error=? WHERE id=?",
             o.kind === "cancel" ? "done" : "failed",
@@ -605,7 +611,7 @@ export class Ledger {
         const current = this.operation(id);
         if (current?.phase !== "intent" || current.fence !== claim) return;
         if (o.kind === "cancel") {
-          this.closeCancelled(b);
+          this.closeCancelled(b, o.stat_owner);
         } else {
           this.db.run(
             "DELETE FROM holds WHERE booking=? AND start<>?",
@@ -613,7 +619,8 @@ export class Ledger {
             o.target,
           );
           this.db.run(
-            "UPDATE bookings SET state='confirmed',start=?,etag=?,meet=?,version=version+1 WHERE id=?",
+            "UPDATE bookings SET state='confirmed',stat_confirmed=coalesce(stat_confirmed,?),start=?,etag=?,meet=?,version=version+1 WHERE id=?",
+            o.kind === "create" && !b.stat_owner ? this.measurementDay() : null,
             o.target,
             observed!.etag,
             observed!.meet,
@@ -721,10 +728,17 @@ export class Ledger {
       });
     }
   }
-  closeCancelled(b: Booking) {
+  private measurementDay() {
+    const { host } = this.db.config().file;
+    return host.statistics
+      ? localDate(Date.now(), host.profile.zone).toString()
+      : null;
+  }
+  closeCancelled(b: Booking, ownerOperation = 0) {
     this.db.run("DELETE FROM holds WHERE booking=?", b.id);
     const updated = this.db.one<{ version: number }>(
-      "UPDATE bookings SET state='cancelled',manage='',salt='',meet='',ended=?,version=version+1 WHERE id=? RETURNING version",
+      "UPDATE bookings SET state='cancelled',stat_cancelled=CASE WHEN state='confirmed' OR EXISTS(SELECT 1 FROM ops WHERE booking=bookings.id AND kind='create' AND phase='done') THEN coalesce(stat_cancelled,?) ELSE stat_cancelled END,manage='',salt='',meet='',ended=?,version=version+1 WHERE id=? RETURNING version",
+      b.stat_owner || ownerOperation ? null : this.measurementDay(),
       Date.now(),
       b.id,
     );
@@ -868,7 +882,7 @@ export class Ledger {
       if (event?.cancelled && event.id === b.event) {
         this.db.tx(() => {
           if (!current()) return;
-          this.closeCancelled(b);
+          this.closeCancelled(b, op.stat_owner);
           this.db.run(
             "UPDATE ops SET phase=?,error=? WHERE id=?",
             op.kind === "cancel" ? "done" : "failed",

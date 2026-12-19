@@ -21,6 +21,8 @@ export async function backupOperation(
     "conference",
     "requests",
     "audit",
+    "stat_windows",
+    "stat_days",
   ] as const;
   if (path === "/admin/backup") {
     const snapshot = Object.fromEntries(
@@ -67,6 +69,7 @@ export async function backupOperation(
       JSON.parse(String(backup.snapshot.config[0].body)),
     );
     file.host.paused = true;
+    delete file.host.statistics;
     file.host.calendars = { destination: null, google: [], icloud: [] };
     for (const row of file.links) row.config.enabled = false;
     db.save(file, 1, "owner", "restore");
@@ -78,6 +81,8 @@ export async function backupOperation(
       "conference",
       "requests",
       "audit",
+      "stat_windows",
+      "stat_days",
     ] as const) {
       if (t === "audit" && backup.snapshot.audit) db.run("DELETE FROM audit");
       const cols = db
@@ -105,6 +110,7 @@ export async function backupOperation(
         "success",
         String(db.config().revision),
       );
+    db.run("UPDATE stat_windows SET end=? WHERE end IS NULL", backup.at);
     db.pruneDestinations();
     db.run("DELETE FROM grants");
     db.run("UPDATE tokens SET revoked=1");

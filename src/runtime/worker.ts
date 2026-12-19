@@ -122,7 +122,13 @@ export default {
       .replace(/<!--overlap-meta-->[\s\S]*?<!--end-meta-->/, () => head)
       .replace(
         /<div id="root">[\s\S]*?<!--end-overlap-root-->/,
-        '<div id="root"></div>',
+        path.startsWith("/b/")
+          ? '<div id="root"></div><noscript><main><p>' +
+              (lang === "it"
+                ? "Abilita JavaScript per scegliere un orario e prenotare."
+                : "Enable JavaScript to choose a time and book.") +
+              "</p></main></noscript>"
+          : '<div id="root"></div>',
       )
       .replace('<html lang="en">', '<html lang="' + lang + '">');
     headers.delete("Content-Length");

@@ -464,3 +464,12 @@
 .overview-attention[data-setup] {
   border-inline-start-color: var(--line);
 }
+
+
+.link-statistics .row-card dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: .75rem 1rem;
+}
+.link-statistics dt { font-size: .875rem; }
+.link-statistics dd { margin: .25rem 0 0; font-weight: 650; font-variant-numeric: tabular-nums; }

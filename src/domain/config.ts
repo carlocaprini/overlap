@@ -136,6 +136,7 @@ export const profile = z.strictObject({
   retentionDays: z.number().int().min(1).max(365),
 });
 export const hostSchema = z.strictObject({
+  statistics: z.boolean().optional(),
   profile,
   paused: z.boolean(),
   schedule: schedule.extend({ weekly: week }),

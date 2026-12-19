@@ -37,6 +37,7 @@ test("owner bootstrap, CSRF, all independent token scopes, rotation and revocati
     ).status(),
   ).toBe(403);
   const role: Record<Scope, string> = {
+    "statistics:read": "get_link_statistics",
     "links:read": "get_booking_link",
     "links:write": "update_booking_link",
     "availability:read": "get_availability",
@@ -68,6 +69,18 @@ test("owner bootstrap, CSRF, all independent token scopes, rotation and revocati
     expect(descriptors.every((d) => d.outputSchema?.type === "object")).toBe(
       true,
     );
+    if (scope === "statistics:read") {
+      const result = await client.callTool({
+        name: "get_link_statistics",
+        arguments: { period: "7" },
+      });
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({
+        enabled: false,
+        measured: false,
+        links: [],
+      });
+    }
     if (scope === "integrations:read") {
       const result = await client.callTool({
         name: "get_integration_health",

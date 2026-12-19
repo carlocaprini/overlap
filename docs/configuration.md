@@ -39,3 +39,5 @@ The operation input uses `kind` for the action and `confirmed: true` for explici
 Each invitation can generate Google Meet or use an existing HTTPS meeting URL. In **Links → Invitation → Meeting location**, choose the default and optionally allow guests to provide their own meeting link. Existing links generate Meet with guest overrides disabled. New bookings use the revised setting. A guest who reschedules keeps the meeting link chosen for the original booking.
 
 Configuration files retain schema version 1. The optional `meeting` object accepts `method` (`google_meet` or `custom_url`) and a boolean `allowGuestOverride`. Include `url` for a custom default. Treat exported configuration as private. Room URLs can contain access parameters.
+
+The optional host field `statistics` enables [booking link statistics](statistics.md). Its default is off. Configuration import enforces the same revision and records measurement windows on applied changes. The Control Center exposes the same setting under Statistics.

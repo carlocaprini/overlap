@@ -181,6 +181,7 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   const file = await (await req.get("/api/v1/admin/export")).json();
   expect(JSON.stringify(file)).not.toContain(st.links[0].key);
   file.host.paused = false;
+  file.host.statistics = true;
   file.host.schedule.weekly = Array.from({ length: 7 }, () => [[480, 1080]]);
   file.host.calendars.destination = st.health[0].sources[0].id;
   const config = defaultLink();
@@ -244,6 +245,38 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   );
   expect(img.headers()["content-type"]).toBe("image/png");
   expect((await img.body()).subarray(1, 4).toString()).toBe("PNG");
+  const counts = async () =>
+    (
+      await (
+        await req.get("/api/v1/admin/statistics?period=7&id=" + st.links[0].id)
+      ).json()
+    ).links[0];
+  expect(await counts()).toMatchObject({
+    visits: 0,
+    details: 0,
+    active: 0,
+    visitToDetails: null,
+  });
+  const noScript = await browser.newContext({
+    baseURL: origin,
+    javaScriptEnabled: false,
+  });
+  const plain = await noScript.newPage();
+  await plain.goto(share + "?lang=it");
+  await expect(plain.locator("noscript p")).toBeVisible();
+  expect(await plain.locator("body").innerText()).toContain(
+    "Abilita JavaScript per scegliere un orario e prenotare.",
+  );
+  expect(await counts()).toMatchObject({ visits: 0, details: 0 });
+  await noScript.close();
+  const ownerTab = await page.context().newPage();
+  await ownerTab.goto(share);
+  await ownerTab.getByRole("button", { name: /Pick earliest time/ }).click();
+  await expect(
+    ownerTab.getByRole("heading", { name: "Your details" }),
+  ).toBeVisible();
+  await ownerTab.close();
+  expect(await counts()).toMatchObject({ visits: 0, details: 0 });
   const { secret } = await post("token", {
     name: "Read links",
     scopes: ["links:read"],
@@ -270,6 +303,17 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   const ctx = await browser.newContext({ baseURL: origin, timezoneId: "UTC" }),
     guest = await ctx.newPage();
   await guest.goto(share + "?lang=en");
+  await expect.poll(counts).toMatchObject({ visits: 1, details: 0 });
+  const browsingTab = await ctx.newPage();
+  await browsingTab.goto(share + "?lang=en");
+  await expect.poll(counts).toMatchObject({ visits: 2, details: 0 });
+  await browsingTab.reload();
+  await expect(
+    browsingTab.getByRole("button", { name: /Pick earliest time/ }),
+  ).toBeVisible();
+  await browsingTab.close();
+  await guest.bringToFront();
+
   const guestUrl = "https://room.example.invalid/guest?key=synthetic#join";
   const draft = await ctx.request.post("/api/v1/draft", {
     data: {},
@@ -342,6 +386,13 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   await expect(
     guest.getByRole("heading", { name: "Booking confirmed" }),
   ).toBeVisible();
+  await expect.poll(counts).toMatchObject({
+    visits: 2,
+    details: 1,
+    confirmations: 1,
+    cancellations: 0,
+    active: 1,
+  });
   const firstUrl = guest.url(),
     firstManagement = await guest
       .getByRole("link", { name: "Manage booking" })
@@ -435,6 +486,15 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   await checkItalianReceipt();
   await guest.goto(firstUrl);
   const second = await ctx.newPage();
+  await second.addInitScript(() => {
+    for (const name of ["sessionStorage", "localStorage"])
+      Object.defineProperty(window, name, {
+        get() {
+          throw new DOMException("Storage unavailable", "SecurityError");
+        },
+      });
+  });
+  await second.route("**/activity", (r) => r.abort());
   await second.goto(share + "?lang=en");
   await second.getByRole("button", { name: /Pick earliest time/ }).click();
   await second.getByLabel("Name", { exact: true }).fill("Another Guest");
@@ -536,6 +596,21 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   });
   expect(replay.status()).toBe(200);
   expect((await replay.json()).phase).toBe("done");
+  expect(await counts()).toMatchObject({
+    confirmations: 2,
+    cancellations: 1,
+    active: 1,
+  });
+  // API setup changed the configuration revision outside this tab.
+  await page.reload();
+  await page.getByRole("button", { name: "Statistics", exact: true }).click();
+  await page
+    .getByRole("button", { name: /Daily breakdown for Design consultation/ })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Daily breakdown" }),
+  ).toBeVisible();
+
   expect(
     (
       await ctx.request.post(sent.url(), {
@@ -544,6 +619,32 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
       })
     ).status(),
   ).toBe(401);
+  await page.setViewportSize({ width: 320, height: 700 });
+  for (const colorScheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+    expect(
+      (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+    ).toEqual([]);
+  }
+  await page.getByRole("button", { name: "Disable collection" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("button", { name: "Enable collection" }),
+  ).toBeVisible();
+  const disabled = await ctx.newPage();
+  let signals = 0;
+  disabled.on("request", (r) => {
+    if (r.url().endsWith("/activity")) signals++;
+  });
+  await disabled.goto(share);
+  await disabled.getByRole("button", { name: /Pick earliest time/ }).click();
+  expect(signals).toBe(0);
+  await disabled.close();
   await ctx.close();
 });
 

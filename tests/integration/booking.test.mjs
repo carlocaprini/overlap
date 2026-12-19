@@ -225,6 +225,7 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
   let snapshot = await state();
   const file = await json("/admin/export", undefined, owner);
   file.host.paused = false;
+  file.host.statistics = true;
   file.host.calendars.destination = snapshot.health[0].sources[0].id;
   file.host.schedule.weekly = Array.from({ length: 7 }, () => [[0, 1440]]);
   const link = defaultLink();
@@ -557,7 +558,20 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
     );
     const allowed = request(0),
       blocked = request(1);
-    assert.equal((await send(path, allowed, draft)).status, 201);
+    const ownTest = await send(path, allowed, {
+      ...draft,
+      cookie: draft.cookie + "; " + owner.cookie,
+    });
+    assert.equal(ownTest.status, 201);
+    const ownId = (await ownTest.json()).id;
+    const [measurement] = await db.exec(
+      "SELECT stat_owner,stat_confirmed FROM bookings WHERE id=?",
+      ownId,
+    );
+    assert.deepEqual(
+      [measurement.stat_owner, measurement.stat_confirmed],
+      [1, null],
+    );
     const beforeOutbound = outbound;
     const rejected = await send(path, blocked, draft);
     assert.equal(rejected.status, 429);

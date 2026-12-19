@@ -1,3 +1,5 @@
+import { optionalStorage } from "./storage";
+import { useVisit } from "./visit";
 import { GuestDates } from "./guest-dates";
 import { canExport, calendarFile } from "./calendar-file";
 import {
@@ -30,10 +32,12 @@ import {
   tr,
   useLanguage,
 } from "./common";
+const tabStorage = optionalStorage("sessionStorage");
 const weekFreshness = 15_000;
 const contactFields = ["name", "email", "note", "meetingUrl"] as const;
 type ContactField = (typeof contactFields)[number];
 interface Invite {
+  statistics?: number;
   id: string;
   lang: Locale;
   host: string;
@@ -365,7 +369,7 @@ export function Guest({
   const receiptPath = () => {
     const id =
       new URLSearchParams(location.search).get("attempt") ||
-      sessionStorage.getItem("overlap.attempt.id");
+      tabStorage.getItem("overlap.attempt.id");
     return id ? "/status?attempt=" + encodeURIComponent(id) : "/status";
   };
   const detailsHeading = useRef<HTMLHeadingElement>(null),
@@ -450,6 +454,22 @@ export function Guest({
   const [bookingIssue, setBookingIssue] = useState("");
   const [details, setDetails] = useState(false),
     [copied, setCopied] = useState(false);
+  useVisit(
+    invitationReady &&
+      invite?.statistics &&
+      !previewing &&
+      !demo &&
+      !moving &&
+      !manage &&
+      !statusPage &&
+      !receipt &&
+      !recovering
+      ? invite.id
+      : undefined,
+    base,
+    details && !!start,
+    invite?.statistics,
+  );
   useEffect(() => {
     if (details) detailsHeading.current?.focus();
   }, [details]);
@@ -493,9 +513,9 @@ export function Guest({
         e.status === 404 &&
         e.code === "unavailable"
       ) {
-        sessionStorage.removeItem("overlap.attempt.path." + request.current);
-        sessionStorage.removeItem("overlap.attempt.id");
-        sessionStorage.removeItem("overlap.attempt.link");
+        tabStorage.removeItem("overlap.attempt.path." + request.current);
+        tabStorage.removeItem("overlap.attempt.id");
+        tabStorage.removeItem("overlap.attempt.link");
         request.current = "";
         unavailableInvitation();
         return;
@@ -513,9 +533,9 @@ export function Guest({
             .map((path) => path.slice(6)),
         )
       ) {
-        sessionStorage.removeItem("overlap.attempt.path." + request.current);
-        sessionStorage.removeItem("overlap.attempt.id");
-        sessionStorage.removeItem("overlap.attempt.link");
+        tabStorage.removeItem("overlap.attempt.path." + request.current);
+        tabStorage.removeItem("overlap.attempt.id");
+        tabStorage.removeItem("overlap.attempt.link");
         request.current = "";
         return;
       }
@@ -533,8 +553,8 @@ export function Guest({
         setDetails(false);
         setStart(null);
         request.current = "";
-        sessionStorage.removeItem("overlap.attempt.link");
-        sessionStorage.removeItem("overlap.attempt.id");
+        tabStorage.removeItem("overlap.attempt.link");
+        tabStorage.removeItem("overlap.attempt.id");
         setAttempt((a) => a + 1);
       } else {
         if (
@@ -548,17 +568,17 @@ export function Guest({
           ].includes(e.code)
         ) {
           csrf.current = "";
-          sessionStorage.removeItem("overlap.attempt.path." + request.current);
+          tabStorage.removeItem("overlap.attempt.path." + request.current);
           request.current = "";
-          sessionStorage.removeItem("overlap.attempt.link");
-          sessionStorage.removeItem("overlap.attempt.id");
+          tabStorage.removeItem("overlap.attempt.link");
+          tabStorage.removeItem("overlap.attempt.id");
         }
         if (
           !moving &&
           !manage &&
           !statusPage &&
           !demo &&
-          sessionStorage.getItem("overlap.attempt.link") &&
+          tabStorage.getItem("overlap.attempt.link") &&
           (!(e instanceof ApiError && e.status < 500) ||
             e.code === "request_conflict")
         ) {
@@ -609,7 +629,7 @@ export function Guest({
     let live = true;
     function failedAttempt(r: Receipt) {
       if (r.state !== "failed" || r.operation?.kind !== "create") return false;
-      const path = sessionStorage.getItem(
+      const path = tabStorage.getItem(
         "overlap.attempt.path." +
           new URLSearchParams(receiptPath().split("?")[1]).get("attempt"),
       );
@@ -621,8 +641,8 @@ export function Guest({
       if (statusPage) history.replaceState(null, "", path + "?lang=" + lang);
       request.current = "";
       csrf.current = "";
-      sessionStorage.removeItem("overlap.attempt.id");
-      sessionStorage.removeItem("overlap.attempt.link");
+      tabStorage.removeItem("overlap.attempt.id");
+      tabStorage.removeItem("overlap.attempt.link");
       setReceipt(null);
       setStart(null);
       setDetails(false);
@@ -673,14 +693,13 @@ export function Guest({
         }
         return;
       }
-      const pending =
-        !previewing && sessionStorage.getItem("overlap.attempt.id");
+      const pending = !previewing && tabStorage.getItem("overlap.attempt.id");
       const originalPath =
-        pending && sessionStorage.getItem("overlap.attempt.path." + pending);
+        pending && tabStorage.getItem("overlap.attempt.path." + pending);
       if (
         pending &&
         originalPath === location.pathname &&
-        sessionStorage.getItem("overlap.attempt.link")
+        tabStorage.getItem("overlap.attempt.link")
       ) {
         setRecovering(true);
         setInvitationReady(false);
@@ -696,7 +715,7 @@ export function Guest({
             setReceipt(status);
             setError("");
             setRecovering(false);
-            sessionStorage.removeItem("overlap.attempt.link");
+            tabStorage.removeItem("overlap.attempt.link");
             history.replaceState(null, "", receiptPath() + "&lang=" + lang);
             return;
           }
@@ -986,8 +1005,8 @@ export function Guest({
     setStart(value);
     setDetails(true);
     request.current =
-      sessionStorage.getItem("overlap.attempt.link") === invite?.id
-        ? sessionStorage.getItem("overlap.attempt.id") || ""
+      tabStorage.getItem("overlap.attempt.link") === invite?.id
+        ? tabStorage.getItem("overlap.attempt.id") || ""
         : "";
     setFresh(false);
   };
@@ -1190,12 +1209,12 @@ export function Guest({
         const q = await api<{ csrf: string }>("/draft", {});
         csrf.current = q.csrf;
       }
-      sessionStorage.setItem(
+      tabStorage.setItem(
         "overlap.attempt.path." + request.current,
         location.pathname,
       );
-      sessionStorage.setItem("overlap.attempt.link", i!.id);
-      sessionStorage.setItem("overlap.attempt.id", request.current);
+      tabStorage.setItem("overlap.attempt.link", i!.id);
+      tabStorage.setItem("overlap.attempt.id", request.current);
       await api(
         base + "/book",
         {
@@ -1222,7 +1241,7 @@ export function Guest({
           "lang=" +
           lang,
       );
-      sessionStorage.removeItem("overlap.attempt.link");
+      tabStorage.removeItem("overlap.attempt.link");
       r = await api<Receipt>(receiptPath());
     }
     csrf.current = r.csrf;
@@ -2311,6 +2330,14 @@ export function Guest({
       </GuestRegion>
       {!preview && (
         <footer>
+          {invite?.statistics && !demo && !manage && !statusPage && (
+            <p>
+              {t(
+                "This host counts booking page visits and steps in aggregate.",
+                "Questo host conta in forma aggregata le visite alla pagina e i passaggi della prenotazione.",
+              )}
+            </p>
+          )}
           <a href="/" rel="noreferrer">
             {t("Powered by Overlap", "Con Overlap")}
           </a>

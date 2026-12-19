@@ -176,6 +176,10 @@ test("multipart encrypted archive restores a consistent ledger beyond 10,000 row
   db.run(
     "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10100) INSERT INTO requests SELECT 'r'||i,'actor','fp',json_object('text', printf('%0400d',i)) FROM n",
   );
+  const measuredAt=Date.now()-1000;
+  db.run("INSERT INTO stat_windows(start) VALUES(?)",measuredAt);
+  db.run("INSERT INTO stat_days VALUES('link','2026-03-28',2,1)");
+  db.run("INSERT INTO stat_visits VALUES('link','temporary',1,?)",Date.now()+86400000);
   const dest = store();
   const writtenBefore = db.one<{ n: number }>("SELECT total_changes() n")!.n;
   const exported = await archivePart(db, key, "export-start", {}, ok);
@@ -190,6 +194,7 @@ test("multipart encrypted archive restores a consistent ledger beyond 10,000 row
   db.run("UPDATE requests SET result='changed' WHERE id='r2'");
   db.run("INSERT INTO requests VALUES('after','actor','fp','after')");
 
+  db.run("UPDATE stat_days SET visits=9 WHERE link='link'");
   for (let page = 0; page < pages; page++) {
     const { envelope } = (await archivePart(
       db,
@@ -207,6 +212,9 @@ test("multipart encrypted archive restores a consistent ledger beyond 10,000 row
     if (page === 0) await part("import-page", { page, envelope });
   }
   await part("import-end");
+  assert.deepEqual(Object.values(dest.one("SELECT visits,details FROM stat_days WHERE link='link'")!),[2,1]);
+  assert.ok(dest.one("SELECT 1 FROM stat_windows WHERE start=? AND end IS NOT NULL",measuredAt));
+  assert.equal(dest.rows("SELECT * FROM stat_visits").length,0);
   assert.ok(dest.one("SELECT 1 FROM requests WHERE id='r1'"));
   assert.ok(
     !dest.one("SELECT 1 FROM requests WHERE id='after' OR result='changed'"),

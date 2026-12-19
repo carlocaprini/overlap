@@ -1,0 +1,229 @@
+import { useEffect, useState } from "react";
+import type { Command } from "./links";
+import type { State } from "./admin";
+import { Field, Notice, api } from "./common";
+import type { Period, statistics } from "../runtime/statistics";
+type Report = ReturnType<typeof statistics>;
+function percent(value: number | null) {
+  return value === null
+    ? "—"
+    : new Intl.NumberFormat("en", {
+        style: "percent",
+        maximumFractionDigits: 1,
+      }).format(value);
+}
+export function LinkStatistics({
+  state,
+  command,
+  pending,
+}: {
+  state: State;
+  command: Command;
+  pending: boolean;
+}) {
+  const [range, setRange] = useState<Period>("7"),
+    [link, setLink] = useState(""),
+    [page, setPage] = useState<string[]>([]),
+    [attempt, retry] = useState(0);
+  const [data, setData] = useState<Report | null>(null),
+    [failed, setFailed] = useState(false);
+  const before = page.at(-1);
+  useEffect(() => {
+    const c = new AbortController();
+    const query = new URLSearchParams({ period: range });
+    if (link) query.set("id", link);
+    if (before) query.set("before", before);
+    setData(null);
+    setFailed(false);
+    void api<Report>(
+      "/admin/statistics?" + query,
+      undefined,
+      undefined,
+      c.signal,
+    ).then(
+      (result) => {
+        if (!c.signal.aborted) setData(result);
+      },
+      () => {
+        if (!c.signal.aborted) setFailed(true);
+      },
+    );
+    return () => c.abort();
+  }, [state.revision, range, link, before, attempt]);
+  const enabled = data?.enabled ?? !!state.host.statistics;
+  return (
+    <section className="link-statistics">
+      <h2>Link statistics</h2>
+      <p>
+        Collection is {enabled ? "on" : "off"}. Signed-in owner visits and test
+        bookings are excluded.
+      </p>
+      <button
+        disabled={pending || state.quarantine}
+        onClick={() =>
+          void command("set_statistics_collection", {
+            enabled: !enabled,
+          }).catch(() => {})
+        }
+      >
+        {enabled ? "Disable collection" : "Enable collection"}
+      </button>
+      <div className="controls">
+        <Field label="Period">
+          <select
+            value={range}
+            onChange={(e) => {
+              setRange(e.target.value as Period);
+              setPage([]);
+            }}
+          >
+            <option value="7">Last 7 days</option>
+            <option value="30">Last 30 days</option>
+            <option value="all">All measured time</option>
+          </select>
+        </Field>
+        <Field label="Booking link">
+          <select
+            value={link}
+            onChange={(e) => {
+              setLink(e.target.value);
+              setPage([]);
+            }}
+          >
+            <option value="">All links</option>
+            {state.links.map((l) => (
+              <option key={l.id} value={l.id}>
+                {l.config.text.en.title || l.config.slug}
+              </option>
+            ))}
+          </select>
+        </Field>
+      </div>
+      {failed ? (
+        <Notice tone="error">
+          Statistics could not load.{" "}
+          <button onClick={() => retry((x) => x + 1)}>Retry</button>
+        </Notice>
+      ) : !data ? (
+        <p role="status">Loading statistics…</p>
+      ) : (
+        <>
+          <p>
+            Days follow the host timezone ({data.zone}) at the time of each
+            event. Events in the period can come from different visits. Ratios
+            can exceed 100%. A dash means no denominator or no measurement.
+          </p>
+          {!data.measured ? (
+            <Notice>No measured traffic for this period.</Notice>
+          ) : null}
+          <details>
+            <summary>Measurement windows</summary>
+            {data.firstMeasuredAt !== null && (
+              <p>
+                Collection first enabled{" "}
+                {new Date(data.firstMeasuredAt).toLocaleString("en", {
+                  timeZone: data.zone,
+                })}
+                .
+              </p>
+            )}
+            {data.moreWindows && (
+              <p>Showing the most recent 32 windows in this period.</p>
+            )}
+            {data.windows.length ? (
+              <ul>
+                {data.windows.map((w) => (
+                  <li key={w.start}>
+                    {new Date(w.start).toLocaleString("en", {
+                      timeZone: data.zone,
+                    })}{" "}
+                    –{" "}
+                    {w.end
+                      ? new Date(w.end).toLocaleString("en", {
+                          timeZone: data.zone,
+                        })
+                      : "ongoing"}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p>No collection window overlaps this period.</p>
+            )}
+          </details>
+          <p>
+            Active bookings are a current snapshot, including past events and
+            bookings confirmed before collection.
+          </p>
+          {data.links.length === 0 ? (
+            <p>No booking links.</p>
+          ) : (
+            data.links.map((row) => (
+              <article className="row-card" key={row.id}>
+                <h3>{row.title}</h3>
+                <dl>
+                  {Object.entries({
+                    Visits: row.visits,
+                    "Reached details": row.details,
+                    "Verified confirmations": row.confirmations,
+                    "Verified cancellations": row.cancellations,
+                    "Visit to details": percent(row.visitToDetails),
+                    "Visit to confirmation": percent(row.visitToConfirmation),
+                  }).map(([label, value]) => (
+                    <div key={label}>
+                      <dt>{label}</dt>
+                      <dd>{data.measured ? value : "—"}</dd>
+                    </div>
+                  ))}
+                  <div>
+                    <dt>Active bookings now</dt>
+                    <dd>{row.active}</dd>
+                  </div>
+                </dl>
+                {!link && (
+                  <button
+                    onClick={() => {
+                      setLink(row.id);
+                      setPage([]);
+                    }}
+                  >
+                    Daily breakdown<span className="sr"> for {row.title}</span>
+                  </button>
+                )}
+              </article>
+            ))
+          )}
+          {link && (
+            <>
+              <h3>Daily breakdown</h3>
+              {data.days.length ? (
+                <ul>
+                  {data.days.map((d) => (
+                    <li key={d.day}>
+                      <strong>{d.day}</strong> · {d.visits} visits · {d.details}{" "}
+                      reached details · {d.confirmations} confirmations ·{" "}
+                      {d.cancellations} cancellations ·{" "}
+                      {percent(d.visitToDetails)} visit to details ·{" "}
+                      {percent(d.visitToConfirmation)} visit to confirmation
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p>No measured events in this period.</p>
+              )}
+              {!!page.length && (
+                <button onClick={() => setPage((p) => p.slice(0, -1))}>
+                  Newer days
+                </button>
+              )}{" "}
+              {data.next && (
+                <button onClick={() => setPage((p) => [...p, data.next!])}>
+                  Older days
+                </button>
+              )}
+            </>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

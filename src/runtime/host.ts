@@ -13,6 +13,7 @@ import {
 import { midnight } from "../domain/availability";
 import { linkCard } from "../brand/card";
 import { catalog, scopes, type Actor } from "../mcp/tools";
+import { recordVisit } from "./statistics";
 import { overviewAgenda } from "./overview";
 import { mcp } from "../mcp/transport";
 import { Store, type SQL } from "./db";
@@ -157,6 +158,10 @@ export class HostObject extends DurableObject<Env> {
       this.db.run("DELETE FROM " + table + " WHERE expires<=?", now);
     this.db.run("DELETE FROM budgets WHERE until<=?", now);
     this.db.run("DELETE FROM audit WHERE at<?", now - 90 * day);
+    this.db.run("DELETE FROM stat_visits WHERE expires<=?", now);
+    const nextVisitExpiry = this.db.one<{ deadline: number | null }>(
+      "SELECT min(expires) deadline FROM stat_visits",
+    )?.deadline;
     const retentionDue = this.ledger.sweepRetention(now);
     const next = this.ledger.nextWork();
     const proofExpiry = this.db.one<{ deadline: number | null }>(
@@ -175,6 +180,7 @@ export class HostObject extends DurableObject<Env> {
           next || Infinity,
           expires || Infinity,
           proofExpiry ?? Infinity,
+          nextVisitExpiry ?? Infinity,
           retentionDue,
         ),
       ),
@@ -247,6 +253,14 @@ export class HostObject extends DurableObject<Env> {
       );
     return { s, validate };
   }
+  private async ownerPresent(req: Request) {
+    try {
+      await this.session(req, "owner", false, false);
+      return true;
+    } catch (e) {
+      return !(e instanceof Fault && e.status === 401);
+    }
+  }
   async fetch(req: Request) {
     try {
       return await this.route(req);
@@ -292,6 +306,61 @@ export class HostObject extends DurableObject<Env> {
     if (!get || isMcp) {
       const origin = req.headers.get("Origin");
       check((isMcp && !origin) || origin === url.origin, "forbidden", 403);
+    }
+    const visit = /^\/invites\/([\w-]{43})\/activity$/.exec(p);
+    if (visit) {
+      check(req.method === "POST", "method_not_allowed", 405);
+      check(
+        req.headers.get("Content-Type")?.split(";")[0] === "application/json",
+        "json_required",
+        415,
+      );
+      // Separate capacity from guest mutations. Never persist headers or an address for metrics.
+      this.db.budget("stat-ingestion", 120, 60000);
+      if (
+        !/bot|crawler|spider|preview|unfurl|facebookexternalhit|slackbot/i.test(
+          req.headers.get("User-Agent") ?? "",
+        ) &&
+        !(await this.ownerPresent(req))
+      ) {
+        const body = await bounded(req, 256);
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(body);
+        } catch {
+          throw new Fault("invalid_json");
+        }
+        const input = z
+          .strictObject({
+            visit: z.uuid(),
+            step: z.enum(["visit", "details"]),
+            generation: z.number().int().positive(),
+          })
+          .parse(parsed);
+        const { file } = this.db.config();
+        const link = this.db.one<{ id: string }>(
+          "SELECT id FROM shares WHERE key=?",
+          visit[1],
+        );
+        if (
+          file.host.statistics &&
+          input.generation === this.db.measurementGeneration() &&
+          link &&
+          file.links.some((l) => l.id === link.id && l.config.enabled)
+        ) {
+          this.db.writable();
+          const expiry = recordVisit(
+            this.db,
+            link.id,
+            input.visit,
+            input.step === "details",
+            file.host.profile.zone,
+            Date.now(),
+          );
+          if (expiry) await this.arm(expiry);
+        }
+      }
+      return new Response(null, { status: 204, headers: baseHeaders });
     }
     const ip = await digest(
       (req.headers.get("CF-Connecting-IP") || "local") +
@@ -490,6 +559,12 @@ export class HostObject extends DurableObject<Env> {
           synthetic: this.connections.synthetic,
         });
       }
+      if (get && p === "/admin/statistics")
+        return json(
+          await tools.get_link_statistics.call(
+            Object.fromEntries(url.searchParams),
+          ),
+        );
       if (get && p === "/admin/recovery-directory") {
         check(
           this.db.one(
@@ -838,6 +913,7 @@ export class HostObject extends DurableObject<Env> {
           "guest:" + b.id,
           "",
           validate,
+          await this.ownerPresent(req),
         );
         return guestOperation(result, this.ledger.booking(b.id)!.state);
       }
@@ -919,6 +995,9 @@ export class HostObject extends DurableObject<Env> {
           : this.env.TURNSTILE_SITE_KEY,
         paused: file.host.paused,
         horizon: link.horizon,
+        statistics: file.host.statistics
+          ? this.db.measurementGeneration()
+          : undefined,
       });
     if (get && match[3] === "slots") return json(await this.range(l.id, url));
     if (!get && match[3] === "book") {
@@ -937,9 +1016,10 @@ export class HostObject extends DurableObject<Env> {
       }
       const replay = this.ledger.operation(m.request);
       check(link.enabled || replay, "unavailable", 404);
+      const ownerVisit = await this.ownerPresent(req);
       if (replay || this.connections.synthetic)
         return guestOperation(
-          await this.ledger.submit(m, s.hash, s.hash, validate),
+          await this.ledger.submit(m, s.hash, s.hash, validate, ownerVisit),
         );
       const result = this.verifyAndCreate(
         m,
@@ -948,6 +1028,7 @@ export class HostObject extends DurableObject<Env> {
         challenge,
         url.hostname,
         validate,
+        ownerVisit,
       );
       this.pendingCreates.set(m.request, { intent, result });
       try {
@@ -965,6 +1046,7 @@ export class HostObject extends DurableObject<Env> {
     challenge: unknown,
     hostname: string,
     validate: () => void,
+    ownerVisit: boolean,
   ) {
     check(
       this.env.TURNSTILE_SECRET &&
@@ -1053,7 +1135,7 @@ export class HostObject extends DurableObject<Env> {
       "challenge_failed",
       403,
     );
-    return this.ledger.submit(m, actor, actor, validate);
+    return this.ledger.submit(m, actor, actor, validate, ownerVisit);
   }
   range(id: string, url: URL, moving?: string) {
     const tz = zone.parse(url.searchParams.get("zone") ?? "UTC");

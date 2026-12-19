@@ -17,6 +17,7 @@ import { linkCard } from "../brand/card";
 import { base64, canonical, check, digest } from "../runtime/security";
 import type { Store } from "../runtime/db";
 import type { Connections } from "../runtime/connections";
+import { period, statistics } from "../runtime/statistics";
 import { bookingContact, type Booking, type Ledger } from "../runtime/bookings";
 import { type Scope } from "../domain/scopes";
 export { scopes, type Scope } from "../domain/scopes";
@@ -386,6 +387,30 @@ export function catalog(
       const { revision, file } = db.config();
       return { revision, profile: file.host.profile };
     },
+  );
+  if (actor.id === "owner")
+    add(
+      "set_statistics_collection",
+      "settings:write",
+      "Set owner consent for local statistics.",
+      { ...base, enabled: hostSchema.shape.statistics.unwrap() },
+      (v) =>
+        edit("statistics_setting", "settings:write", v, (f) => {
+          if (v.enabled) f.host.statistics = true;
+          else delete f.host.statistics;
+          return { enabled: v.enabled };
+        }),
+    );
+  add(
+    "get_link_statistics",
+    "statistics:read",
+    "Compare link statistics or read a link's daily event counts. Days follow the host timezone at collection; active is a current snapshot.",
+    {
+      period: period.default("7"),
+      id: uuid.optional(),
+      before: z.iso.date().optional(),
+    },
+    (v) => statistics(db, v.period, v.id, v.before),
   );
   add(
     "update_host_settings",
