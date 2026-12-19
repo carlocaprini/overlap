@@ -1803,6 +1803,11 @@ test("homepage mobile navigation and demo work without animation", async ({
     await page.emulateMedia({ colorScheme: mode, reducedMotion: "reduce" });
     await page.setViewportSize({ width: 320, height: 700 });
     await page.goto("/it/");
+    const phones = page.locator(".home-phones figure");
+    const first = await phones.nth(0).boundingBox();
+    const second = await phones.nth(1).boundingBox();
+    expect(second!.y).toBeGreaterThan(first!.y + first!.height);
+    await expect(page.getByRole("link", { name: "Apri la consulenza a dimensione intera" })).toHaveAttribute("href", "/home-fixtures/consultation-it.png");
     await page.getByText("Menu", { exact: true }).focus();
     await page.keyboard.press("Enter");
     await page

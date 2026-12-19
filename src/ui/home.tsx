@@ -178,6 +178,13 @@ export function HomePage({
                     "Synthetic example · Tuesday and Thursday mornings · 24 hours’ notice",
                     "Esempio simulato · martedì e giovedì mattina · 24 ore di preavviso",
                   )}
+                  {" · "}
+                  <a href={`/home-fixtures/intro-${lang}.png`}>
+                    {t(
+                      "View intro call at full size",
+                      "Apri la prima conversazione a dimensione intera",
+                    )}
+                  </a>
                 </figcaption>
               </figure>
             </article>
@@ -196,6 +203,13 @@ export function HomePage({
                     "Synthetic example · Tuesday and Thursday, 10:00–13:00 · 15-minute after-buffer · maximum three meetings a day",
                     "Esempio simulato · martedì e giovedì, 10:00–13:00 · 15 minuti di pausa dopo · massimo tre incontri al giorno",
                   )}
+                  {" · "}
+                  <a href={`/home-fixtures/consultation-${lang}.png`}>
+                    {t(
+                      "View consultation at full size",
+                      "Apri la consulenza a dimensione intera",
+                    )}
+                  </a>
                 </figcaption>
               </figure>
             </article>
@@ -261,6 +275,13 @@ export function HomePage({
                 "Synthetic Control Center example · interface in English",
                 "Esempio simulato del Control Center · interfaccia in inglese",
               )}
+              {" · "}
+              <a href="/home-fixtures/availability.png">
+                {t(
+                  "View availability at full size",
+                  "Apri la disponibilità a dimensione intera",
+                )}
+              </a>
             </figcaption>
           </figure>
         </section>

@@ -1260,7 +1260,8 @@ fieldset {
     width: min(100% - 2rem, 1120px);
   }
   .home-steps,
-  .home-examples {
+  .home-examples,
+  .home-phones {
     grid-template-columns: 1fr;
   }
   .home-hero h1 {
