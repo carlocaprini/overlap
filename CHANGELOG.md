@@ -1,5 +1,12 @@
 # overlap-scheduler
 
+## 0.5.0
+
+### Minor Changes
+
+- dd7a9c4: Configure a localized calendar event title independently for each booking link.
+- 51d3244: Copy weekly availability hours to selected days in the Control Center.
+
 ## 0.4.0
 
 ### Minor Changes
