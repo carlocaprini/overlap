@@ -473,3 +473,20 @@
 }
 .link-statistics dt { font-size: .875rem; }
 .link-statistics dd { margin: .25rem 0 0; font-weight: 650; font-variant-numeric: tabular-nums; }
+
+.admin-content .policy dialog {
+  width: min(32rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+  border: 1px solid currentColor;
+  border-radius: 0.75rem;
+  padding: 1.25rem;
+  color: inherit;
+  background: var(--surface, Canvas);
+}
+.admin-content .policy dialog::backdrop {
+  background: rgb(0 0 0 / 0.55);
+}
+.admin-content .policy dialog fieldset label {
+  display: block;
+}

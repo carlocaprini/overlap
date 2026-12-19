@@ -2548,3 +2548,98 @@ test("overview distinguishes onboarding, provider cooldown and independent loss 
   ).toBeVisible();
   await expect(page.getByText(/provider permits another check/)).toHaveCount(0);
 });
+
+test("weekly hours copy replaces selected draft days and supports cancellation", async ({
+  page,
+}) => {
+  const { host } = emptyConfig();
+  host.schedule.weekly = [
+    [
+      [540, 720],
+      [840, 1020],
+    ],
+    [[600, 660]],
+    [],
+    [],
+    [],
+    [],
+    [],
+  ];
+  await page.route("**/api/v1/admin/state*", (route) =>
+    route.fulfill({
+      json: {
+        host,
+        links: [],
+        health: [],
+        csrf: "test",
+        usage: { day: null, week: null },
+        agenda: {
+          asOf: 1,
+          until: 2,
+          today: [],
+          next: null,
+          review: 0,
+          firstReview: null,
+        },
+        upcoming: [],
+        recoveryCount: 0,
+        recovery: [],
+        revision: 1,
+      },
+    }),
+  );
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.goto("/admin");
+  await page.getByRole("combobox", { name: "Control Center section" }).selectOption("Availability");
+  const copy = page.getByRole("button", { name: "Copy hours for Monday" });
+  await copy.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Copy hours from Monday" });
+  await expect(dialog).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "Apply", exact: true }),
+  ).toBeDisabled();
+  await dialog.getByRole("button", { name: "Weekdays", exact: true }).click();
+  await expect(dialog.getByLabel("Tuesday", { exact: false })).toBeChecked();
+  await expect(page.locator("html")).toHaveJSProperty("scrollWidth", 320);
+  await dialog.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect(copy).toBeFocused();
+  await expect(
+    page.getByLabel("Window start, Tuesday, interval 1"),
+  ).toHaveValue("09:00");
+  await expect(
+    page.getByLabel("Window start, Tuesday, interval 2"),
+  ).toHaveValue("14:00");
+  await expect(
+    page.getByLabel("Window start, Saturday, interval 1"),
+  ).toHaveCount(0);
+  await page.getByLabel("Window start, Tuesday, interval 1").fill("10:00");
+  await expect(page.getByLabel("Window start, Monday, interval 1")).toHaveValue(
+    "09:00",
+  );
+  await copy.click();
+  await dialog.getByRole("button", { name: "All days", exact: true }).click();
+  await dialog
+    .getByRole("button", { name: "Clear selection", exact: true })
+    .click();
+  await expect(
+    dialog.getByRole("button", { name: "Apply", exact: true }),
+  ).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(copy).toBeFocused();
+  await page.getByRole("button", { name: "Discard changes" }).click();
+  await expect(
+    page.getByLabel("Window start, Tuesday, interval 1"),
+  ).toHaveValue("10:00");
+  await expect(
+    page.getByLabel("Window start, Tuesday, interval 2"),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Copy hours for Wednesday" }).click();
+  const closedDialog = page.getByRole("dialog", { name: "Copy hours from Wednesday" });
+  await expect(closedDialog.getByText("Closed", { exact: true })).toBeVisible();
+  await closedDialog.getByRole("button", { name: "All days" }).click();
+  await closedDialog.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect(page.getByLabel("Window start, Monday, interval 1")).toHaveCount(0);
+  await page.getByRole("button", { name: "Discard changes" }).click();
+  await expect(page.getByLabel("Window start, Monday, interval 1")).toHaveValue("09:00");
+});
