@@ -91,6 +91,27 @@ const copy = z.strictObject({
   imageAlt: z.string().max(150),
   image: z.enum(["intersection", "horizon"]).nullable(),
 });
+const titlePlaceholder = /{{(?:host\.name|guest\.name)}}/g;
+export const eventTitleTemplate = z
+  .string()
+  .trim()
+  .max(200)
+  .refine((value) => {
+    const tokens = value.match(titlePlaceholder) ?? [];
+    const literal = value.replace(titlePlaceholder, "");
+    return (
+      !/[{}\r\n]/.test(literal) && literal.length + tokens.length * 100 <= 1024
+    );
+  }, "Use only {{host.name}} and {{guest.name}} and keep the rendered title within 1024 characters.");
+export function renderEventTitle(
+  template: string,
+  host: string,
+  guest: string,
+) {
+  return template.replace(titlePlaceholder, (token) =>
+    token === "{{host.name}}" ? host : guest,
+  );
+}
 export const linkSchema = z
   .strictObject({
     slug: z
@@ -100,6 +121,9 @@ export const linkSchema = z
       .nullable(),
     enabled: z.boolean(),
     text: z.strictObject({ en: copy, it: copy }),
+    eventTitle: z
+      .strictObject({ en: eventTitleTemplate, it: eventTitleTemplate })
+      .optional(),
     shareLocale: locale,
     preview: z.boolean(),
     meeting: meetingSettings.default(generatedMeeting),
