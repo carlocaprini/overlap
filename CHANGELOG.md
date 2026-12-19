@@ -1,5 +1,12 @@
 # overlap-scheduler
 
+## 0.3.2
+
+### Patch Changes
+
+- e9967e4: Explain rejected passwords and sign-in delays in the Control Center, and let owners retry loading the dashboard after signing in.
+- 39443ad: Reject line breaks when configuring the owner password so the generated credential can be entered in the Control Center.
+
 ## 0.3.1
 
 ### Patch Changes
