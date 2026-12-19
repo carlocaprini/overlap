@@ -16,6 +16,15 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
   const proofs = new Set(),
     events = new Map();
   let verificationGate;
+  let enteredLookup;
+  let resumeLookup;
+  let overlapping = 0;
+  const bothLookups = new Promise((resolve) => {
+    enteredLookup = resolve;
+  });
+  const lookupGate = new Promise((resolve) => {
+    resumeLookup = resolve;
+  });
   const verificationKeys = new Map();
   let outbound = 0;
   let writes = 0,
@@ -29,6 +38,11 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
       cf: {},
       modules: true,
       serviceBindings: {
+        OWNER_LOOKUP: async () => {
+          if (++overlapping === 2) enteredLookup();
+          await lookupGate;
+          return new Response(null, { status: 204 });
+        },
         ASSETS: () =>
           new Response(
             '<html lang="en"><head><!--overlap-meta--><title>Overlap</title><!--end-meta--></head><body></body></html>',
@@ -41,7 +55,15 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
         "Date.now = () => " +
         now +
         ";\n" +
-        (await readFile(".build/worker.js", "utf8")),
+        (await readFile(".build/worker.js", "utf8")) +
+        // Hold both owner-session reads at the same point in this test Worker.
+        `
+const originalSession = HostObject.prototype.session;
+        HostObject.prototype.session = async function(request, kind, ...rest) {
+          if (kind === "owner" && request.headers.has("X-Test-Lookup"))
+            await this.env.OWNER_LOOKUP.fetch("https://lookup.example.invalid/");
+          return originalSession.call(this, request, kind, ...rest);
+        };`,
       compatibilityDate: "2026-12-01",
       compatibilityFlags: ["nodejs_compat"],
       durableObjects: { HOST: { className: "HostObject", useSQLite: true } },
@@ -149,6 +171,7 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
         Origin: origin,
         ...(session.cookie && { Cookie: session.cookie }),
         ...(session.csrf && { "X-CSRF": session.csrf }),
+        ...(session.lookup && { "X-Test-Lookup": "1" }),
         "Content-Type": "application/json",
       },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -242,6 +265,12 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
   snapshot = await state();
   const path =
     "/invites/" + snapshot.links.find((row) => row.id === id).key + "/book";
+  const activityPath = path.replace(/book$/, "activity");
+  const generation = (await json(path.replace(/\/book$/, ""))).statistics;
+  const signal = { visit: crypto.randomUUID(), step: "visit", generation };
+  for (let i = 0; i < 120; i++)
+    assert.equal((await send(activityPath, signal)).status, 204);
+  assert.equal((await send(activityPath, signal)).status, 429);
   const draft = await session("/draft", {});
   oversized = true;
   const dense = await send(path.replace(/book$/, "slots") + "?zone=UTC");
@@ -303,9 +332,24 @@ test("the protected Worker verifies fresh proofs, recovers exact creates, and fe
     startProof();
     await waitingProof;
   };
-  const firstCreate = book(retry, "proof-two");
+  const duringOwnerLookup = {
+    ...draft,
+    cookie: draft.cookie + "; " + owner.cookie,
+    lookup: true,
+  };
+  const firstCreate = send(
+    path,
+    { ...retry, challenge: "proof-two" },
+    duringOwnerLookup,
+  );
+  const concurrentCreate = send(
+    path,
+    { ...retry, challenge: "proof-two" },
+    duringOwnerLookup,
+  );
+  await bothLookups;
+  resumeLookup();
   await reachedProof;
-  const concurrentCreate = book(retry, "proof-two");
   try {
     assert.equal(
       (await book({ ...retry, start: retry.start + 3600000 }, "proof-two"))

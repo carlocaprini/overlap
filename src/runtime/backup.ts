@@ -110,7 +110,7 @@ export async function backupOperation(
         "success",
         String(db.config().revision),
       );
-    db.run("UPDATE stat_windows SET end=? WHERE end IS NULL", backup.at);
+    db.closeMeasurement(backup.at);
     db.pruneDestinations();
     db.run("DELETE FROM grants");
     db.run("UPDATE tokens SET revoked=1");

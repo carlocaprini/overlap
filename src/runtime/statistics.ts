@@ -1,6 +1,4 @@
 import { z } from "zod";
-import { Temporal } from "@js-temporal/polyfill";
-import { midnight } from "../domain/availability";
 import { localDate, translate } from "../domain/config";
 import type { Store } from "./db";
 import { check } from "./security";
@@ -28,7 +26,8 @@ export function recordVisit(
     if (old && (old.steps & bit) !== 0) return;
     const expires = Math.floor(now / 3600000) * 3600000 + visitLifetime;
     if (!old) {
-      if (db.one("SELECT 1 FROM stat_visits LIMIT 1 OFFSET 4095")) return;
+      if (db.one("SELECT 1 FROM stat_capacity WHERE id=1 AND live>=4096"))
+        return;
       // Coarse expiry avoids retaining precise visit times.
       db.run(
         "INSERT INTO stat_visits VALUES(?,?,?,?)",
@@ -94,12 +93,15 @@ export function statistics(
       : today.subtract({ days: Number(range) - 1 }).toString();
   const until = today.toString();
   const endDay = range === "all" ? "9999-12-31" : until;
-  const startTime =
-    range === "all" ? 0 : midnight(Temporal.PlainDate.from(from), zone);
-  const windows = db.rows<{ start: number; end: number | null }>(
-    "SELECT start,end FROM stat_windows WHERE start<=? AND (end IS NULL OR end>?) ORDER BY start DESC LIMIT 33",
-    now,
-    startTime,
+  const windows = db.rows<{
+    segment: number;
+    start: number;
+    end: number | null;
+    zone: string;
+  }>(
+    "SELECT segment,start,end,zone FROM stat_windows WHERE first_day<=? AND (last_day IS NULL OR last_day>=?) ORDER BY start DESC,segment DESC LIMIT 33",
+    endDay,
+    from,
   );
   const firstMeasuredAt = db.one<{ start: number | null }>(
     "SELECT min(start) start FROM stat_windows",
@@ -127,7 +129,7 @@ export function statistics(
       "unknown_link",
       404,
     );
-  const measured = windows.length > 0 || totals.size > 0;
+  const measured = windows.length > 0;
   const links = file.links
     .filter((l) => !id || id === l.id)
     .map((l) => ({
@@ -152,18 +154,19 @@ export function statistics(
             visitToConfirmation: null,
           }),
     }));
-  const days = id
-    ? db.rows<Counts & { day: string }>(
-        daily +
-          " SELECT day," +
-          sums +
-          " FROM events WHERE link=?3 AND day<?4 GROUP BY day ORDER BY day DESC LIMIT 32",
-        from,
-        endDay,
-        id,
-        before ?? "9999-12-31",
-      )
-    : [];
+  const days =
+    id && measured
+      ? db.rows<Counts & { day: string }>(
+          daily +
+            " SELECT day," +
+            sums +
+            " FROM events WHERE link=?3 AND day<?4 GROUP BY day ORDER BY day DESC LIMIT 32",
+          from,
+          endDay,
+          id,
+          before ?? "9999-12-31",
+        )
+      : [];
   const next = days.length > 31 ? days[30].day : null;
   return {
     measured,

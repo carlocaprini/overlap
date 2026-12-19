@@ -1007,6 +1007,7 @@ export class HostObject extends DurableObject<Env> {
         m = mutation.parse(input);
       check(m.kind === "create" && m.link === l.id, "invalid_request");
       const intent = await digest(canonical([s.hash, m]));
+      const ownerVisit = await this.ownerPresent(req);
       const active = this.pendingCreates.get(m.request);
       if (active) {
         check(active.intent === intent, "request_conflict", 409);
@@ -1016,7 +1017,6 @@ export class HostObject extends DurableObject<Env> {
       }
       const replay = this.ledger.operation(m.request);
       check(link.enabled || replay, "unavailable", 404);
-      const ownerVisit = await this.ownerPresent(req);
       if (replay || this.connections.synthetic)
         return guestOperation(
           await this.ledger.submit(m, s.hash, s.hash, validate, ownerVisit),

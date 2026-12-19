@@ -51,7 +51,8 @@ export default {
     const headers = new Headers(html.headers);
     for (const [k, v] of Object.entries(securityHeaders)) headers.set(k, v);
     let head = "<title>Overlap</title>",
-      lang = "en";
+      lang = "en",
+      fallback = "";
     if (path.startsWith("/b/")) {
       const key = path.split("/")[2];
       const lookup = new URL("/api/v1/invites/" + encodeURIComponent(key), url);
@@ -61,6 +62,7 @@ export default {
       );
       const p = r.ok
         ? ((await r.json()) as {
+            paused: boolean;
             canonical: string;
             preview: boolean;
             lang: string;
@@ -70,6 +72,7 @@ export default {
             image: string;
           })
         : {
+            paused: true,
             canonical: url.origin + "/",
             preview: false,
             lang: url.searchParams.get("lang") === "it" ? "it" : "en",
@@ -79,6 +82,21 @@ export default {
             image: url.origin + "/project.png",
           };
       lang = p.lang;
+      if (r.status === 404)
+        fallback =
+          lang === "it"
+            ? "Questo invito non è più disponibile. Chiedi un link aggiornato all’organizzatore."
+            : "This invitation is no longer available. Ask the host for a current link.";
+      else if (!r.ok || p.paused)
+        fallback =
+          lang === "it"
+            ? "Prenotazioni temporaneamente non disponibili. Riprova più tardi."
+            : "Booking is temporarily unavailable. Try again later.";
+      else
+        fallback =
+          lang === "it"
+            ? "Abilita JavaScript per scegliere un orario e prenotare."
+            : "Enable JavaScript to choose a time and book.";
       const title = p.preview ? p.socialTitle : "Overlap",
         description = p.preview ? p.socialDescription : "",
         image = p.preview ? p.image : url.origin + "/project.png";
@@ -124,9 +142,7 @@ export default {
         /<div id="root">[\s\S]*?<!--end-overlap-root-->/,
         path.startsWith("/b/")
           ? '<div id="root"></div><noscript><main><p>' +
-              (lang === "it"
-                ? "Abilita JavaScript per scegliere un orario e prenotare."
-                : "Enable JavaScript to choose a time and book.") +
+              fallback +
               "</p></main></noscript>"
           : '<div id="root"></div>',
       )

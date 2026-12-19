@@ -4,24 +4,24 @@ import { fixture, store } from "./support";
 import type { Store } from "../src/runtime/db";
 import { recordVisit, statistics } from "../src/runtime/statistics";
 import { backupOperation } from "../src/runtime/backup";
-import { random } from "../src/runtime/security";
+import { random, seal } from "../src/runtime/security";
 const ok = () => {};
 function collecting(db: Store, enabled: boolean) {
   const { file, revision } = db.config();
   file.host.statistics = enabled;
   db.save(file, revision, "owner", "statistics_setting");
 }
-test("optional collection, bounded visit identity, day boundaries and stable link identity", () => {
+test("optional collection, bounded visit identity, day boundaries and stable link identity", (t) => {
   const { db, id } = fixture();
   assert.equal(statistics(db, "7").measured, false);
-  collecting(db, true);
   const a = Date.parse("2026-03-28T22:30Z"),
     b = Date.parse("2026-03-28T23:10Z");
+  t.mock.timers.enable({ apis: ["Date"], now: a });
+  collecting(db, true);
   const visit = crypto.randomUUID();
-  recordVisit(db, id, visit, false, "Europe/Rome", a);
-  recordVisit(db, id, visit, true, "Europe/Rome", b);
-  recordVisit(db, id, visit, true, "Europe/Rome", b);
-  recordVisit(db, id, visit, false, "Europe/Rome", b);
+  const zone = () => db.config().file.host.profile.zone;
+  recordVisit(db, id, visit, false, zone(), Date.now());
+  t.mock.timers.tick(b - a);
   const { file, revision } = db.config();
   file.host.profile.zone = "Europe/Rome";
   file.links[0].config.slug = "renamed";
@@ -31,7 +31,14 @@ test("optional collection, bounded visit identity, day boundaries and stable lin
   duplicate.config.slug = "copy";
   file.links.push(duplicate);
   db.save(file, revision, "owner", "edit");
-  let report = statistics(db, "7", id, undefined, b);
+  recordVisit(db, id, visit, true, zone(), Date.now());
+  recordVisit(db, id, visit, true, zone(), Date.now());
+  recordVisit(db, id, visit, false, zone(), Date.now());
+  let report = statistics(db, "7", id);
+  assert.deepEqual(
+    report.windows.map((w) => w.zone),
+    ["Europe/Rome", "UTC"],
+  );
   assert.deepEqual(
     report.days.map((d) => [d.day, d.visits, d.details]),
     [
@@ -42,7 +49,8 @@ test("optional collection, bounded visit identity, day boundaries and stable lin
   assert.equal(report.days[0].visitToDetails, null);
   assert.equal(report.links[0].title, "Renamed");
   assert.equal(statistics(db, "all", duplicate.id).links[0].visits, 0);
-  recordVisit(db, id, visit, false, "Europe/Rome", b + 86400000);
+  t.mock.timers.tick(86400000);
+  recordVisit(db, id, visit, false, zone(), Date.now());
   assert.equal(db.rows("SELECT * FROM stat_visits").length, 1);
   assert.equal(statistics(db, "all", id).links[0].visits, 2);
   collecting(db, false);
@@ -204,4 +212,112 @@ test("migration resumes an older staged archive without inventing timestamps", (
   );
   for (const name of ["incoming_stat_days", "incoming_stat_windows"])
     assert.deepEqual(db.rows("SELECT * FROM " + name), []);
+});
+
+test("deduplication capacity allows a missing step and frees expired entries", (t) => {
+  const { db, id } = fixture();
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  collecting(db, true);
+  db.run(
+    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<4096) INSERT INTO stat_visits SELECT ?,cast(i as text),1,? FROM n",
+    id,
+    now + 1000,
+  );
+  const live = () =>
+    db.one<{ live: number }>("SELECT live FROM stat_capacity WHERE id=1")!.live;
+  assert.equal(live(), 4096);
+  const queryPlan = db.rows<{ detail: string }>(
+    "EXPLAIN QUERY PLAN SELECT 1 FROM stat_capacity WHERE id=1 AND live>=4096",
+  );
+  assert.match(queryPlan[0].detail, /INTEGER PRIMARY KEY/);
+  recordVisit(db, id, "new", false, "UTC", now);
+  assert.equal(statistics(db, "all", id).links[0].visits, 0);
+  recordVisit(db, id, "1", true, "UTC", now);
+  assert.equal(statistics(db, "all", id).links[0].details, 1);
+  assert.equal(live(), 4096);
+  t.mock.timers.tick(1001);
+  recordVisit(db, id, "new", false, "UTC", Date.now());
+  assert.equal(live(), 1);
+  assert.equal(statistics(db, "all", id).links[0].visits, 1);
+  collecting(db, false);
+  assert.equal(live(), 0);
+});
+for (const [earlier, later, expected] of [
+  ["Pacific/Honolulu", "Pacific/Kiritimati", false],
+  ["Pacific/Kiritimati", "Pacific/Honolulu", true],
+] as const)
+  test(
+    "empty historical window retains the original host date in " + earlier,
+    (t) => {
+      const { db, id } = fixture();
+      const changeZone = (zone: string) => {
+        const { file, revision } = db.config();
+        file.host.profile.zone = zone;
+        db.save(file, revision, "owner", "zone");
+      };
+      const time = Date.parse("2026-12-10T09:00:00Z");
+      t.mock.timers.enable({ apis: ["Date"], now: time });
+      changeZone(earlier);
+      collecting(db, true);
+      t.mock.timers.tick(30 * 60000);
+      collecting(db, false);
+      changeZone(later);
+      // Both queried ranges begin on December 10 in the new host timezone.
+      const final = Date.parse(
+        later === "Pacific/Honolulu"
+          ? "2026-12-16T17:00:00Z"
+          : "2026-12-16T01:00:00Z",
+      );
+      t.mock.timers.tick(final - Date.now());
+      const report = statistics(db, "7", id);
+      assert.equal(report.from, "2026-12-10");
+      assert.equal(report.measured, expected);
+      assert.equal(report.links[0].visits, expected ? 0 : null);
+    },
+  );
+test("a rollback-era legacy export retains the ledger but cannot establish a measured period", async () => {
+  const { db, id, ledger, input } = fixture();
+  collecting(db, true);
+  await ledger.submit(input(), "guest", "session", ok);
+  recordVisit(db, id, crypto.randomUUID(), false, "UTC", Date.now());
+  collecting(db, false);
+  const legacyTables = [
+    "config",
+    "shares",
+    "destinations",
+    "bookings",
+    "holds",
+    "ops",
+    "conference",
+    "requests",
+    "audit",
+  ];
+  const snapshot = Object.fromEntries(
+    legacyTables.map((t) => [t, db.rows("SELECT * FROM " + t)]),
+  );
+  const env = {
+    PUBLIC_ORIGIN: ledger.origin,
+    CREDENTIAL_KEY: random(),
+    CAPABILITY_KEY: ledger.key,
+  };
+  const envelope = await seal(env.CREDENTIAL_KEY, "overlap-backup-v1", {
+    version: 1,
+    origin: env.PUBLIC_ORIGIN,
+    at: Date.now(),
+    snapshot,
+  });
+  const other = store();
+  await backupOperation(
+    other,
+    env,
+    "/admin/restore",
+    { envelope, confirmIsolation: true },
+    ok,
+  );
+  const report = statistics(other, "all", id);
+  assert.equal(report.links[0].active, 1);
+  assert.equal(report.measured, false);
+  assert.equal(report.links[0].confirmations, null);
+  assert.deepEqual(report.days, []);
 });

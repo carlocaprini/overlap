@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Command } from "./links";
 import type { State } from "./admin";
+import { translate } from "../domain/config";
 import { Field, Notice, api } from "./common";
 import type { Period, statistics } from "../runtime/statistics";
 type Report = ReturnType<typeof statistics>;
@@ -51,6 +52,15 @@ export function LinkStatistics({
     return () => c.abort();
   }, [state.revision, range, link, before, attempt]);
   const enabled = data?.enabled ?? !!state.host.statistics;
+  const titles = state.links.map((l) => translate(l.config, "en").title);
+  const names = new Map(
+    state.links.map((l, i) => [
+      l.id,
+      titles.indexOf(titles[i]) === titles.lastIndexOf(titles[i])
+        ? titles[i]
+        : titles[i] + " (" + (l.config.slug ?? l.id) + ")",
+    ]),
+  );
   return (
     <section className="link-statistics">
       <h2>Link statistics</h2>
@@ -93,7 +103,7 @@ export function LinkStatistics({
             <option value="">All links</option>
             {state.links.map((l) => (
               <option key={l.id} value={l.id}>
-                {l.config.text.en.title || l.config.slug}
+                {names.get(l.id)}
               </option>
             ))}
           </select>
@@ -133,16 +143,17 @@ export function LinkStatistics({
             {data.windows.length ? (
               <ul>
                 {data.windows.map((w) => (
-                  <li key={w.start}>
+                  <li key={w.segment}>
                     {new Date(w.start).toLocaleString("en", {
-                      timeZone: data.zone,
+                      timeZone: w.zone,
                     })}{" "}
                     –{" "}
                     {w.end
                       ? new Date(w.end).toLocaleString("en", {
-                          timeZone: data.zone,
+                          timeZone: w.zone,
                         })
-                      : "ongoing"}
+                      : "ongoing"}{" "}
+                    ({w.zone})
                   </li>
                 ))}
               </ul>
@@ -159,7 +170,7 @@ export function LinkStatistics({
           ) : (
             data.links.map((row) => (
               <article className="row-card" key={row.id}>
-                <h3>{row.title}</h3>
+                <h3>{names.get(row.id) ?? row.title}</h3>
                 <dl>
                   {Object.entries({
                     Visits: row.visits,
@@ -186,7 +197,11 @@ export function LinkStatistics({
                       setPage([]);
                     }}
                   >
-                    Daily breakdown<span className="sr"> for {row.title}</span>
+                    Daily breakdown
+                    <span className="sr">
+                      {" "}
+                      for {names.get(row.id) ?? row.title}
+                    </span>
                   </button>
                 )}
               </article>

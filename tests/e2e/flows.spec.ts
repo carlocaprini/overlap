@@ -217,9 +217,10 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
     "/mcp",
   ])
     expect(permitted(route)).toBe(false);
+  const anonymous = await browser.newContext({ baseURL: origin });
   const crawlerGet = async (url: string) => {
     expect(permitted(url)).toBe(true);
-    const response = await req.get(url);
+    const response = await anonymous.request.get(url);
     expect(response.headers()["x-robots-tag"]).toContain("noindex");
     return response;
   };
@@ -232,7 +233,7 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   );
   expect(html).toContain('property="og:title" content="Consulenza"');
   expect(html).not.toContain("fixture");
-  const missing = await req.get("/b/unavailable?lang=it");
+  const missing = await anonymous.request.get("/b/unavailable?lang=it");
   expect(await missing.text()).toContain(
     'property="og:image" content="' + origin + '/project.png"',
   );
@@ -240,11 +241,23 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
     (await req.get("/card/unavailable", { maxRedirects: 0 })).headers()
       .location,
   ).toBe(origin + "/project.png");
-  const img = await req.get(
+  const img = await anonymous.request.get(
     "/card/" + st.links[0].key + "?lang=it&v=" + st.revision,
   );
   expect(img.headers()["content-type"]).toBe("image/png");
   expect((await img.body()).subarray(1, 4).toString()).toBe("PNG");
+  const invitePath = "/api/v1/invites/" + st.links[0].key;
+  const invite = await (await anonymous.request.get(invitePath)).json();
+  const bot = await anonymous.request.post(invitePath + "/activity", {
+    headers: { Origin: origin, "User-Agent": "ExamplePreviewBot" },
+    data: {
+      visit: crypto.randomUUID(),
+      step: "visit",
+      generation: invite.statistics,
+    },
+  });
+  expect(bot.status()).toBe(204);
+  await anonymous.close();
   const counts = async () =>
     (
       await (
@@ -268,6 +281,14 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
     "Abilita JavaScript per scegliere un orario e prenotare.",
   );
   expect(await counts()).toMatchObject({ visits: 0, details: 0 });
+  await plain.goto("/b/unavailable?lang=it");
+  expect(await plain.locator("body").innerText()).toContain(
+    "Chiedi un link aggiornato",
+  );
+  await plain.goto("/b/unavailable?lang=en");
+  expect(await plain.locator("body").innerText()).toContain(
+    "Ask the host for a current link",
+  );
   await noScript.close();
   const ownerTab = await page.context().newPage();
   await ownerTab.goto(share);
@@ -601,11 +622,31 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
     cancellations: 1,
     active: 1,
   });
+  const alternate = structuredClone(file.links[0]);
+  alternate.id = crypto.randomUUID();
+  alternate.config.slug = null;
+  alternate.config.text.en.title = "";
+  alternate.config.text.it.title = "Design consultation";
+  file.links.push(alternate);
+  await post("config", {
+    file,
+    revision: (await state()).revision,
+    dry: false,
+  });
   // API setup changed the configuration revision outside this tab.
   await page.reload();
   await page.getByRole("button", { name: "Statistics", exact: true }).click();
+  await expect(
+    page.getByRole("option", {
+      name: "Design consultation (" + alternate.id + ")",
+      exact: true,
+    }),
+  ).toHaveCount(1);
   await page
-    .getByRole("button", { name: /Daily breakdown for Design consultation/ })
+    .getByRole("button", {
+      name: "Daily breakdown for Design consultation (demo)",
+      exact: true,
+    })
     .click();
   await expect(
     page.getByRole("heading", { name: "Daily breakdown" }),

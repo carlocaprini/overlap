@@ -323,7 +323,7 @@ export async function archivePart(
       for (const t of [...restored].reverse()) db.run("DROP TABLE " + t);
       for (const t of restored)
         db.run("ALTER TABLE incoming_" + t + " RENAME TO " + t);
-      db.run("UPDATE stat_windows SET end=? WHERE end IS NULL", m.at);
+      db.closeMeasurement(m.at);
       db.run("DELETE FROM grants");
       db.run("UPDATE tokens SET revoked=1");
       db.run("DELETE FROM sessions WHERE kind<>'owner'");

@@ -1,5 +1,10 @@
 import { generatedMeeting } from "../domain/meeting";
-import { emptyConfig, fileSchema, type Config } from "../domain/config";
+import {
+  emptyConfig,
+  fileSchema,
+  localDate,
+  type Config,
+} from "../domain/config";
 import { canonical, check, Fault, random } from "./security";
 const ledgerTables = `CREATE TABLE bookings(id TEXT PRIMARY KEY,link TEXT NOT NULL,version INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','confirmed','cancelled','failed','needs_review')),start INTEGER NOT NULL CHECK(start>=0),duration INTEGER NOT NULL CHECK(duration BETWEEN 1 AND 60),before INTEGER NOT NULL CHECK(before BETWEEN 0 AND 240),after INTEGER NOT NULL CHECK(after BETWEEN 0 AND 240),destination TEXT NOT NULL,event TEXT NOT NULL UNIQUE,guest TEXT NOT NULL,snapshot TEXT NOT NULL,salt TEXT NOT NULL,manage TEXT NOT NULL,status TEXT NOT NULL,etag TEXT NOT NULL,meet TEXT NOT NULL,ended INTEGER,stat_owner INTEGER NOT NULL DEFAULT 0,stat_confirmed TEXT,stat_cancelled TEXT) STRICT;
         CREATE INDEX bookings_start ON bookings(start);
@@ -65,8 +70,12 @@ export class Store {
       }
       this
         .run(`CREATE TABLE IF NOT EXISTS stat_days(link TEXT NOT NULL,day TEXT NOT NULL,visits INTEGER NOT NULL CHECK(visits>=0),details INTEGER NOT NULL CHECK(details>=0),PRIMARY KEY(link,day)) STRICT;
-        CREATE TABLE IF NOT EXISTS stat_windows(start INTEGER PRIMARY KEY,end INTEGER,generation INTEGER NOT NULL DEFAULT 0) STRICT;
+        CREATE TABLE IF NOT EXISTS stat_windows(segment INTEGER PRIMARY KEY,start INTEGER NOT NULL,end INTEGER,zone TEXT NOT NULL,first_day TEXT NOT NULL,last_day TEXT,generation INTEGER NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS stat_visits(link TEXT NOT NULL,token TEXT NOT NULL,steps INTEGER NOT NULL CHECK(steps BETWEEN 1 AND 3),expires INTEGER NOT NULL,PRIMARY KEY(link,token)) STRICT;
+        CREATE TABLE IF NOT EXISTS stat_capacity(id INTEGER PRIMARY KEY CHECK(id=1),live INTEGER NOT NULL CHECK(live BETWEEN 0 AND 4096)) STRICT;
+        INSERT OR IGNORE INTO stat_capacity VALUES(1,0);
+        CREATE TRIGGER IF NOT EXISTS stat_admitted AFTER INSERT ON stat_visits BEGIN UPDATE stat_capacity SET live=live+1 WHERE id=1; END;
+        CREATE TRIGGER IF NOT EXISTS stat_forgotten AFTER DELETE ON stat_visits BEGIN UPDATE stat_capacity SET live=live-1 WHERE id=1; END;
         CREATE INDEX IF NOT EXISTS stat_expiry ON stat_visits(expires);
         CREATE INDEX IF NOT EXISTS stat_day ON stat_days(day,link);
         CREATE INDEX IF NOT EXISTS stat_active ON bookings(link,state) WHERE stat_owner=0 AND state IN ('confirmed','needs_review');
@@ -203,6 +212,18 @@ export class Store {
         CREATE TABLE requests(id TEXT PRIMARY KEY,actor TEXT NOT NULL,fingerprint TEXT NOT NULL,result TEXT NOT NULL);
         INSERT INTO migrations VALUES(1),(2),(3)`);
     this.run("INSERT INTO config VALUES(1,1,?)", JSON.stringify(emptyConfig()));
+  }
+  closeMeasurement(at: number) {
+    const open = this.one<{ segment: number; start: number; zone: string }>(
+      "SELECT segment,start,zone FROM stat_windows WHERE end IS NULL",
+    );
+    if (open)
+      this.run(
+        "UPDATE stat_windows SET end=?,last_day=? WHERE segment=?",
+        at,
+        localDate(Math.max(open.start, at - 1), open.zone).toString(),
+        open.segment,
+      );
   }
   measurementGeneration() {
     return this.one<{ generation: number }>(
@@ -385,22 +406,27 @@ export class Store {
             provider,
           );
       }
+      const enabled = !!file.host.statistics;
+      const wasEnabled = !!previous.file.host.statistics;
+      const zone = file.host.profile.zone;
       if (
-        Boolean(previous.file.host.statistics) !==
-          Boolean(file.host.statistics) &&
-        action !== "restore"
+        action !== "restore" &&
+        (enabled !== wasEnabled ||
+          (enabled && zone !== previous.file.host.profile.zone))
       ) {
         const now = Date.now();
-        if (file.host.statistics)
+        const generation =
+          wasEnabled && enabled ? this.measurementGeneration() : revision + 1;
+        if (wasEnabled) this.closeMeasurement(now);
+        if (enabled)
           this.run(
-            "INSERT INTO stat_windows(start,generation) VALUES(?,?) ON CONFLICT(start) DO UPDATE SET end=NULL,generation=excluded.generation",
+            "INSERT INTO stat_windows(start,zone,first_day,generation) VALUES(?,?,?,?)",
             now,
-            revision + 1,
+            zone,
+            localDate(now, zone).toString(),
+            generation ?? revision + 1,
           );
-        else {
-          this.run("UPDATE stat_windows SET end=? WHERE end IS NULL", now);
-          this.run("DELETE FROM stat_visits");
-        }
+        else this.run("DELETE FROM stat_visits");
       }
       for (const l of file.links)
         if (!previous.file.links.some((row) => row.id === l.id))
