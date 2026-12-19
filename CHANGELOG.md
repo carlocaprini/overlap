@@ -1,5 +1,11 @@
 # overlap-scheduler
 
+## 0.4.0
+
+### Minor Changes
+
+- 3166f30: Show booking link statistics in the Control Center and scoped MCP reports. Collection starts by default on new and existing links, with individual owner controls and a bilingual guest Privacy page.
+
 ## 0.3.2
 
 ### Patch Changes
