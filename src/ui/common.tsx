@@ -67,7 +67,14 @@ export async function api<T>(
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   });
-  const data = (await r.json()) as T & { error?: string; fields?: unknown };
+  let payload: unknown;
+  if (!r.ok && (path === "/login" || path === "/admin/state")) {
+    // Owner sign-in can recover using HTTP status alone. Guest writes need an explicit application outcome.
+    payload = (await r.json().catch(() => null)) ?? {};
+  } else {
+    payload = await r.json();
+  }
+  const data = payload as T & { error?: string; fields?: unknown };
   if (!r.ok) {
     const delay = Number(r.headers.get("Retry-After"));
     throw new ApiError(

@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Route, type Page } from "@playwright/test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { scopes, type Scope } from "../../src/domain/scopes";
@@ -297,9 +297,7 @@ test("owner form uses the input value and rotation invalidates existing sessions
       .fill("invalid synthetic password");
     expect(await submit(invalid)).toBe(401);
     await expect(
-      invalid.getByText(
-        "Sign-in failed. Check your password or try again later.",
-      ),
+      invalid.getByText("Password not accepted. Try again."),
     ).toBeVisible();
 
     await mf.setOptions(options(verifier(newPassword)));
@@ -322,4 +320,164 @@ test("owner form uses the input value and rotation invalidates existing sessions
     await mf.dispose();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("owner sign-in reports throttling and connection failures", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto("/admin");
+  const field = page.getByLabel("Owner password");
+  const password = "synthetic input";
+  await field.fill(password);
+  const responses = [
+    {
+      status: 429,
+      headers: { "Retry-After": "42" },
+      notice: "Too many sign-in attempts. Try again in 42 seconds.",
+    },
+    {
+      status: 429,
+      notice: "Too many sign-in attempts. Wait a moment and try again.",
+    },
+    {
+      status: 503,
+      notice: "Sign-in service unavailable. Try again later.",
+    },
+    {
+      status: 0,
+      notice:
+        "Could not complete sign-in. Check your connection and try again.",
+    },
+  ];
+  for (const { status, headers, notice } of responses) {
+    await page.route(
+      "**/api/v1/login",
+      (route) =>
+        status ? route.fulfill({ status, headers, body: "" }) : route.abort(),
+      { times: 1 },
+    );
+    await field.press("Enter");
+    await expect(page.getByRole("status")).toHaveText(notice);
+    await expect(field).toHaveValue(password);
+    await expect(page.getByRole("button", { name: "Sign in" })).toBeEnabled();
+  }
+});
+
+async function holdNextStateRead(page: Page) {
+  let capture!: (route: Route) => void;
+  const held = new Promise<Route>((resolve) => {
+    capture = resolve;
+  });
+  await page.route("**/api/v1/admin/state", capture, { times: 1 });
+  return { held };
+}
+
+for (const expired of [false, true]) {
+  test(
+    "retry loading the Control Center " +
+      (expired
+        ? "returns to sign-in for a missing session"
+        : "uses the authenticated session"),
+    async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 720 });
+      await page.emulateMedia({
+        colorScheme: expired ? "dark" : "light",
+        reducedMotion: "reduce",
+      });
+      const initial = page.waitForResponse((r) =>
+        r.url().endsWith("/api/v1/admin/state"),
+      );
+      await page.goto("/admin");
+      expect((await initial).status()).toBe(401);
+      let posts = 0;
+      page.on("request", (r) => {
+        if (r.url().endsWith("/api/v1/login")) posts++;
+      });
+      await page.route(
+        "**/api/v1/admin/state",
+        (route) =>
+          route.fulfill({
+            status: 503,
+            json: { error: "temporarily_unavailable" },
+          }),
+        { times: 1 },
+      );
+      const field = page.getByLabel("Owner password");
+      await field.fill(process.env.OVERLAP_TEST_PASSWORD!);
+      await field.press("Enter");
+      await expect(page.getByRole("status")).toHaveText(
+        "Signed in, but the Control Center could not load.",
+      );
+      await expect(field).toHaveCount(0);
+      const retry = page.getByRole("button", {
+        name: "Retry loading Control Center",
+      });
+      await expect(retry).toBeFocused();
+      const delayed = await holdNextStateRead(page);
+      await page.keyboard.press("Enter");
+      const held = await delayed.held;
+      await expect(page.getByRole("status")).toHaveText(
+        "Loading Control Center…",
+      );
+      await expect(retry).toBeDisabled();
+      await held.fulfill({ status: 503, body: "" });
+      await expect(page.getByRole("status")).toHaveText(
+        "Signed in, but the Control Center could not load.",
+      );
+      await expect(retry).toBeFocused();
+      if (expired)
+        await page.route(
+          "**/api/v1/admin/state",
+          (route) => route.fulfill({ status: 401, body: "" }),
+          { times: 1 },
+        );
+      await page.keyboard.press("Enter");
+      if (expired) {
+        await expect(page.getByRole("status")).toHaveText(
+          "Your sign-in session is unavailable. Sign in again.",
+        );
+        await expect(field).toHaveValue("");
+      } else {
+        await expect(
+          page.getByRole("button", { name: "Sign out" }),
+        ).toBeVisible();
+      }
+      expect(posts).toBe(1);
+    },
+  );
+}
+
+test("an outstanding initial state read cannot replace the login throttle notice", async ({
+  page,
+}) => {
+  const delayed = await holdNextStateRead(page);
+  await page.route("**/api/v1/login", (route) =>
+    route.fulfill({ status: 429, headers: { "Retry-After": "9" }, body: "" }),
+  );
+  await page.goto("/admin");
+  const held = await delayed.held;
+  const notice = page.getByRole("status");
+  await expect(notice).toBeAttached();
+  await expect(notice).toHaveText("");
+  const field = page.getByLabel("Owner password");
+  await field.fill("synthetic input");
+  await field.press("Enter");
+  await expect(notice).toHaveText(
+    "Too many sign-in attempts. Try again in 9 seconds.",
+  );
+  const late = page.waitForResponse(
+    (response) => response.request() === held.request(),
+  );
+  await held.fulfill({ status: 503, body: "" });
+  await (await late).finished();
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  await expect(notice).toHaveText(
+    "Too many sign-in attempts. Try again in 9 seconds.",
+  );
 });

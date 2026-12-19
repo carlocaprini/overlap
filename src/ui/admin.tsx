@@ -1128,6 +1128,20 @@ function useOwnerDraft<T>(saved: T | undefined, revision: number | undefined) {
     },
   };
 }
+function signInError(error: unknown) {
+  if (error instanceof ApiError) {
+    if (error.status === 401) return "Password not accepted. Try again.";
+    if (error.status === 429) {
+      const seconds = error.retryAfterSeconds;
+      return seconds
+        ? `Too many sign-in attempts. Try again in ${seconds} ${seconds === 1 ? "second" : "seconds"}.`
+        : "Too many sign-in attempts. Wait a moment and try again.";
+    }
+    if (error.status >= 500)
+      return "Sign-in service unavailable. Try again later.";
+  }
+  return "Could not complete sign-in. Check your connection and try again.";
+}
 export function Admin() {
   const [state, set] = useState<State | null>(null),
     [auth, setAuth] = useState(false),
@@ -1148,6 +1162,8 @@ export function Admin() {
   >(null);
   const lock = useRef(false);
   const received = useRef(0);
+  const signInStarted = useRef(false);
+  const [retrySignInLoad, setRetrySignInLoad] = useState(false);
   const [refreshError, setRefreshError] = useState(false);
   const [refreshAttempt, retryRefresh] = useState(0);
   const acceptState = useCallback((r: State) => {
@@ -1209,9 +1225,19 @@ export function Admin() {
   useEffect(() => {
     document.documentElement.lang = "en";
     document.title = "Control Center · Overlap";
-    void load().catch((e) => {
-      if (e.status !== 401) setMsg("Control Center unavailable.", "error");
-    });
+    let active = true;
+    void api<State>("/admin/state").then(
+      (result) => {
+        if (active && !signInStarted.current) acceptState(result);
+      },
+      (error) => {
+        if (active && !signInStarted.current && error.status !== 401)
+          setMsg("Control Center unavailable.", "error");
+      },
+    );
+    return () => {
+      active = false;
+    };
   }, []);
   const post: Post = async (path, data) => {
     if (lock.current) throw Error("busy");
@@ -1307,27 +1333,45 @@ export function Admin() {
       ...body,
     });
   };
-  async function login(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    const form = e.currentTarget;
-    const password = new FormData(form).get("password");
-    if (typeof password !== "string") return;
+  async function loadSignedInState() {
     setPending(true);
+    setMsg("Loading Control Center…");
     try {
-      await api("/login", { password });
-      profileDraft.discard();
-      scheduleDraft.discard();
-      form.reset();
       await load();
+      setRetrySignInLoad(false);
       setMsg("");
-    } catch {
+    } catch (error) {
+      const needsSession = error instanceof ApiError && error.status === 401;
+      setRetrySignInLoad(!needsSession);
       setMsg(
-        "Sign-in failed. Check your password or try again later.",
+        needsSession
+          ? "Your sign-in session is unavailable. Sign in again."
+          : "Signed in, but the Control Center could not load.",
         "error",
       );
     } finally {
       setPending(false);
     }
+  }
+  async function login(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const password = new FormData(form).get("password");
+    if (typeof password !== "string" || pending) return;
+    signInStarted.current = true;
+    setPending(true);
+    setMsg("Signing in…");
+    try {
+      await api("/login", { password });
+    } catch (error) {
+      setMsg(signInError(error), "error");
+      setPending(false);
+      return;
+    }
+    form.reset();
+    profileDraft.discard();
+    scheduleDraft.discard();
+    await loadSignedInState();
   }
   const [dirtyLink, setDirtyLink] = useState(false);
   const allowLeave = () =>
@@ -1399,20 +1443,41 @@ export function Admin() {
       {!auth || !state ? (
         <main className="login">
           <h1>Control Center</h1>
-          <form onSubmit={(e) => void login(e)}>
-            <Field label="Owner password">
-              <input
-                type="password"
-                name="password"
-                required
-                autoComplete="current-password"
-              />
-            </Field>
-            <button className="primary" disabled={pending}>
-              Sign in
+          {retrySignInLoad ? (
+            <button
+              type="button"
+              className="primary"
+              autoFocus
+              aria-disabled={pending}
+              onClick={() => {
+                if (!pending) void loadSignedInState();
+              }}
+            >
+              Retry loading Control Center
             </button>
-          </form>
-          {message && <Notice tone={messageTone}>{message}</Notice>}
+          ) : (
+            <form onSubmit={(e) => void login(e)}>
+              <Field label="Owner password">
+                <input
+                  type="password"
+                  name="password"
+                  required
+                  autoComplete="current-password"
+                />
+              </Field>
+              <button className="primary" disabled={pending}>
+                Sign in
+              </button>
+            </form>
+          )}
+          <p
+            role="status"
+            aria-atomic="true"
+            className={message ? "notice" : "sr"}
+            data-tone={messageTone}
+          >
+            {message}
+          </p>
         </main>
       ) : (
         <main className="admin">
