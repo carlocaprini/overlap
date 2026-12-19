@@ -2643,3 +2643,78 @@ test("weekly hours copy replaces selected draft days and supports cancellation",
   await page.getByRole("button", { name: "Discard changes" }).click();
   await expect(page.getByLabel("Window start, Monday, interval 1")).toHaveValue("09:00");
 });
+
+test("weekly copies persist through host and link editors", async ({ page }) => {
+  const { host } = emptyConfig();
+  host.schedule.weekly = [[[540, 720]], [], [], [], [], [], []];
+  const config = defaultLink();
+  config.text.en.title = "Example";
+  let stale = false;
+  const state = {
+    host, links: [{ id: "sample", key: "example", config }], health: [],
+    csrf: "test", usage: { day: null, week: null },
+    agenda: { asOf: 1, until: 2, today: [], next: null, review: 0, firstReview: null },
+    upcoming: [], recoveryCount: 0, recovery: [], revision: 1,
+  };
+  await page.route("**/api/v1/admin/state*", route => route.fulfill({ json: state }));
+  await page.route("**/api/v1/admin/tools/update_availability_policy", async route => {
+    const body = route.request().postDataJSON();
+    expect(body.revision).toBe(state.revision);
+    if (stale) return route.fulfill({ status: 409, json: { error: "stale_revision" } });
+    state.host.schedule = body.schedule;
+    state.revision++;
+    await route.fulfill({json:{revision:state.revision}});
+  });
+  await page.route("**/api/v1/admin/tools/update_booking_link", async route => {
+    const body = route.request().postDataJSON();
+    expect(body.revision).toBe(state.revision);
+    state.links[0].config = body.patch;
+    state.revision++;
+    await route.fulfill({json:{revision:state.revision}});
+  });
+  await page.goto("/admin");
+  await page.getByRole("button",{name:"Availability",exact:true}).click();
+  await page.getByRole("button",{name:"Copy hours for Monday"}).click();
+  let dialog = page.getByRole("dialog",{name:"Copy hours from Monday"});
+  await dialog.getByLabel("Tuesday", {exact:false}).check();
+  await dialog.getByRole("button",{name:"Apply",exact:true}).click();
+  await expect(page.getByRole("status").filter({hasText:"Copied hours to Tuesday"})).toBeVisible();
+  await page.getByRole("button",{name:"Copy hours for Monday"}).click();
+  await expect(page.getByText("Copied hours to Tuesday.")).toHaveCount(0);
+  await dialog.getByLabel("Tuesday", {exact:false}).check();
+  await dialog.getByRole("button",{name:"Apply",exact:true}).click();
+  await expect(page.getByText("Copied hours to Tuesday.")).toBeVisible();
+  await page.getByRole("button",{name:"Save availability"}).click();
+  await expect.poll(()=>state.revision).toBe(2);
+  await page.reload();
+  await page.getByRole("button",{name:"Availability",exact:true}).click();
+  await expect(page.getByLabel("Window start, Tuesday, interval 1")).toHaveValue("09:00");
+  stale = true;
+  await page.getByRole("button",{name:"Copy hours for Monday"}).click();
+  dialog = page.getByRole("dialog",{name:"Copy hours from Monday"});
+  await dialog.getByLabel("Wednesday", {exact:false}).check();
+  await dialog.getByRole("button",{name:"Apply",exact:true}).click();
+  await page.getByRole("button",{name:"Save availability"}).click();
+  await expect(page.getByText("stale revision", {exact:false})).toBeVisible();
+  await expect(page.getByLabel("Window start, Wednesday, interval 1")).toHaveValue("09:00");
+  await page.getByRole("button",{name:"Discard changes"}).click();
+  await page.getByRole("button",{name:"Links",exact:true}).click();
+  await page.getByRole("button",{name:"Edit",exact:true}).click();
+  await page.getByRole("button",{name:"Scheduling",exact:true}).click();
+  await expect(page.getByLabel("Inherit host hours")).toBeChecked();
+  await expect(page.getByRole("button",{name:"Copy hours for Monday"})).toHaveCount(0);
+  await page.getByLabel("Inherit host hours").uncheck();
+  await page.getByRole("button",{name:"Add window for Monday"}).click();
+  await page.getByRole("button",{name:"Copy hours for Monday"}).click();
+  dialog = page.getByRole("dialog",{name:"Copy hours from Monday"});
+  await dialog.getByLabel("Friday", {exact:false}).check();
+  await dialog.getByRole("button",{name:"Apply",exact:true}).click();
+  await page.getByRole("button",{name:"Save invitation"}).click();
+  await expect.poll(()=>state.revision).toBe(3);
+  expect(state.host.schedule.weekly[4]).toEqual([]);
+  await page.reload();
+  await page.getByRole("button",{name:"Links",exact:true}).click();
+  await page.getByRole("button",{name:"Edit",exact:true}).click();
+  await page.getByRole("button",{name:"Scheduling",exact:true}).click();
+  await expect(page.getByLabel("Window start, Friday, interval 1")).toHaveValue("09:00");
+});

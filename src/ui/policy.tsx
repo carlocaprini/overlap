@@ -117,6 +117,7 @@ export function Policy({
   const dialog = useRef<HTMLDialogElement>(null);
   const openCopy = (source: number, button: HTMLButtonElement) => {
     copyButton.current = button;
+    setCopyFeedback("");
     setTargets([]);
     setCopySource(source);
     requestAnimationFrame(() => dialog.current?.showModal());
