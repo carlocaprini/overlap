@@ -698,7 +698,9 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
       { exact: false },
     ),
   ).toBeVisible();
-  await page.getByLabel("Period", { exact: true }).selectOption("all");
+  await page
+    .getByRole("combobox", { name: "Period", exact: true })
+    .selectOption("all");
   // One extra report page exercises navigation without waiting for a month of live traffic.
   const cursorRoute = "**/admin/statistics?*";
   await page.route(cursorRoute, async (route) => {
