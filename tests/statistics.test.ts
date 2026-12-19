@@ -1,4 +1,6 @@
 import { test } from "node:test";
+import { catalog } from "../src/mcp/tools";
+import type { Connections } from "../src/runtime/connections";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -552,4 +554,64 @@ test("paused recovery on the statistics-aware ledger preserves a verified cancel
   assert.equal(report.windows.length, 1);
   assert.equal(report.links[0].cancellations, 1);
   assert.equal(report.links[0].active, 0);
+});
+
+test("MCP availability returns the owner revision after a statistics edit", async () => {
+  const { db, ledger, input, id } = fixture();
+  const prior = db.config();
+  const other = crypto.randomUUID();
+  prior.file.links.push({
+    id: other,
+    config: { ...structuredClone(prior.file.links[0].config), slug: "other" },
+  });
+  db.save(prior.file, prior.revision, "owner", "create_link");
+  const owner = { id: "owner", canReadLinks: () => true, allow: () => {} };
+  const agent = {
+    id: "agent",
+    canReadLinks: () => false,
+    allow: (scope: string) => {
+      assert.ok(["availability:read", "availability:write"].includes(scope));
+    },
+  };
+  const ownerTools = catalog(
+    db,
+    {} as Connections,
+    ledger,
+    owner,
+    "https://example.invalid",
+  );
+  const tools = catalog(
+    db,
+    {} as Connections,
+    ledger,
+    agent,
+    "https://example.invalid",
+  );
+  await ownerTools.set_statistics_collection.call({
+    id: other,
+    revision: db.config().revision,
+    request: crypto.randomUUID(),
+    enabled: false,
+  });
+  const start = input().start!;
+  const result = (await tools.get_availability.call({
+    id,
+    from: start,
+    to: start + 3600000,
+  })) as { revision: number };
+  assert.equal(result.revision, db.config().revision);
+  const edit = {
+    id,
+    revision: result.revision,
+    request: crypto.randomUUID(),
+    override: { from: "2027-07-01", through: "2027-07-01", windows: [] },
+  };
+  await tools.set_availability_override.call(edit);
+  await assert.rejects(
+    tools.set_availability_override.call({
+      ...edit,
+      request: crypto.randomUUID(),
+    }),
+    /stale_revision/,
+  );
 });

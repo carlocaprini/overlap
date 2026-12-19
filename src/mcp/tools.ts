@@ -312,9 +312,16 @@ export function catalog(
     "availability:read",
     "Read eligible UTC starts in a bounded interval.",
     { ...id, from: z.number().int(), to: z.number().int() },
-    (v) => {
+    async (v) => {
       check(v.to > v.from && v.to - v.from <= 8 * 86400000, "invalid_range");
-      return ledger.available(v.id, [v.from, v.to]);
+      const available = await ledger.available(v.id, [v.from, v.to]);
+      const current = db.config();
+      check(
+        current.bookingRevision === available.revision,
+        "stale_revision",
+        409,
+      );
+      return { ...available, revision: current.revision };
     },
   );
   add(
