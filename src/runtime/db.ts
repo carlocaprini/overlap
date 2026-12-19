@@ -68,15 +68,19 @@ export class Store {
             );
         }
       }
+      const initializeMeasurements = !this.one(
+        "SELECT 1 FROM sqlite_master WHERE name='stat_windows'",
+      );
       this
         .run(`CREATE TABLE IF NOT EXISTS stat_days(link TEXT NOT NULL,day TEXT NOT NULL,visits INTEGER NOT NULL CHECK(visits>=0),details INTEGER NOT NULL CHECK(details>=0),PRIMARY KEY(link,day)) STRICT;
-        CREATE TABLE IF NOT EXISTS stat_windows(segment INTEGER PRIMARY KEY,start INTEGER NOT NULL,end INTEGER,zone TEXT NOT NULL,first_day TEXT NOT NULL,last_day TEXT,generation INTEGER NOT NULL) STRICT;
+        CREATE TABLE IF NOT EXISTS stat_windows(segment INTEGER PRIMARY KEY,link TEXT NOT NULL,start INTEGER NOT NULL,end INTEGER,zone TEXT NOT NULL,first_day TEXT NOT NULL,last_day TEXT,generation INTEGER NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS stat_visits(link TEXT NOT NULL,token TEXT NOT NULL,steps INTEGER NOT NULL CHECK(steps BETWEEN 1 AND 3),expires INTEGER NOT NULL,PRIMARY KEY(link,token)) STRICT;
         CREATE TABLE IF NOT EXISTS stat_capacity(id INTEGER PRIMARY KEY CHECK(id=1),live INTEGER NOT NULL CHECK(live BETWEEN 0 AND 4096)) STRICT;
         INSERT OR IGNORE INTO stat_capacity VALUES(1,0);
         CREATE TRIGGER IF NOT EXISTS stat_admitted AFTER INSERT ON stat_visits BEGIN UPDATE stat_capacity SET live=live+1 WHERE id=1; END;
         CREATE TRIGGER IF NOT EXISTS stat_forgotten AFTER DELETE ON stat_visits BEGIN UPDATE stat_capacity SET live=live-1 WHERE id=1; END;
-        CREATE INDEX IF NOT EXISTS stat_open_window ON stat_windows(start) WHERE end IS NULL;
+        CREATE UNIQUE INDEX IF NOT EXISTS stat_open_window ON stat_windows(link) WHERE end IS NULL;
+        CREATE INDEX IF NOT EXISTS stat_link_windows ON stat_windows(link,start DESC);
         CREATE INDEX IF NOT EXISTS stat_expiry ON stat_visits(expires);
         CREATE INDEX IF NOT EXISTS stat_day ON stat_days(day,link);
         CREATE INDEX IF NOT EXISTS stat_active ON bookings(link,state) WHERE stat_owner=0 AND state IN ('confirmed','needs_review');
@@ -84,6 +88,21 @@ export class Store {
         CREATE INDEX IF NOT EXISTS stat_confirmation_day ON bookings(stat_confirmed,link) WHERE stat_confirmed IS NOT NULL;
         CREATE INDEX IF NOT EXISTS stat_cancellation_day ON bookings(stat_cancelled,link) WHERE stat_cancelled IS NOT NULL;`);
 
+      if (
+        initializeMeasurements &&
+        !this.one("SELECT 1 FROM sqlite_master WHERE name='restore_quarantine'")
+      ) {
+        const { file, revision } = this.config();
+        const now = Date.now();
+        for (const link of file.links)
+          if (link.statistics !== false)
+            this.openMeasurement(
+              link.id,
+              file.host.profile.zone,
+              revision,
+              now,
+            );
+      }
       // A multipart import started on the previous release has no staging
       // tables for statistics. It may resume and finish in the new release.
       if (
@@ -214,11 +233,30 @@ export class Store {
         INSERT INTO migrations VALUES(1),(2),(3)`);
     this.run("INSERT INTO config VALUES(1,1,?)", JSON.stringify(emptyConfig()));
   }
-  closeMeasurement(at: number) {
-    const open = this.one<{ segment: number; start: number; zone: string }>(
-      "SELECT segment,start,zone FROM stat_windows WHERE end IS NULL",
+  private openMeasurement(
+    link: string,
+    zone: string,
+    generation: number,
+    at: number,
+  ) {
+    this.run(
+      "INSERT INTO stat_windows(link,start,zone,first_day,generation) VALUES(?,?,?,?,?)",
+      link,
+      at,
+      zone,
+      localDate(at, zone).toString(),
+      generation,
     );
-    if (open)
+  }
+  closeMeasurement(at: number, link?: string) {
+    const sql = "SELECT segment,start,zone FROM stat_windows WHERE end IS NULL";
+    const windows = link
+      ? this.rows<{ segment: number; start: number; zone: string }>(
+          sql + " AND link=?",
+          link,
+        )
+      : this.rows<{ segment: number; start: number; zone: string }>(sql);
+    for (const open of windows)
       this.run(
         "UPDATE stat_windows SET end=?,last_day=? WHERE segment=?",
         at,
@@ -226,9 +264,10 @@ export class Store {
         open.segment,
       );
   }
-  measurementGeneration() {
+  measurementGeneration(link: string) {
     return this.one<{ generation: number }>(
-      "SELECT generation FROM stat_windows WHERE end IS NULL ORDER BY start DESC LIMIT 1",
+      "SELECT generation FROM stat_windows WHERE link=? AND end IS NULL",
+      link,
     )?.generation;
   }
   pruneDestinations() {
@@ -380,7 +419,6 @@ export class Store {
         for (const section of [
           "profile",
           "paused",
-          "statistics",
           "schedule",
           "calendars",
         ] as const)
@@ -391,7 +429,7 @@ export class Store {
             changes.push("host." + section);
         for (const l of file.links) {
           const old = previous.file.links.find((x) => x.id === l.id);
-          if (!old || canonical(l.config) !== canonical(old.config))
+          if (!old || canonical(l) !== canonical(old))
             changes.push("links." + l.id);
         }
         return { revision, changed: changes.length > 0, changes };
@@ -407,28 +445,27 @@ export class Store {
             provider,
           );
       }
-      const enabled = !!file.host.statistics;
-      const wasEnabled = !!previous.file.host.statistics;
       const zone = file.host.profile.zone;
-      if (
-        action !== "restore" &&
-        (enabled !== wasEnabled ||
-          (enabled && zone !== previous.file.host.profile.zone))
-      ) {
-        const now = Date.now();
-        const generation =
-          wasEnabled && enabled ? this.measurementGeneration() : revision + 1;
-        if (wasEnabled) this.closeMeasurement(now);
-        if (enabled)
-          this.run(
-            "INSERT INTO stat_windows(start,zone,first_day,generation) VALUES(?,?,?,?)",
-            now,
-            zone,
-            localDate(now, zone).toString(),
-            generation ?? revision + 1,
-          );
-        else this.run("DELETE FROM stat_visits");
-      }
+      const now = Date.now();
+      if (action !== "restore")
+        for (const link of file.links) {
+          const old = previous.file.links.find((l) => l.id === link.id);
+          const wasOn = !!old && old.statistics !== false;
+          const on = link.statistics !== false;
+          if (on === wasOn && (!on || zone === previous.file.host.profile.zone))
+            continue;
+          const generation =
+            wasOn && on ? this.measurementGeneration(link.id) : revision + 1;
+          if (wasOn) this.closeMeasurement(now, link.id);
+          if (on)
+            this.openMeasurement(
+              link.id,
+              zone,
+              generation ?? revision + 1,
+              now,
+            );
+          else this.run("DELETE FROM stat_visits WHERE link=?", link.id);
+        }
       for (const l of file.links)
         if (!previous.file.links.some((row) => row.id === l.id))
           this.run("INSERT INTO shares VALUES(?,?)", l.id, random());

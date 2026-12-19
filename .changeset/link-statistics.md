@@ -2,4 +2,4 @@
 "overlap-scheduler": minor
 ---
 
-Add optional private booking link statistics to the Control Center and scoped MCP access, including measured visits, guest details, verified bookings and cancellations.
+Show booking link statistics in the Control Center and scoped MCP reports. Collection starts by default on new and existing links, with individual owner controls and a bilingual guest Privacy page.

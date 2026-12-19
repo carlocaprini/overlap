@@ -177,7 +177,7 @@ test("multipart encrypted archive restores a consistent ledger beyond 10,000 row
     "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10100) INSERT INTO requests SELECT 'r'||i,'actor','fp',json_object('text', printf('%0400d',i)) FROM n",
   );
   const measuredAt=Date.now()-1000;
-  db.run("INSERT INTO stat_windows(start,zone,first_day,generation) VALUES(?,'UTC','2026-03-28',1)",measuredAt);
+  db.run("INSERT INTO stat_windows(link,start,zone,first_day,generation) VALUES('link',?,'UTC','2026-03-28',1)",measuredAt);
   db.run("INSERT INTO stat_days VALUES('link','2026-03-28',2,1)");
   db.run("INSERT INTO stat_visits VALUES('link','temporary',1,?)",Date.now()+86400000);
   const dest = store();

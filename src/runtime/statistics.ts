@@ -93,19 +93,39 @@ export function statistics(
       : today.subtract({ days: Number(range) - 1 }).toString();
   const until = range === "all" ? null : today.toString();
   const endDay = until ?? "9999-12-31";
-  const windows = db.rows<{
-    segment: number;
-    start: number;
-    end: number | null;
-    zone: string;
-  }>(
-    "SELECT segment,start,end,zone FROM stat_windows WHERE first_day<=? AND (last_day IS NULL OR last_day>=?) ORDER BY start DESC,segment DESC LIMIT 33",
-    endDay,
-    from,
+  const collecting = new Set(
+    db
+      .rows<{ link: string }>("SELECT link FROM stat_windows WHERE end IS NULL")
+      .map((r) => r.link),
   );
-  const firstMeasuredAt = db.one<{ start: number | null }>(
-    "SELECT min(start) start FROM stat_windows",
-  )!.start;
+  const measuredIds = new Set(
+    db
+      .rows<{ link: string }>(
+        "SELECT DISTINCT link FROM stat_windows WHERE first_day<=? AND (last_day IS NULL OR last_day>=?)",
+        endDay,
+        from,
+      )
+      .map((r) => r.link),
+  );
+  const windows = id
+    ? db.rows<{
+        segment: number;
+        start: number;
+        end: number | null;
+        zone: string;
+      }>(
+        "SELECT segment,start,end,zone FROM stat_windows WHERE link=? AND first_day<=? AND (last_day IS NULL OR last_day>=?) ORDER BY start DESC,segment DESC LIMIT 33",
+        id,
+        endDay,
+        from,
+      )
+    : [];
+  const firstMeasuredAt = id
+    ? db.one<{ start: number | null }>(
+        "SELECT min(start) start FROM stat_windows WHERE link=?",
+        id,
+      )!.start
+    : null;
   const totals = new Map(
     db
       .rows<Counts & { link: string }>(
@@ -129,14 +149,15 @@ export function statistics(
       "unknown_link",
       404,
     );
-  const measured = windows.length > 0;
+  const measured = id ? measuredIds.has(id) : measuredIds.size > 0;
   const links = file.links
     .filter((l) => !id || id === l.id)
     .map((l) => ({
       id: l.id,
       title: translate(l.config, "en").title || l.config.slug,
       active: active.get(l.id) ?? 0,
-      ...(measured
+      enabled: collecting.has(l.id),
+      ...(measuredIds.has(l.id)
         ? ratios(
             totals.get(l.id) ?? {
               visits: 0,
@@ -170,7 +191,6 @@ export function statistics(
   const next = days.length > 31 ? days[30].day : null;
   return {
     measured,
-    enabled: !!file.host.statistics,
     zone,
     from: range === "all" ? null : from,
     until,

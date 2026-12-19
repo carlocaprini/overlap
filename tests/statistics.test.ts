@@ -8,16 +8,16 @@ import { random, seal } from "../src/runtime/security";
 const ok = () => {};
 function collecting(db: Store, enabled: boolean) {
   const { file, revision } = db.config();
-  file.host.statistics = enabled;
+  if (enabled) delete file.links[0].statistics;
+  else file.links[0].statistics = false;
   db.save(file, revision, "owner", "statistics_setting");
 }
 test("optional collection, bounded visit identity, day boundaries and stable link identity", (t) => {
-  const { db, id } = fixture();
-  assert.equal(statistics(db, "7").measured, false);
   const a = Date.parse("2026-03-28T22:30Z"),
     b = Date.parse("2026-03-28T23:10Z");
   t.mock.timers.enable({ apis: ["Date"], now: a });
-  collecting(db, true);
+  const { db, id } = fixture();
+  assert.equal(statistics(db, "7").measured, true);
   const visit = crypto.randomUUID();
   const zone = () => db.config().file.host.profile.zone;
   recordVisit(db, id, visit, false, zone(), Date.now());
@@ -55,10 +55,10 @@ test("optional collection, bounded visit identity, day boundaries and stable lin
   assert.equal(statistics(db, "all", id).links[0].visits, 2);
   collecting(db, false);
   assert.equal(db.rows("SELECT * FROM stat_visits").length, 0);
-  assert.ok(statistics(db, "all").windows[0].end);
+  assert.ok(statistics(db, "all", id).windows[0].end);
   collecting(db, true);
   report = statistics(db, "all", id);
-  assert.equal(report.enabled, true);
+  assert.equal(report.links[0].enabled, true);
   assert.equal(report.links[0].visits, 2);
 });
 for (const excluded of [true, false])
@@ -144,13 +144,15 @@ for (const excluded of [true, false])
         { envelope: backup.envelope, confirmIsolation: true },
         ok,
       );
-      assert.deepEqual(statistics(other, "all", id).links, [report()]);
+      assert.deepEqual(statistics(other, "all", id).links, [
+        { ...report(), enabled: false },
+      ]);
       assert.equal(other.rows("SELECT * FROM stat_visits").length, 0);
     },
   );
 
 test("pre-enablement snapshots, disabled intervals, unknown origins and non-cohort conversion", async (t) => {
-  const { db, id, input, ledger } = fixture();
+  const { db, id, input, ledger } = fixture(":memory:", false);
   const first = await ledger.submit(input(), "guest", "session", ok);
   let row = statistics(db, "7", id).links[0];
   assert.equal(row.active, 1);
@@ -250,14 +252,14 @@ for (const [earlier, later, expected] of [
   test(
     "empty historical window retains the original host date in " + earlier,
     (t) => {
-      const { db, id } = fixture();
+      const time = Date.parse("2026-12-10T09:00:00Z");
+      t.mock.timers.enable({ apis: ["Date"], now: time });
+      const { db, id } = fixture(":memory:", false);
       const changeZone = (zone: string) => {
         const { file, revision } = db.config();
         file.host.profile.zone = zone;
         db.save(file, revision, "owner", "zone");
       };
-      const time = Date.parse("2026-12-10T09:00:00Z");
-      t.mock.timers.enable({ apis: ["Date"], now: time });
       changeZone(earlier);
       collecting(db, true);
       t.mock.timers.tick(30 * 60000);
@@ -331,7 +333,7 @@ test("all measured time includes a historical local date ahead of the current ho
   const setZone = (zone: string) => {
     const { file, revision } = db.config();
     file.host.profile.zone = zone;
-    file.host.statistics = true;
+    delete file.links[0].statistics;
     db.save(file, revision, "owner", "edit");
   };
   setZone("Pacific/Kiritimati");
@@ -361,10 +363,89 @@ test("all measured time includes a historical local date ahead of the current ho
   assert.match(
     db
       .rows<{ detail: string }>(
-        "EXPLAIN QUERY PLAN SELECT generation FROM stat_windows WHERE end IS NULL ORDER BY start DESC LIMIT 1",
+        "EXPLAIN QUERY PLAN SELECT generation FROM stat_windows WHERE link=? AND end IS NULL",
+        id,
       )
       .map((r) => r.detail)
       .join(" "),
     /stat_open_window/,
   );
+});
+
+test("upgrading existing links starts independent windows once and survives restart", (t) => {
+  const at = Date.parse("2026-07-01T10:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now: at });
+  const { db, id } = fixture();
+  const { file } = db.config();
+  const other = crypto.randomUUID();
+  file.links.push({
+    id: other,
+    config: { ...structuredClone(file.links[0].config), slug: "another" },
+  });
+  // Released installations have existing link configurations and no measurement tables.
+  db.run("UPDATE config SET body=?", JSON.stringify(file));
+  db.run("DROP TABLE stat_windows");
+  db.migrate();
+  for (const key of [id, other])
+    assert.equal(statistics(db, "all", key).firstMeasuredAt, at);
+  const oldGeneration = db.measurementGeneration(id);
+  const otherGeneration = db.measurementGeneration(other);
+  t.mock.timers.tick(1000);
+  collecting(db, false);
+  db.migrate();
+  assert.equal(db.measurementGeneration(id), undefined);
+  assert.equal(db.measurementGeneration(other), otherGeneration);
+  t.mock.timers.tick(8 * 86400000);
+  const rows = statistics(db, "7").links;
+  assert.equal(rows.find((l) => l.id === id)!.visits, null);
+  assert.equal(rows.find((l) => l.id === other)!.visits, 0);
+  collecting(db, true);
+  db.migrate();
+  assert.notEqual(db.measurementGeneration(id), oldGeneration);
+  assert.equal(statistics(db, "all", id).windows.length, 2);
+  assert.equal(statistics(db, "all", other).windows.length, 1);
+});
+
+test("verified booking and cancellation respect each link's collection setting", async () => {
+  const { db, id, ledger, input } = fixture();
+  const { file, revision } = db.config();
+  const other = crypto.randomUUID();
+  file.links.push({
+    id: other,
+    config: { ...structuredClone(file.links[0].config), slug: "another" },
+  });
+  db.save(file, revision, "owner", "add");
+  collecting(db, false);
+  for (const [link, offset] of [
+    [id, 0],
+    [other, 90],
+  ] as const) {
+    const booking = await ledger.submit(
+      { ...input(offset), link },
+      "guest",
+      "session",
+      ok,
+    );
+    assert.equal(booking.phase, "done");
+    assert.equal(statistics(db, "all", link).links[0].active, 1);
+    await ledger.submit(
+      {
+        kind: "cancel",
+        request: crypto.randomUUID(),
+        booking: booking.id,
+        version: ledger.booking(booking.id)!.version,
+        link,
+        revision: db.config().revision,
+        confirmed: true,
+      },
+      "guest",
+      "session",
+      ok,
+    );
+    const row = statistics(db, "all", link).links[0];
+    assert.deepEqual(
+      [row.confirmations, row.cancellations, row.active],
+      link === id ? [0, 0, 0] : [1, 1, 0],
+    );
+  }
 });

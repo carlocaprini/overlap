@@ -248,7 +248,6 @@ const originalSession = HostObject.prototype.session;
   let snapshot = await state();
   const file = await json("/admin/export", undefined, owner);
   file.host.paused = false;
-  file.host.statistics = true;
   file.host.calendars.destination = snapshot.health[0].sources[0].id;
   file.host.schedule.weekly = Array.from({ length: 7 }, () => [[0, 1440]]);
   const link = defaultLink();

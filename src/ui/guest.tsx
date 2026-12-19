@@ -2330,14 +2330,9 @@ export function Guest({
       </GuestRegion>
       {!preview && (
         <footer>
-          {invite?.statistics && !demo && !manage && !statusPage && (
-            <p>
-              {t(
-                "This host counts booking page visits and steps in aggregate.",
-                "Questo host conta in forma aggregata le visite alla pagina e i passaggi della prenotazione.",
-              )}
-            </p>
-          )}
+          {!demo && (
+            <a href={lang === "it" ? "/it/privacy/" : "/privacy/"}>Privacy</a>
+          )}{" "}
           <a href="/" rel="noreferrer">
             {t("Powered by Overlap", "Con Overlap")}
           </a>

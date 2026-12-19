@@ -136,7 +136,6 @@ export const profile = z.strictObject({
   retentionDays: z.number().int().min(1).max(365),
 });
 export const hostSchema = z.strictObject({
-  statistics: z.boolean().optional(),
   profile,
   paused: z.boolean(),
   schedule: schedule.extend({ weekly: week }),
@@ -147,7 +146,13 @@ export const fileSchema = z
     schemaVersion: z.literal(1),
     host: hostSchema,
     links: z
-      .array(z.strictObject({ id: z.uuid(), config: linkSchema }))
+      .array(
+        z.strictObject({
+          id: z.uuid(),
+          config: linkSchema,
+          statistics: z.boolean().optional(),
+        }),
+      )
       .max(128),
   })
   .refine(
@@ -160,9 +165,10 @@ export const fileSchema = z
   .refine((f) => {
     // Preserve the v1 budget for links that use the implicit default.
     const compact = JSON.stringify(f, (key, value) =>
-      key === "meeting" &&
-      value.method === "google_meet" &&
-      !value.allowGuestOverride
+      key === "statistics" ||
+      (key === "meeting" &&
+        value.method === "google_meet" &&
+        !value.allowGuestOverride)
         ? undefined
         : value,
     );

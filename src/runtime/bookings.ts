@@ -620,7 +620,9 @@ export class Ledger {
           );
           this.db.run(
             "UPDATE bookings SET state='confirmed',stat_confirmed=coalesce(stat_confirmed,?),start=?,etag=?,meet=?,version=version+1 WHERE id=?",
-            o.kind === "create" && !b.stat_owner ? this.measurementDay() : null,
+            o.kind === "create" && !b.stat_owner
+              ? this.measurementDay(b.link)
+              : null,
             o.target,
             observed!.etag,
             observed!.meet,
@@ -728,17 +730,17 @@ export class Ledger {
       });
     }
   }
-  private measurementDay() {
-    const { host } = this.db.config().file;
-    return host.statistics
-      ? localDate(Date.now(), host.profile.zone).toString()
+  private measurementDay(link: string) {
+    const { file } = this.db.config();
+    return file.links.some((l) => l.id === link && l.statistics !== false)
+      ? localDate(Date.now(), file.host.profile.zone).toString()
       : null;
   }
   closeCancelled(b: Booking, ownerOperation = 0) {
     this.db.run("DELETE FROM holds WHERE booking=?", b.id);
     const updated = this.db.one<{ version: number }>(
       "UPDATE bookings SET state='cancelled',stat_cancelled=CASE WHEN state='confirmed' OR EXISTS(SELECT 1 FROM ops WHERE booking=bookings.id AND kind='create' AND phase='done') THEN coalesce(stat_cancelled,?) ELSE stat_cancelled END,manage='',salt='',meet='',ended=?,version=version+1 WHERE id=? RETURNING version",
-      b.stat_owner || ownerOperation ? null : this.measurementDay(),
+      b.stat_owner || ownerOperation ? null : this.measurementDay(b.link),
       Date.now(),
       b.id,
     );

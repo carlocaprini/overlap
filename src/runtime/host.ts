@@ -343,9 +343,8 @@ export class HostObject extends DurableObject<Env> {
           visit[1],
         );
         if (
-          file.host.statistics &&
-          input.generation === this.db.measurementGeneration() &&
           link &&
+          input.generation === this.db.measurementGeneration(link.id) &&
           file.links.some((l) => l.id === link.id && l.config.enabled)
         ) {
           this.db.writable();
@@ -995,9 +994,7 @@ export class HostObject extends DurableObject<Env> {
           : this.env.TURNSTILE_SITE_KEY,
         paused: file.host.paused,
         horizon: link.horizon,
-        statistics: file.host.statistics
-          ? this.db.measurementGeneration()
-          : undefined,
+        statistics: this.db.measurementGeneration(l.id),
       });
     if (get && match[3] === "slots") return json(await this.range(l.id, url));
     if (!get && match[3] === "book") {

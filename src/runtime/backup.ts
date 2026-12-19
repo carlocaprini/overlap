@@ -69,7 +69,6 @@ export async function backupOperation(
       JSON.parse(String(backup.snapshot.config[0].body)),
     );
     file.host.paused = true;
-    delete file.host.statistics;
     file.host.calendars = { destination: null, google: [], icloud: [] };
     for (const row of file.links) row.config.enabled = false;
     db.save(file, 1, "owner", "restore");

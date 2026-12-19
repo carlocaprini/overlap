@@ -392,12 +392,13 @@ export function catalog(
     add(
       "set_statistics_collection",
       "settings:write",
-      "Set owner consent for local statistics.",
-      { ...base, enabled: hostSchema.shape.statistics.unwrap() },
+      "Set local statistics collection for one booking link.",
+      { ...base, ...id, enabled: z.boolean() },
       (v) =>
         edit("statistics_setting", "settings:write", v, (f) => {
-          if (v.enabled) f.host.statistics = true;
-          else delete f.host.statistics;
+          const target = link(f, v.id);
+          if (v.enabled) delete target.statistics;
+          else target.statistics = false;
           return { enabled: v.enabled };
         }),
     );

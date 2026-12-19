@@ -315,7 +315,6 @@ export async function archivePart(
       )!;
       const file = fileSchema.parse(JSON.parse(config.body));
       file.host.paused = true;
-      delete file.host.statistics;
       file.host.calendars = { destination: null, google: [], icloud: [] };
       for (const l of file.links) l.config.enabled = false;
       db.save(file, 1, "owner", "restore");

@@ -40,4 +40,4 @@ Each invitation can generate Google Meet or use an existing HTTPS meeting URL. I
 
 Configuration files retain schema version 1. The optional `meeting` object accepts `method` (`google_meet` or `custom_url`) and a boolean `allowGuestOverride`. Include `url` for a custom default. Treat exported configuration as private. Room URLs can contain access parameters.
 
-The optional host field `statistics` enables [booking link statistics](statistics.md). Its default is off. Configuration import enforces the same revision and records measurement windows on applied changes. The Control Center exposes the same setting under Statistics.
+Each entry in `links` can set `statistics: false` next to its stable `id` and `config`. Omit the field for default-on collection. The 96 KB scheduling configuration budget excludes this one optional boolean per link (up to 128). A configuration import replaces the per-link settings shown in its dry run. The owner can change a single link in Control Center → Statistics. See [booking link statistics](statistics.md).

@@ -143,7 +143,9 @@ export default {
         path.startsWith("/b/")
           ? '<div id="root"></div><noscript><main><p>' +
               fallback +
-              "</p></main></noscript>"
+              '</p><a href="' +
+              (lang === "it" ? "/it/privacy/" : "/privacy/") +
+              '">Privacy</a></main></noscript>'
           : '<div id="root"></div>',
       )
       .replace('<html lang="en">', '<html lang="' + lang + '">');

@@ -76,7 +76,6 @@ test("owner bootstrap, CSRF, all independent token scopes, rotation and revocati
       });
       expect(result.isError).toBeFalsy();
       expect(result.structuredContent).toMatchObject({
-        enabled: false,
         measured: false,
         links: [],
       });

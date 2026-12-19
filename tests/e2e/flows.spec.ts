@@ -181,7 +181,6 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   const file = await (await req.get("/api/v1/admin/export")).json();
   expect(JSON.stringify(file)).not.toContain(st.links[0].key);
   file.host.paused = false;
-  file.host.statistics = true;
   file.host.schedule.weekly = Array.from({ length: 7 }, () => [[480, 1080]]);
   file.host.calendars.destination = st.health[0].sources[0].id;
   const config = defaultLink();
@@ -289,6 +288,15 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   expect(await plain.locator("body").innerText()).toContain(
     "Ask the host for a current link",
   );
+  await plain.getByRole("link", { name: "Privacy", exact: true }).click();
+  await expect(
+    plain.getByRole("heading", { name: "Booking privacy" }),
+  ).toBeVisible();
+  await plain.goto(share + "?lang=it");
+  await plain.getByRole("link", { name: "Privacy", exact: true }).click();
+  await expect(
+    plain.getByRole("heading", { name: "Privacy delle prenotazioni" }),
+  ).toBeVisible();
   await noScript.close();
   const ownerTab = await page.context().newPage();
   await ownerTab.goto(share);
@@ -685,6 +693,50 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   await disabled.goto(share);
   await disabled.getByRole("button", { name: /Pick earliest time/ }).click();
   expect(signals).toBe(0);
+  await expect(
+    disabled.getByRole("link", { name: "Privacy", exact: true }),
+  ).toHaveCount(1);
+  const updated = await state();
+  const other = updated.links.find(
+    (l: { id: string }) => l.id === alternate.id,
+  );
+  const otherPath = "/api/v1/invites/" + other.key;
+  expect(
+    (await (await ctx.request.get(otherPath)).json()).statistics,
+  ).toBeGreaterThan(0);
+  const recorded = await ctx.request.post(otherPath + "/activity", {
+    headers: { Origin: origin },
+    data: {
+      visit: crypto.randomUUID(),
+      step: "visit",
+      generation: (await (await ctx.request.get(otherPath)).json()).statistics,
+    },
+  });
+  expect(recorded.status()).toBe(204);
+  const overview = async () =>
+    (await (await req.get("/api/v1/admin/statistics?period=all")).json()).links;
+  expect(await overview()).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: alternate.id, visits: 1, enabled: true }),
+      expect.objectContaining({ id: st.links[0].id, enabled: false }),
+    ]),
+  );
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await page.reload();
+  await page.getByRole("button", { name: "Statistics", exact: true }).click();
+  await page
+    .getByRole("button", {
+      name: "Enable collection for Design consultation (demo)",
+      exact: true,
+    })
+    .click();
+  await expect
+    .poll(overview)
+    .toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: st.links[0].id, enabled: true }),
+      ]),
+    );
   await disabled.close();
   await ctx.close();
 });

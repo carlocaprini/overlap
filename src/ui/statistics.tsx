@@ -51,7 +51,6 @@ export function LinkStatistics({
     );
     return () => c.abort();
   }, [state.revision, range, link, before, attempt]);
-  const enabled = data?.enabled ?? !!state.host.statistics;
   const titles = state.links.map((l) => translate(l.config, "en").title);
   const names = new Map(
     state.links.map((l, i) => [
@@ -65,19 +64,9 @@ export function LinkStatistics({
     <section className="link-statistics">
       <h2>Link statistics</h2>
       <p>
-        Collection is {enabled ? "on" : "off"}. Signed-in owner visits and test
-        bookings are excluded.
+        Statistics are enabled by default for each link. Signed-in owner visits
+        and test bookings are excluded.
       </p>
-      <button
-        disabled={pending || state.quarantine}
-        onClick={() =>
-          void command("set_statistics_collection", {
-            enabled: !enabled,
-          }).catch(() => {})
-        }
-      >
-        {enabled ? "Disable collection" : "Enable collection"}
-      </button>
       <div className="controls">
         <Field label="Period">
           <select
@@ -126,41 +115,43 @@ export function LinkStatistics({
           {!data.measured ? (
             <Notice>No measured traffic for this period.</Notice>
           ) : null}
-          <details>
-            <summary>Measurement windows</summary>
-            {data.firstMeasuredAt !== null && (
-              <p>
-                Collection first enabled{" "}
-                {new Date(data.firstMeasuredAt).toLocaleString("en", {
-                  timeZone: data.zone,
-                })}
-                .
-              </p>
-            )}
-            {data.moreWindows && (
-              <p>Showing the most recent 32 windows in this period.</p>
-            )}
-            {data.windows.length ? (
-              <ul>
-                {data.windows.map((w) => (
-                  <li key={w.segment}>
-                    {new Date(w.start).toLocaleString("en", {
-                      timeZone: w.zone,
-                    })}{" "}
-                    –{" "}
-                    {w.end
-                      ? new Date(w.end).toLocaleString("en", {
-                          timeZone: w.zone,
-                        })
-                      : "ongoing"}{" "}
-                    ({w.zone})
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p>No collection window overlaps this period.</p>
-            )}
-          </details>
+          {link && (
+            <details>
+              <summary>Measurement windows</summary>
+              {data.firstMeasuredAt !== null && (
+                <p>
+                  Collection first enabled{" "}
+                  {new Date(data.firstMeasuredAt).toLocaleString("en", {
+                    timeZone: data.zone,
+                  })}
+                  .
+                </p>
+              )}
+              {data.moreWindows && (
+                <p>Showing the most recent 32 windows in this period.</p>
+              )}
+              {data.windows.length ? (
+                <ul>
+                  {data.windows.map((w) => (
+                    <li key={w.segment}>
+                      {new Date(w.start).toLocaleString("en", {
+                        timeZone: w.zone,
+                      })}{" "}
+                      –{" "}
+                      {w.end
+                        ? new Date(w.end).toLocaleString("en", {
+                            timeZone: w.zone,
+                          })
+                        : "ongoing"}{" "}
+                      ({w.zone})
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p>No collection window overlaps this period.</p>
+              )}
+            </details>
+          )}
           <p>
             Active bookings are a current snapshot, including past events and
             bookings confirmed before collection.
@@ -171,6 +162,21 @@ export function LinkStatistics({
             data.links.map((row) => (
               <article className="row-card" key={row.id}>
                 <h3>{names.get(row.id) ?? row.title}</h3>
+                <button
+                  disabled={pending || state.quarantine}
+                  onClick={() =>
+                    void command("set_statistics_collection", {
+                      id: row.id,
+                      enabled: !row.enabled,
+                    }).catch(() => {})
+                  }
+                >
+                  {row.enabled ? "Disable collection" : "Enable collection"}
+                  <span className="sr">
+                    {" "}
+                    for {names.get(row.id) ?? row.title}
+                  </span>
+                </button>
                 <dl>
                   {Object.entries({
                     Visits: row.visits,
@@ -182,7 +188,7 @@ export function LinkStatistics({
                   }).map(([label, value]) => (
                     <div key={label}>
                       <dt>{label}</dt>
-                      <dd>{data.measured ? value : "—"}</dd>
+                      <dd>{value ?? "—"}</dd>
                     </div>
                   ))}
                   <div>
