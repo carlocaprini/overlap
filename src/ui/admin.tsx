@@ -1162,7 +1162,7 @@ export function Admin() {
   >(null);
   const lock = useRef(false);
   const received = useRef(0);
-  const initialLoad = useRef<AbortController | null>(null);
+  const signInStarted = useRef(false);
   const [retrySignInLoad, setRetrySignInLoad] = useState(false);
   const [refreshError, setRefreshError] = useState(false);
   const [refreshAttempt, retryRefresh] = useState(0);
@@ -1172,14 +1172,8 @@ export function Admin() {
     setAuth(true);
     setRefreshError(false);
   }, []);
-  async function load(signal?: AbortSignal) {
-    const result = await api<State>(
-      "/admin/state",
-      undefined,
-      undefined,
-      signal,
-    );
-    if (!signal?.aborted) acceptState(result);
+  async function load() {
+    acceptState(await api<State>("/admin/state"));
   }
   useEffect(() => {
     if (!auth || tab !== "Overview" || !state || pending) return;
@@ -1231,13 +1225,19 @@ export function Admin() {
   useEffect(() => {
     document.documentElement.lang = "en";
     document.title = "Control Center · Overlap";
-    const controller = new AbortController();
-    initialLoad.current = controller;
-    void load(controller.signal).catch((e) => {
-      if (!controller.signal.aborted && e.status !== 401)
-        setMsg("Control Center unavailable.", "error");
-    });
-    return () => controller.abort();
+    let active = true;
+    void api<State>("/admin/state").then(
+      (result) => {
+        if (active && !signInStarted.current) acceptState(result);
+      },
+      (error) => {
+        if (active && !signInStarted.current && error.status !== 401)
+          setMsg("Control Center unavailable.", "error");
+      },
+    );
+    return () => {
+      active = false;
+    };
   }, []);
   const post: Post = async (path, data) => {
     if (lock.current) throw Error("busy");
@@ -1335,6 +1335,7 @@ export function Admin() {
   };
   async function loadSignedInState() {
     setPending(true);
+    setMsg("Loading Control Center…");
     try {
       await load();
       setRetrySignInLoad(false);
@@ -1357,8 +1358,9 @@ export function Admin() {
     const form = e.currentTarget;
     const password = new FormData(form).get("password");
     if (typeof password !== "string" || pending) return;
-    initialLoad.current?.abort();
+    signInStarted.current = true;
     setPending(true);
+    setMsg("Signing in…");
     try {
       await api("/login", { password });
     } catch (error) {
@@ -1445,8 +1447,11 @@ export function Admin() {
             <button
               type="button"
               className="primary"
-              disabled={pending}
-              onClick={() => void loadSignedInState()}
+              autoFocus
+              aria-disabled={pending}
+              onClick={() => {
+                if (!pending) void loadSignedInState();
+              }}
             >
               Retry loading Control Center
             </button>
@@ -1465,7 +1470,14 @@ export function Admin() {
               </button>
             </form>
           )}
-          {message && <Notice tone={messageTone}>{message}</Notice>}
+          <p
+            role="status"
+            aria-atomic="true"
+            className={message ? "notice" : "sr"}
+            data-tone={messageTone}
+          >
+            {message}
+          </p>
         </main>
       ) : (
         <main className="admin">

@@ -67,21 +67,26 @@ export async function api<T>(
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   });
-  const data = (await r.json()) as T & { error?: string; fields?: unknown };
   if (!r.ok) {
+    const data = (await r.json().catch(() => null)) as {
+      error?: unknown;
+      fields?: unknown;
+    } | null;
     const delay = Number(r.headers.get("Retry-After"));
     throw new ApiError(
-      data.error || "unavailable",
+      typeof data?.error === "string" && data.error
+        ? data.error
+        : "unavailable",
       r.status,
       Number.isInteger(delay) && delay > 0 ? delay : undefined,
-      Array.isArray(data.fields)
+      Array.isArray(data?.fields)
         ? data.fields
             .slice(0, 8)
             .filter((v): v is string => typeof v === "string")
         : [],
     );
   }
-  return data;
+  return (await r.json()) as T;
 }
 export function Brand({
   href = "/",
