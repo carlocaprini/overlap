@@ -76,6 +76,7 @@ export class Store {
         INSERT OR IGNORE INTO stat_capacity VALUES(1,0);
         CREATE TRIGGER IF NOT EXISTS stat_admitted AFTER INSERT ON stat_visits BEGIN UPDATE stat_capacity SET live=live+1 WHERE id=1; END;
         CREATE TRIGGER IF NOT EXISTS stat_forgotten AFTER DELETE ON stat_visits BEGIN UPDATE stat_capacity SET live=live-1 WHERE id=1; END;
+        CREATE INDEX IF NOT EXISTS stat_open_window ON stat_windows(start) WHERE end IS NULL;
         CREATE INDEX IF NOT EXISTS stat_expiry ON stat_visits(expires);
         CREATE INDEX IF NOT EXISTS stat_day ON stat_days(day,link);
         CREATE INDEX IF NOT EXISTS stat_active ON bookings(link,state) WHERE stat_owner=0 AND state IN ('confirmed','needs_review');

@@ -321,3 +321,50 @@ test("a rollback-era legacy export retains the ledger but cannot establish a mea
   assert.equal(report.links[0].confirmations, null);
   assert.deepEqual(report.days, []);
 });
+
+test("all measured time includes a historical local date ahead of the current host date", (t) => {
+  const { db, id } = fixture();
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-10T12:00Z"),
+  });
+  const setZone = (zone: string) => {
+    const { file, revision } = db.config();
+    file.host.profile.zone = zone;
+    file.host.statistics = true;
+    db.save(file, revision, "owner", "edit");
+  };
+  setZone("Pacific/Kiritimati");
+  recordVisit(
+    db,
+    id,
+    crypto.randomUUID(),
+    false,
+    db.config().file.host.profile.zone,
+    Date.now(),
+  );
+  t.mock.timers.tick(1000);
+  setZone("Pacific/Honolulu");
+  const all = statistics(db, "all", id);
+  assert.equal(all.from, null);
+  assert.equal(all.until, null);
+  assert.deepEqual(
+    all.days.map((d) => [d.day, d.visits]),
+    [["2026-12-11", 1]],
+  );
+  assert.equal(all.links[0].visits, 1);
+  const recent = statistics(db, "7", id);
+  assert.equal(recent.until, "2026-12-10");
+  assert.equal(recent.from, "2026-12-04");
+  assert.equal(recent.links[0].visits, 0);
+  assert.deepEqual(recent.days, []);
+  assert.match(
+    db
+      .rows<{ detail: string }>(
+        "EXPLAIN QUERY PLAN SELECT generation FROM stat_windows WHERE end IS NULL ORDER BY start DESC LIMIT 1",
+      )
+      .map((r) => r.detail)
+      .join(" "),
+    /stat_open_window/,
+  );
+});

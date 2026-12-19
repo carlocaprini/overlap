@@ -91,8 +91,8 @@ export function statistics(
     range === "all"
       ? "0000-01-01"
       : today.subtract({ days: Number(range) - 1 }).toString();
-  const until = today.toString();
-  const endDay = range === "all" ? "9999-12-31" : until;
+  const until = range === "all" ? null : today.toString();
+  const endDay = until ?? "9999-12-31";
   const windows = db.rows<{
     segment: number;
     start: number;
