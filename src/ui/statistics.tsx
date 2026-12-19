@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Command } from "./links";
 import type { State } from "./admin";
 import { translate } from "../domain/config";
@@ -28,6 +28,14 @@ export function LinkStatistics({
     [attempt, retry] = useState(0);
   const [data, setData] = useState<Report | null>(null),
     [failed, setFailed] = useState(false);
+  const dailyHeading = useRef<HTMLHeadingElement>(null);
+  const focusBreakdown = useRef(false);
+  useEffect(() => {
+    if (data && focusBreakdown.current && dailyHeading.current) {
+      focusBreakdown.current = false;
+      dailyHeading.current.focus();
+    }
+  }, [data]);
   const before = page.at(-1);
   useEffect(() => {
     const c = new AbortController();
@@ -72,6 +80,7 @@ export function LinkStatistics({
           <select
             value={range}
             onChange={(e) => {
+              focusBreakdown.current = false;
               setRange(e.target.value as Period);
               setPage([]);
             }}
@@ -85,6 +94,7 @@ export function LinkStatistics({
           <select
             value={link}
             onChange={(e) => {
+              focusBreakdown.current = false;
               setLink(e.target.value);
               setPage([]);
             }}
@@ -108,6 +118,12 @@ export function LinkStatistics({
       ) : (
         <>
           <p>
+            {data.from && data.until && (
+              <>
+                Reporting period: {data.from} through {data.until},
+                inclusive.{" "}
+              </>
+            )}
             Days follow the host timezone ({data.zone}) at the time of each
             event. Events in the period can come from different visits. Ratios
             can exceed 100%. A dash means no denominator or no measurement.
@@ -199,6 +215,7 @@ export function LinkStatistics({
                 {!link && (
                   <button
                     onClick={() => {
+                      focusBreakdown.current = true;
                       setLink(row.id);
                       setPage([]);
                     }}
@@ -215,7 +232,9 @@ export function LinkStatistics({
           )}
           {link && (
             <>
-              <h3>Daily breakdown</h3>
+              <h3 ref={dailyHeading} tabIndex={-1}>
+                Daily breakdown
+              </h3>
               {data.days.length ? (
                 <ul>
                   {data.days.map((d) => (
@@ -232,12 +251,22 @@ export function LinkStatistics({
                 <p>No measured events in this period.</p>
               )}
               {!!page.length && (
-                <button onClick={() => setPage((p) => p.slice(0, -1))}>
+                <button
+                  onClick={() => {
+                    focusBreakdown.current = true;
+                    setPage((p) => p.slice(0, -1));
+                  }}
+                >
                   Newer days
                 </button>
               )}{" "}
               {data.next && (
-                <button onClick={() => setPage((p) => [...p, data.next!])}>
+                <button
+                  onClick={() => {
+                    focusBreakdown.current = true;
+                    setPage((p) => [...p, data.next!]);
+                  }}
+                >
                   Older days
                 </button>
               )}

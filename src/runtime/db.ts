@@ -75,6 +75,7 @@ export class Store {
         .run(`CREATE TABLE IF NOT EXISTS stat_days(link TEXT NOT NULL,day TEXT NOT NULL,visits INTEGER NOT NULL CHECK(visits>=0),details INTEGER NOT NULL CHECK(details>=0),PRIMARY KEY(link,day)) STRICT;
         CREATE TABLE IF NOT EXISTS stat_windows(segment INTEGER PRIMARY KEY,link TEXT NOT NULL,start INTEGER NOT NULL,end INTEGER,zone TEXT NOT NULL,first_day TEXT NOT NULL,last_day TEXT,generation INTEGER NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS stat_visits(link TEXT NOT NULL,token TEXT NOT NULL,steps INTEGER NOT NULL CHECK(steps BETWEEN 1 AND 3),expires INTEGER NOT NULL,PRIMARY KEY(link,token)) STRICT;
+        CREATE TABLE IF NOT EXISTS booking_revisions(singleton INTEGER PRIMARY KEY CHECK(singleton=1),owner_revision INTEGER NOT NULL,booking_revision INTEGER NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS stat_capacity(id INTEGER PRIMARY KEY CHECK(id=1),live INTEGER NOT NULL CHECK(live BETWEEN 0 AND 4096)) STRICT;
         INSERT OR IGNORE INTO stat_capacity VALUES(1,0);
         CREATE TRIGGER IF NOT EXISTS stat_admitted AFTER INSERT ON stat_visits BEGIN UPDATE stat_capacity SET live=live+1 WHERE id=1; END;
@@ -292,13 +293,21 @@ export class Store {
     );
   }
   config() {
-    const row = this.one<{ revision: number; body: string }>(
-      "SELECT * FROM config WHERE singleton=1",
+    const row = this.one<{
+      revision: number;
+      bookingRevision: number;
+      body: string;
+    }>(
+      "SELECT c.body,c.revision,coalesce(r.booking_revision,c.revision) bookingRevision FROM config c LEFT JOIN booking_revisions r ON r.singleton=c.singleton AND r.owner_revision=c.revision WHERE c.singleton=1",
     )!;
     const file = JSON.parse(row.body) as Config;
     for (const link of file.links)
       link.config.meeting ??= { ...generatedMeeting };
-    return { revision: row.revision, file };
+    return {
+      revision: row.revision,
+      bookingRevision: row.bookingRevision,
+      file,
+    };
   }
   audit(
     actor: string,
@@ -473,6 +482,27 @@ export class Store {
         "UPDATE config SET body=?,revision=revision+1 WHERE singleton=1",
         JSON.stringify(file),
       );
+      // Consecutive statistics-only revisions describe the same bookable slots.
+      // Other saves and provider revision bumps invalidate the mapping by revision.
+      if (
+        action === "statistics_setting" ||
+        file.links.some(
+          (link, index) =>
+            link.statistics !== previous.file.links[index]?.statistics,
+        )
+      ) {
+        const bookingTerms = (config: Config) =>
+          canonical({
+            ...config,
+            links: config.links.map(({ id, config }) => ({ id, config })),
+          });
+        if (bookingTerms(file) === bookingTerms(previous.file))
+          this.run(
+            "INSERT OR REPLACE INTO booking_revisions VALUES(1,?,?)",
+            revision + 1,
+            previous.bookingRevision,
+          );
+      }
       this.audit(
         actor,
         action,

@@ -185,7 +185,7 @@ export class Ledger {
   }
   async available(id: string, range: Interval, moving?: string) {
     this.db.writable();
-    const { revision, file } = this.db.config(),
+    const { bookingRevision: revision, file } = this.db.config(),
       l = file.links.find((l) => l.id === id);
     check(l, "unavailable", 404);
     const b = moving ? this.booking(moving) : null;
@@ -226,7 +226,7 @@ export class Ledger {
       busy = await load;
     }
     check(
-      validCoverage() && this.db.config().revision === revision,
+      validCoverage() && this.db.config().bookingRevision === revision,
       "stale_revision",
       409,
     );
@@ -275,7 +275,7 @@ export class Ledger {
         );
         return true;
       }
-      const { revision, file } = this.db.config(),
+      const { revision, bookingRevision, file } = this.db.config(),
         l = file.links.find((l) => l.id === m.link);
       check(l, "unavailable", 404);
       const old = m.kind === "create" ? undefined : this.booking(id);
@@ -312,7 +312,11 @@ export class Ledger {
           }
         : l.config;
       if (m.kind === "create" || m.kind === "move") {
-        check(revision === m.revision, "stale_revision", 409);
+        check(
+          m.revision >= bookingRevision && m.revision <= revision,
+          "stale_revision",
+          409,
+        );
         check(file.host.calendars.destination, "unavailable", 503);
         check(m.start && m.start % MIN === 0, "invalid_start");
         target = m.start;
@@ -392,7 +396,7 @@ export class Ledger {
         actor,
         fp,
         target,
-        revision,
+        bookingRevision,
         Date.now() + 15000,
         Number(ownerVisit),
       );
@@ -555,10 +559,10 @@ export class Ledger {
               "booking_unavailable",
               503,
             );
-            const { file, revision } = this.db.config();
+            const { file, bookingRevision } = this.db.config();
             const l = file.links.find((l) => l.id === b.link)!;
             check(
-              revision === o.revision &&
+              bookingRevision === o.revision &&
                 o.target >= Date.now() + l.config.notice * MIN,
               "stale_revision",
               409,

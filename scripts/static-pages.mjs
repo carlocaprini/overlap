@@ -9,6 +9,7 @@ for (const [slug, title] of [
   ["install", "Installation"],
   ["limits", "Capacity and cost assumptions"],
   ["mcp", "Delegated MCP access"],
+  ["statistics", "Booking link statistics"],
 ]) {
   const otherGuide =
     slug === "install"
@@ -19,8 +20,11 @@ for (const [slug, title] of [
     '<main class="project-guide">' +
     marked.parse(readFileSync("docs/" + slug + ".md", "utf8"), {
       walkTokens(token) {
-        if (token.type === "link" && token.href === "mcp.md") {
-          token.href = "/guides/mcp/";
+        if (
+          token.type === "link" &&
+          ["mcp.md", "statistics.md"].includes(token.href)
+        ) {
+          token.href = "/guides/" + token.href.slice(0, -3) + "/";
         }
       },
     }) +

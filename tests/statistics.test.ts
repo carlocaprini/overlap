@@ -1,4 +1,7 @@
 import { test } from "node:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import { fixture, store } from "./support";
 import type { Store } from "../src/runtime/db";
@@ -372,38 +375,111 @@ test("all measured time includes a historical local date ahead of the current ho
   );
 });
 
-test("upgrading existing links starts independent windows once and survives restart", (t) => {
+test("upgrading a populated released ledger starts independent windows once across restarts", async (t) => {
   const at = Date.parse("2026-07-01T10:00Z");
-  t.mock.timers.enable({ apis: ["Date"], now: at });
-  const { db, id } = fixture();
-  const { file } = db.config();
+  t.mock.timers.enable({ apis: ["Date"], now: at - 86400000 });
+  const dir = mkdtempSync(join(tmpdir(), "overlap-upgrade-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "host.db");
+  const { db: seed, id, ledger, input } = fixture(path);
+  const oldBooking = await ledger.submit(input(), "guest", "session", ok);
+  assert.equal(oldBooking.phase, "done");
+  const { file } = seed.config();
   const other = crypto.randomUUID();
   file.links.push({
     id: other,
     config: { ...structuredClone(file.links[0].config), slug: "another" },
   });
-  // Released installations have existing link configurations and no measurement tables.
-  db.run("UPDATE config SET body=?", JSON.stringify(file));
-  db.run("DROP TABLE stat_windows");
-  db.migrate();
+  // Recreate the released schema on disk, keeping a verified booking and its operation.
+  seed.run("UPDATE config SET body=?", JSON.stringify(file));
+  seed.run(`DROP TABLE stat_windows; DROP TABLE stat_days; DROP TABLE stat_visits;
+    DROP TABLE stat_capacity; DROP TABLE booking_revisions;
+    DROP INDEX stat_active; DROP INDEX verified_create; DROP INDEX stat_confirmation_day; DROP INDEX stat_cancellation_day;
+    ALTER TABLE bookings DROP COLUMN stat_owner; ALTER TABLE bookings DROP COLUMN stat_confirmed;
+    ALTER TABLE bookings DROP COLUMN stat_cancelled; ALTER TABLE ops DROP COLUMN stat_owner;`);
+  t.mock.timers.tick(86400000);
+  let db = store(path);
   for (const key of [id, other])
     assert.equal(statistics(db, "all", key).firstMeasuredAt, at);
+  assert.deepEqual(
+    {
+      ...db.one<Record<string, number | string | null>>(
+        "SELECT stat_owner,stat_confirmed,stat_cancelled FROM bookings WHERE id=?",
+        oldBooking.id,
+      ),
+    },
+    { stat_owner: 0, stat_confirmed: null, stat_cancelled: null },
+  );
+  assert.equal(
+    db.one<{ stat_owner: number }>(
+      "SELECT stat_owner FROM ops WHERE id=?",
+      oldBooking.operation,
+    )?.stat_owner,
+    0,
+  );
   const oldGeneration = db.measurementGeneration(id);
   const otherGeneration = db.measurementGeneration(other);
   t.mock.timers.tick(1000);
   collecting(db, false);
-  db.migrate();
+  db = store(path);
   assert.equal(db.measurementGeneration(id), undefined);
   assert.equal(db.measurementGeneration(other), otherGeneration);
+  assert.equal(statistics(db, "all", id).links[0].active, 1);
+  assert.equal(statistics(db, "all", id).links[0].confirmations, 0);
   t.mock.timers.tick(8 * 86400000);
   const rows = statistics(db, "7").links;
   assert.equal(rows.find((l) => l.id === id)!.visits, null);
   assert.equal(rows.find((l) => l.id === other)!.visits, 0);
   collecting(db, true);
-  db.migrate();
+  db = store(path);
   assert.notEqual(db.measurementGeneration(id), oldGeneration);
   assert.equal(statistics(db, "all", id).windows.length, 2);
   assert.equal(statistics(db, "all", other).windows.length, 1);
+});
+
+test("statistics edits preserve guest slot revisions across selection, submission and calendar preflight", async () => {
+  const { db, id, ledger, provider, input } = fixture();
+  const initial = db.config();
+  const other = crypto.randomUUID();
+  initial.file.links.push({
+    id: other,
+    config: { ...structuredClone(initial.file.links[0].config), slug: "other" },
+  });
+  db.save(initial.file, initial.revision, "owner", "create_link");
+  const selected = { ...input(), link: other };
+  const getSlots = () =>
+    ledger.available(other, [selected.start!, selected.start! + 1]);
+  provider.beforeBusy = async () => collecting(db, false);
+  const slots = await getSlots();
+  assert.ok(slots.slots.includes(selected.start!));
+  assert.equal(slots.revision, selected.revision);
+  assert.throws(
+    () => db.save(db.config().file, selected.revision, "owner", "file_apply"),
+    /stale_revision/,
+  );
+  provider.beforeBusy = async () => {
+    const { file, revision } = db.config();
+    delete file.links.find((l) => l.id === id)!.statistics;
+    db.save(file, revision, "owner", "file_apply");
+  };
+  const booking = await ledger.submit(selected, "guest", "status", ok);
+  assert.equal(booking.phase, "done");
+  assert.equal(provider.writes, 1);
+  assert.equal(db.config().bookingRevision, selected.revision);
+  const { file, revision } = db.config();
+  file.host.paused = true;
+  file.links[0].statistics = false;
+  db.save(file, revision, "owner", "file_apply");
+  assert.equal(db.config().bookingRevision, revision + 1);
+  await assert.rejects(
+    ledger.submit(
+      { ...selected, request: crypto.randomUUID() },
+      "guest",
+      "status",
+      ok,
+    ),
+    /stale_revision/,
+  );
 });
 
 test("verified booking and cancellation respect each link's collection setting", async () => {
@@ -448,4 +524,32 @@ test("verified booking and cancellation respect each link's collection setting",
       link === id ? [0, 0, 0] : [1, 1, 0],
     );
   }
+});
+
+test("paused recovery on the statistics-aware ledger preserves a verified cancellation", async () => {
+  const { db, id, ledger, input } = fixture();
+  const booking = await ledger.submit(input(), "guest", "status", ok);
+  const { file, revision } = db.config();
+  file.host.paused = true;
+  db.save(file, revision, "owner", "pause");
+  const frozen = ledger.booking(booking.id)!;
+  await ledger.submit(
+    {
+      kind: "cancel",
+      booking: booking.id,
+      version: frozen.version,
+      link: id,
+      revision: db.config().revision,
+      request: crypto.randomUUID(),
+      confirmed: true,
+    },
+    "guest",
+    "status",
+    ok,
+  );
+  db.migrate();
+  const report = statistics(db, "all", id);
+  assert.equal(report.windows.length, 1);
+  assert.equal(report.links[0].cancellations, 1);
+  assert.equal(report.links[0].active, 0);
 });

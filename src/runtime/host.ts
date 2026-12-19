@@ -873,7 +873,7 @@ export class HostObject extends DurableObject<Env> {
         return json({
           state: "cancelled",
           csrf: s.csrf,
-          revision: this.db.config().revision,
+          revision: this.db.config().bookingRevision,
         });
       check(
         b &&
@@ -887,7 +887,7 @@ export class HostObject extends DurableObject<Env> {
         return json({
           ...(await this.ledger.view(b, true)),
           csrf: s.csrf,
-          revision: this.db.config().revision,
+          revision: this.db.config().bookingRevision,
         });
       if (!draft && get && p === "/manage/slots")
         return json(await this.range(b.link, url, b.id));
@@ -936,7 +936,7 @@ export class HostObject extends DurableObject<Env> {
     );
     if (!l && get && match[1] === "card") return fallbackCard();
     check(l, "unavailable", 404);
-    const { file, revision } = this.db.config(),
+    const { file, bookingRevision: revision } = this.db.config(),
       link = file.links.find((x) => x.id === l.id)?.config;
     if (!link?.enabled && get && match[1] === "card") return fallbackCard();
     check(

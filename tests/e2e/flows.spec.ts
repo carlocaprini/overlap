@@ -304,6 +304,41 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   await expect(
     ownerTab.getByRole("heading", { name: "Your details" }),
   ).toBeVisible();
+  for (const [locale, heading] of [
+    ["en", "Booking privacy"],
+    ["it", "Privacy delle prenotazioni"],
+  ]) {
+    await ownerTab.goto(share + "?lang=" + locale);
+    const privacy = ownerTab.getByRole("link", {
+      name: "Privacy",
+      exact: true,
+    });
+    await expect(privacy).toHaveCount(1);
+    await expect(privacy).toBeVisible();
+    for (
+      let i = 0;
+      i < 100 &&
+      !(await privacy.evaluate((el) => el === document.activeElement));
+      i++
+    )
+      await ownerTab.keyboard.press("Tab");
+    await expect(privacy).toBeFocused();
+    await ownerTab.keyboard.press("Enter");
+    await expect(
+      ownerTab.getByRole("heading", { name: heading }),
+    ).toBeVisible();
+    await expect(ownerTab.locator("html")).toHaveAttribute("lang", locale);
+  }
+  await ownerTab.goto("/guides/mcp/");
+  await ownerTab
+    .getByRole("link", { name: "booking link statistics", exact: true })
+    .click();
+  await expect(
+    ownerTab.getByRole("heading", {
+      name: "Booking link statistics",
+      exact: true,
+    }),
+  ).toBeVisible();
   await ownerTab.close();
   expect(await counts()).toMatchObject({ visits: 0, details: 0 });
   const { secret } = await post("token", {
@@ -650,15 +685,52 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
       exact: true,
     }),
   ).toHaveCount(1);
-  await page
-    .getByRole("button", {
-      name: "Daily breakdown for Design consultation (demo)",
-      exact: true,
-    })
-    .click();
+  const bounds = await (
+    await req.get("/api/v1/admin/statistics?period=7")
+  ).json();
   await expect(
-    page.getByRole("heading", { name: "Daily breakdown" }),
+    page.getByText(
+      "Reporting period: " +
+        bounds.from +
+        " through " +
+        bounds.until +
+        ", inclusive.",
+      { exact: false },
+    ),
   ).toBeVisible();
+  await page.getByLabel("Period", { exact: true }).selectOption("all");
+  // One extra report page exercises navigation without waiting for a month of live traffic.
+  const cursorRoute = "**/admin/statistics?*";
+  await page.route(cursorRoute, async (route) => {
+    const response = await route.fetch();
+    const report = await response.json();
+    if (new URL(route.request().url()).searchParams.has("id"))
+      report.next = new URL(route.request().url()).searchParams.has("before")
+        ? null
+        : "2026-01-01";
+    await route.fulfill({ response, json: report });
+  });
+  const breakdown = page.getByRole("button", {
+    name: "Daily breakdown for Design consultation (demo)",
+    exact: true,
+  });
+  await breakdown.focus();
+  await page.keyboard.press("Enter");
+  const heading = page.getByRole("heading", {
+    name: "Daily breakdown",
+    exact: true,
+  });
+  await expect(heading).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Older days" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Newer days" })).toBeVisible();
+  await expect(heading).toBeFocused();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Older days" })).toBeVisible();
+  await expect(heading).toBeFocused();
+  await page.unroute(cursorRoute);
 
   expect(
     (
