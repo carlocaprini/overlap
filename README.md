@@ -6,6 +6,7 @@
   <p>
     <a href="https://github.com/carlocaprini/overlap/releases"><img src="https://img.shields.io/github/v/release/carlocaprini/overlap" alt="Latest release"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4338CA" alt="License: MIT"></a>
+    [![M8ven Score](https://m8ven.ai/badge/mcp/carlocaprini-overlap-97q3x4?v=8a01863bc8b6bb6e7f4478e84d451291)](https://m8ven.ai/mcp/carlocaprini-overlap-97q3x4?s=readme)
   </p>
   <p><a href="https://overlap.carlocaprini.com/demo/">Try the demo</a> · <a href="#features">Features</a> · <a href="#self-host-overlap">Self-host</a> · <a href="#documentation">Documentation</a></p>
 </div>
