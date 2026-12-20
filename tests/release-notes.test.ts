@@ -62,3 +62,16 @@ test("preserves nested Markdown and comments, and stops at Setext headings", () 
     /Empty/,
   );
 });
+
+test("rejects unclosed fences after substantive nested content", () => {
+  for (const body of [
+    "- Substantive item\n\n  ```md\n  unfinished\n",
+    "> Substantive quote\n>\n> ```md\n> unfinished\n",
+    "- First item\n- Second item\n\n  ```md\n  unfinished\n",
+  ]) {
+    assert.throws(
+      () => extractReleaseNotes("## 1.2.0\n\n" + body, "1.2.0"),
+      /Unclosed/,
+    );
+  }
+});

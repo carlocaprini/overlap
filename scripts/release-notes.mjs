@@ -45,8 +45,11 @@ export function extractReleaseNotes(markdown, version) {
     )
       return false;
     if (token.type === "list")
-      return token.items.some((item) => item.tokens.some(substantive));
-    if (token.type === "blockquote") return token.tokens.some(substantive);
+      return token.items
+        .map((item) => item.tokens.map(substantive).some(Boolean))
+        .some(Boolean);
+    if (token.type === "blockquote")
+      return token.tokens.map(substantive).some(Boolean);
     if (token.type === "code") {
       const opening = token.raw.match(/^ {0,3}(`{3,}|~{3,})/);
       if (opening) {
