@@ -1,3 +1,5 @@
+import { deliveryStatus } from "../runtime/confirmation-store";
+import { hostEmail } from "../domain/email";
 import { meetingUrl, publicMeeting } from "../domain/meeting";
 import { z } from "zod";
 import {
@@ -31,8 +33,35 @@ interface Tool {
   scope: Scope;
   description: string;
   schema: z.ZodType;
+  annotations: ToolAnnotations;
   call: (input: unknown) => Promise<unknown>;
 }
+type ToolAnnotations = {
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint: boolean;
+  openWorldHint: boolean;
+};
+const readOnly: ToolAnnotations = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+};
+// Exact request replay is protected, but a new request can repeat a mutation.
+const change: ToolAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: false,
+};
+const create: ToolAnnotations = { ...change, destructiveHint: false };
+// Availability and health refresh can contact providers and update connection state.
+const providerRead: ToolAnnotations = {
+  ...change,
+  openWorldHint: true,
+};
+const cancellation: ToolAnnotations = { ...change, openWorldHint: true };
 const uuid = z.uuid(),
   revision = z.number().int().positive(),
   base = { revision, request: uuid },
@@ -77,6 +106,7 @@ export function catalog(
     name: string,
     scope: Scope,
     description: string,
+    annotations: ToolAnnotations,
     shape: S,
     fn: (v: z.output<z.ZodObject<S>>) => unknown,
   ) {
@@ -84,6 +114,7 @@ export function catalog(
     tools[name] = {
       scope,
       description,
+      annotations,
       schema,
       call: async (raw) => {
         actor.allow(scope);
@@ -119,14 +150,23 @@ export function catalog(
       const link = result.data as {
         config?: Config["links"][number]["config"];
       };
-      if (link.config?.meeting?.method !== "custom_url") return result;
+      if (
+        !link.config ||
+        (!link.config.confirmationEmail &&
+          link.config.meeting?.method !== "custom_url")
+      )
+        return result;
+      const config = { ...link.config };
+      delete config.confirmationEmail;
       return {
         ...result,
         data: {
           ...link,
           config: {
-            ...link.config,
-            meeting: publicMeeting(link.config.meeting),
+            ...config,
+            ...(config.meeting
+              ? { meeting: publicMeeting(config.meeting) }
+              : {}),
           },
         },
       };
@@ -173,6 +213,7 @@ export function catalog(
     "list_booking_links",
     "links:read",
     "List saved booking links.",
+    readOnly,
     page,
     (v) => {
       const { revision, file } = db.config();
@@ -186,6 +227,7 @@ export function catalog(
     "get_booking_link",
     "links:read",
     "Read complete saved link settings.",
+    readOnly,
     id,
     (v) => {
       const { revision, file } = db.config();
@@ -196,6 +238,7 @@ export function catalog(
     "create_booking_link",
     "links:write",
     "Create a link with explicit settings.",
+    create,
     { ...base, config: linkSchema },
     (v) => {
       // The pre-meeting schema fingerprinted the same default without this field.
@@ -214,12 +257,15 @@ export function catalog(
   add(
     "update_booking_link",
     "links:write",
-    "Patch link settings. Omitted properties retain their values.",
+    "Patch link settings. Omitted top-level fields retain their values. Supplying confirmationEmail replaces the entire email policy. To toggle sending and preserve translations, read the current policy with get_booking_link and send it back with enabled changed.",
+    change,
     { ...base, ...id, patch: mutateLink },
     (v) =>
       edit("edit_link", "links:write", v, (f) => {
         const l = link(f, v.id);
         const merged = mergePatch(l.config, v.patch) as typeof l.config;
+        if (v.patch.confirmationEmail)
+          merged.confirmationEmail = v.patch.confirmationEmail;
         if (merged.meeting.method === "google_meet")
           merged.meeting = {
             method: "google_meet",
@@ -233,6 +279,7 @@ export function catalog(
     "duplicate_booking_link",
     "links:write",
     "Copy settings to a new disabled invitation.",
+    create,
     { ...base, ...id },
     (v) =>
       edit("duplicate_link", "links:write", v, (f) => {
@@ -240,6 +287,11 @@ export function catalog(
           id: crypto.randomUUID(),
           config: { ...link(f, v.id).config, enabled: false, slug: null },
         };
+        if (l.config.confirmationEmail)
+          l.config.confirmationEmail = {
+            ...l.config.confirmationEmail,
+            enabled: false,
+          };
         f.links.push(l);
         return l;
       }),
@@ -248,6 +300,7 @@ export function catalog(
     "set_booking_link_status",
     "links:write",
     "Enable or disable new bookings.",
+    change,
     { ...base, ...id, enabled: z.boolean() },
     (v) =>
       edit("link_status", "links:write", v, (f) => {
@@ -259,6 +312,7 @@ export function catalog(
     "get_share_links",
     "links:read",
     "Read localized invitation URLs.",
+    readOnly,
     id,
     (v) => share(v.id),
   );
@@ -266,6 +320,7 @@ export function catalog(
     "get_link_preview",
     "links:read",
     "Preview localized public sharing settings.",
+    readOnly,
     { ...id, locale },
     (v) => {
       const { file, revision } = db.config(),
@@ -311,7 +366,8 @@ export function catalog(
   add(
     "get_availability",
     "availability:read",
-    "Read eligible UTC starts in a bounded interval.",
+    "Read eligible UTC starts in an interval of at most eight days; may check calendar providers and update connection state.",
+    providerRead,
     { ...id, from: z.number().int(), to: z.number().int() },
     async (v) => {
       check(v.to > v.from && v.to - v.from <= 8 * 86400000, "invalid_range");
@@ -329,6 +385,7 @@ export function catalog(
     "get_availability_policy",
     "availability:read",
     "Read host or link availability policy.",
+    readOnly,
     { id: uuid.optional() },
     (v) => {
       const { file, revision } = db.config();
@@ -343,6 +400,7 @@ export function catalog(
     "update_availability_policy",
     "availability:write",
     "Replace a host or link schedule and limits.",
+    change,
     { ...base, id: uuid.optional(), schedule },
     (v) =>
       edit("policy", "availability:write", v, (f) => {
@@ -359,6 +417,7 @@ export function catalog(
       name,
       "availability:write",
       "Change a dated availability exception.",
+      change,
       {
         ...base,
         id: uuid.optional(),
@@ -380,6 +439,7 @@ export function catalog(
     "set_booking_pause",
     "availability:write",
     "Confirm a host-wide pause or resume.",
+    change,
     { ...base, paused: z.boolean(), confirmed: z.literal(true) },
     (v) =>
       edit("pause", "availability:write", v, (f) => ({
@@ -390,10 +450,15 @@ export function catalog(
     "get_host_settings",
     "settings:read",
     "Read the host profile and retention policy.",
+    readOnly,
     {},
     () => {
       const { revision, file } = db.config();
-      return { revision, profile: file.host.profile };
+      return {
+        revision,
+        profile: file.host.profile,
+        confirmationEmail: file.host.confirmationEmail ?? { enabled: false },
+      };
     },
   );
   if (actor.id === "owner")
@@ -401,6 +466,7 @@ export function catalog(
       "set_statistics_collection",
       "settings:write",
       "Set local statistics collection for one booking link.",
+      change,
       { ...base, ...id, enabled: z.boolean() },
       (v) =>
         edit("statistics_setting", "settings:write", v, (f) => {
@@ -414,6 +480,7 @@ export function catalog(
     "get_link_statistics",
     "statistics:read",
     "Compare link statistics or read a link's daily event counts. Days follow the host timezone at collection; active is a current snapshot.",
+    readOnly,
     {
       period: period.default("7"),
       id: uuid.optional(),
@@ -425,19 +492,25 @@ export function catalog(
     "update_host_settings",
     "settings:write",
     "Update host settings.",
-    { ...base, profile: profile.partial() },
+    change,
+    {
+      ...base,
+      profile: profile.partial().optional(),
+      confirmationEmail: hostEmail.optional(),
+    },
     (v) =>
-      edit(
-        "profile",
-        "settings:write",
-        v,
-        (f) => (f.host.profile = { ...f.host.profile, ...v.profile }),
-      ),
+      edit("profile", "settings:write", v, (f) => {
+        check(v.profile || v.confirmationEmail, "empty_patch");
+        if (v.confirmationEmail) f.host.confirmationEmail = v.confirmationEmail;
+        if (v.profile) f.host.profile = { ...f.host.profile, ...v.profile };
+        return v.confirmationEmail ?? f.host.profile;
+      }),
   );
   add(
     "list_calendar_connections",
     "calendars:read",
     "List connected calendars and their selection.",
+    readOnly,
     {},
     () => {
       const { revision, file } = db.config();
@@ -452,6 +525,7 @@ export function catalog(
     "update_calendar_selection",
     "calendars:write",
     "Confirm a change to conflict calendars and destination.",
+    change,
     { ...base, calendars, confirmed: z.literal(true) },
     (v) =>
       edit(
@@ -464,7 +538,8 @@ export function catalog(
   add(
     "get_integration_health",
     "integrations:read",
-    "Read connection health and optionally check selected calendars.",
+    "Read connection health; refresh checks selected calendars, consumes a health budget and can update connection state.",
+    providerRead,
     { refresh: z.boolean().default(false) },
     async (v) => {
       if (v.refresh) {
@@ -500,6 +575,7 @@ export function catalog(
     version: b.version,
     start: b.start,
     duration: b.duration,
+    confirmationEmail: deliveryStatus(db, b.id),
     ...bookingContact(b),
     presentation: JSON.parse(b.snapshot),
     meet: b.meet,
@@ -518,6 +594,7 @@ export function catalog(
     "list_bookings",
     "bookings:read",
     "List bookings with bounded pagination.",
+    readOnly,
     {
       ...page,
       history: z.boolean().default(false),
@@ -537,15 +614,23 @@ export function catalog(
         )
         .map(dto),
   );
-  add("get_booking", "bookings:read", "Read an Overlap booking.", id, (v) => {
-    const b = ledger.booking(v.id);
-    check(b, "unknown_booking", 404);
-    return dto(b);
-  });
+  add(
+    "get_booking",
+    "bookings:read",
+    "Read an Overlap booking.",
+    readOnly,
+    id,
+    (v) => {
+      const b = ledger.booking(v.id);
+      check(b, "unknown_booking", 404);
+      return dto(b);
+    },
+  );
   add(
     "cancel_booking",
     "bookings:cancel",
-    "Cancel a booking after explicit confirmation.",
+    "Request cancellation after explicit confirmation. Provider completion can be pending or uncertain; check the cancellation status using the same request UUID.",
+    cancellation,
     { ...id, request: uuid, version: revision, confirmed: z.literal(true) },
     async (v) => {
       const b = ledger.booking(v.id);
@@ -570,6 +655,7 @@ export function catalog(
     "get_cancellation_status",
     "bookings:cancel",
     "Read only your own cancellation outcome.",
+    readOnly,
     { request: uuid },
     (v) => {
       const op = ledger.operation(v.request);

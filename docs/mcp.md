@@ -42,6 +42,12 @@ Start with an existing Overlap installation and access to its Control Center. Th
 
 **Verified client.** Codex CLI 0.172.0 with a clean configuration initialized, discovered the four read tools and called `list_booking_links` against a synthetic local Worker over loopback HTTP using the bearer environment variable. The first call returned an empty list. After the owner created a synthetic invitation, the same call returned its saved settings. The Control Center showed the grant’s last use, and the revoked token received HTTP 401. The repository also tests Streamable HTTP with the official TypeScript SDK (`@modelcontextprotocol/sdk` 1.32.2) against a local Worker. Hosted HTTPS connectivity with the intended remote client remains a release check. Overlap accepts owner-issued bearer tokens. An OAuth-discovery-only client cannot complete this connection flow.
 
+## Verify locally
+
+Run `npm ci`, install the pinned Playwright Chromium headless shell, then start `npm run dev`. The local Worker uses isolated synthetic state and writes its generated owner password to a private local file; see [local development](https://github.com/carlocaprini/overlap#try-it-locally) for setup. Use the walkthrough above with `http://127.0.0.1:8787/mcp`, issue a synthetic `links:read` grant, initialize the client, inspect its four tools, call `list_booking_links`, and revoke the grant. A subsequent call with the revoked grant must fail. Do not copy the password or token into evidence. The automated end-to-end coverage in `tests/e2e/access.spec.ts` exercises scoped discovery, calls and revocation on synthetic Workers; `npm run check` includes it. These local checks do not establish hosted connectivity or provider behavior; those remain separate validation.
+
+`OVERLAP_TEST_PASSWORD` is used by Playwright and local synthetic test/fixture scripts to supply the temporary owner login password. The regular `npm run dev` generates its own password; the production Worker does not read this variable. It is not an MCP server credential or a prerequisite for connecting an MCP client. The test configuration generates a random value when one is not supplied. Never publish its value.
+
 ## Everyday tasks
 
 Issue a grant with the listed permissions for each task. Use its secret in the client environment and start a fresh session to discover the available tools.
@@ -58,24 +64,64 @@ Issue a grant with the listed permissions for each task. Use its secret in the c
 
 **Ask** “Duplicate this invitation, set it to 60 minutes and leave it disabled.” Grant `links:read` and `links:write`. Identify the source with `list_booking_links` and pass its ID and the current revision to `duplicate_booking_link`. The copy starts disabled. Pass the copy’s returned `data.id` and the returned revision to `update_booking_link` with `patch: {"duration": 60}`. Use a fresh request UUID for each operation. In **Control Center → Links**, open the copy marked **60 minutes · Disabled** to verify its settings before deciding whether to enable it.
 
+## Tool inventory
+
+The catalog in `src/mcp/tools.ts` defines the descriptions, required scopes and annotations; `src/mcp/transport.ts` filters that catalog for the grant and constructs `tools/list`. The inventory lists every delegated MCP tool; a grant discovers only its authorized subset. The owner-only `set_statistics_collection` catalog entry is used by the private owner interface, not delegated MCP grants. The catalog uses an internal registration helper, so looking only for SDK registration calls does not find its tools. We have not established why a particular external scanner missed them.
+
+Effects summarize MCP hints, not authorization. `write` includes operations that may update integration state even when their purpose is reading. `external` means a call can interact with a calendar provider; `local` describes tool effects, not the network connection to this server. These are conservative across all inputs. Configuration changes require a current revision and a request UUID; replaying the identical request safely recovers its result, but that does not make a new operation inherently idempotent.
+
+<!-- mcp-inventory:start -->
+
+- `cancel_booking` (`bookings:cancel`): Request cancellation after explicit confirmation. Provider completion can be pending or uncertain; check the cancellation status using the same request UUID. Hints: write; destructive; not inherently idempotent; external.
+- `create_booking_link` (`links:write`): Create a link with explicit settings. Hints: write; non-destructive; not inherently idempotent; local.
+- `duplicate_booking_link` (`links:write`): Copy settings to a new disabled invitation. Hints: write; non-destructive; not inherently idempotent; local.
+- `get_availability` (`availability:read`): Read eligible UTC starts in an interval of at most eight days; may check calendar providers and update connection state. Hints: write; destructive; not inherently idempotent; external.
+- `get_availability_policy` (`availability:read`): Read host or link availability policy. Hints: read; non-destructive; idempotent; local.
+- `get_booking` (`bookings:read`): Read an Overlap booking. Hints: read; non-destructive; idempotent; local.
+- `get_booking_link` (`links:read`): Read complete saved link settings. Hints: read; non-destructive; idempotent; local.
+- `get_cancellation_status` (`bookings:cancel`): Read only your own cancellation outcome. Hints: read; non-destructive; idempotent; local.
+- `get_host_settings` (`settings:read`): Read the host profile and retention policy. Hints: read; non-destructive; idempotent; local.
+- `get_integration_health` (`integrations:read`): Read connection health; refresh checks selected calendars, consumes a health budget and can update connection state. Hints: write; destructive; not inherently idempotent; external.
+- `get_link_preview` (`links:read`): Preview localized public sharing settings. Hints: read; non-destructive; idempotent; local.
+- `get_link_statistics` (`statistics:read`): Compare link statistics or read a link's daily event counts. Days follow the host timezone at collection; active is a current snapshot. Hints: read; non-destructive; idempotent; local.
+- `get_share_links` (`links:read`): Read localized invitation URLs. Hints: read; non-destructive; idempotent; local.
+- `list_booking_links` (`links:read`): List saved booking links. Hints: read; non-destructive; idempotent; local.
+- `list_bookings` (`bookings:read`): List bookings with bounded pagination. Hints: read; non-destructive; idempotent; local.
+- `list_calendar_connections` (`calendars:read`): List connected calendars and their selection. Hints: read; non-destructive; idempotent; local.
+- `remove_availability_override` (`availability:write`): Change a dated availability exception. Hints: write; destructive; not inherently idempotent; local.
+- `set_availability_override` (`availability:write`): Change a dated availability exception. Hints: write; destructive; not inherently idempotent; local.
+- `set_booking_link_status` (`links:write`): Enable or disable new bookings. Hints: write; destructive; not inherently idempotent; local.
+- `set_booking_pause` (`availability:write`): Confirm a host-wide pause or resume. Hints: write; destructive; not inherently idempotent; local.
+- `update_availability_policy` (`availability:write`): Replace a host or link schedule and limits. Hints: write; destructive; not inherently idempotent; local.
+- `update_booking_link` (`links:write`): Patch link settings. Omitted top-level fields retain their values. Supplying confirmationEmail replaces the entire email policy. To toggle sending and preserve translations, read the current policy with get_booking_link and send it back with enabled changed. Hints: write; destructive; not inherently idempotent; local.
+- `update_calendar_selection` (`calendars:write`): Confirm a change to conflict calendars and destination. Hints: write; destructive; not inherently idempotent; local.
+- `update_host_settings` (`settings:write`): Update host settings. Hints: write; destructive; not inherently idempotent; local.
+
+<!-- mcp-inventory:end -->
+
+
+The local inventory test compares this inventory to scoped `tools/list` responses. Annotations are advisory and do not enforce permissions; the server checks the grant separately for discovery and every call.
+
 ## Permissions and token management
 
-| Scope | Permitted tools |
-| --- | --- |
-| links:read | List and read complete link settings, sharing URLs and localized preview. |
-| links:write | Create, patch, duplicate and enable/disable links, including all link-specific availability and presentation fields. |
-| availability:read | Read availability or host/link scheduling policy. |
-| availability:write | Change a host/link schedule or dated exception, pause or resume booking. |
-| bookings:read | List Overlap appointments and read an individual appointment with contact details. |
-| bookings:cancel | Request a cancellation and query the initiating token's cancellation outcome. |
-| integrations:read | Read sanitized health, or explicitly refresh selected calendars within the health budget. |
-| calendars:read | Read calendar labels, opaque selection IDs and roles. |
-| calendars:write | Change conflict selections and owned destination with confirmation. |
-| settings:read, settings:write | Read or change profile, default language, timezone and guest retention. |
+| Scope                         | Permitted tools                                                                                                      |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| links:read                    | List and read complete link settings, sharing URLs and localized preview.                                            |
+| links:write                   | Create, patch, duplicate and enable/disable links, including all link-specific availability and presentation fields. |
+| availability:read             | Read availability or host/link scheduling policy.                                                                    |
+| availability:write            | Change a host/link schedule or dated exception, pause or resume booking.                                             |
+| bookings:read                 | List Overlap appointments and read an individual appointment with contact details.                                   |
+| bookings:cancel               | Request a cancellation and query the initiating token's cancellation outcome.                                        |
+| integrations:read             | Read sanitized health, or explicitly refresh selected calendars within the health budget.                            |
+| calendars:read                | Read calendar labels, opaque selection IDs and roles.                                                                |
+| calendars:write               | Change conflict selections and owned destination with confirmation.                                                  |
+| settings:read, settings:write | Read or change profile, default language, timezone and guest retention.                                              |
 
 Read and write scopes are independent. In **Agent access**, **Rotate** replaces the secret and revokes the previous grant. Update the client environment and restart the client. **Revoke** immediately ends the grant’s authority for new work. Overlap continues to reconcile operations with an already recorded external write intent.
 
 The built-in server requires no paid MCP platform. Only the owner can connect providers, enter secrets, issue or revoke grants, inspect audit history and request forced recovery. In **Activity**, the owner can inspect actions and outcomes. Token secrets, guest details and raw tool arguments stay out of the log. Treat guest and calendar text as data. Confirm consequential changes with the owner.
+
+`get_host_settings` and `update_host_settings` expose `confirmationEmail` with `settings:read` and `settings:write`. Link tools accept the optional per-link `confirmationEmail` with `links:read` and `links:write`. When supplied in a patch, that field replaces the link’s entire email policy, so removing a language override restores inheritance. Booking reads include a sanitized delivery state, reason and revision. The Control Center owner session performs Gmail authorization, disconnect, test and resend.
 
 ## Protocol and troubleshooting
 
@@ -85,7 +131,7 @@ Overlap accepts MCP requests at the origin-root `/mcp`. For protocol versions fr
 - **Stale edit.** If a write returns `stale_revision`, read the current settings and revision (for a link, use `get_booking_link`). Compare the saved values with the intended change. If the change still applies, submit the revised edit with the current revision and a new request UUID.
 - **Lost write response.** If the outcome is unknown, replay the identical tool call with the original grant, request UUID, revision and payload. The saved result identifies the operation that already succeeded. Changing the payload while reusing its UUID causes a conflict.
 
-Link patches recursively preserve omitted properties. Arrays replace whole lists. Null clears nullable fields, including inherited weekly windows and unlimited caps. Unknown properties are invalid. The same link fields are serializable through the versioned config export and import.
+Link patches recursively preserve omitted properties except inside a supplied `confirmationEmail` policy. To disable sending and keep translations, read the current link with `get_booking_link` and construct the patch as `{ confirmationEmail: { ...link.config.confirmationEmail, enabled: false } }`. Submit it with the revision from that read and a fresh request UUID. Omitting a language from the replacement policy restores inheritance for that language. Arrays replace whole lists. Null clears nullable fields, including inherited weekly windows and unlimited caps. Unknown properties are invalid. The same link fields are serializable through the versioned config export and import.
 
 `get_link_preview` returns the saved locale’s effective metadata and an `asset` object with its URL, media type, dimensions and alternative text. Personalized artwork is a bounded PNG data URL in the authenticated response, including for a disabled draft. Turning off personalized sharing selects the installation’s generic project image. Previewing a draft leaves its public URL disabled.
 

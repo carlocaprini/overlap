@@ -26,6 +26,7 @@ Scheduling a meeting should be simple for the guest and leave the host in contro
 - **Availability.** Set weekly hours and date exceptions, minimum notice, booking horizon, start interval and buffers. An invitation can inherit or restrict your general hours. Set daily and weekly limits by meeting count or minutes.
 - **Calendars.** Connect one Google account and, optionally, one iCloud account for read-only availability. Choose which calendars to check for conflicts. New appointments go to one owned Google calendar.
 - **Guest booking.** Guests see times in their chosen time zone, book without an account and can reschedule or cancel through their management link. A confirmed appointment can be downloaded as a calendar file.
+- **Confirmations.** Hosts can optionally send localized booking confirmations from a connected Gmail account, enabled in Notifications and per booking link. Calendar invitations continue independently. Gmail authorization and delivery have been tested with simulated providers; live account behavior has not yet been verified. See [setup](docs/install.md#optional-gmail-confirmations) and [templates](docs/configuration.md#booking-confirmation-email).
 - **Link statistics.** Review visits, visits reaching the details step, verified confirmations and cancellations. Statistics stay in the installation and are enabled by default for new and upgraded links. The owner can turn collection off per link. Visits are not unique people. Activity under a signed-in owner session is excluded, while activity without that session can count. See [booking link statistics](docs/statistics.md).
 - **Agent access.** Use the built-in Model Context Protocol (MCP) server to manage invitations and availability or consult bookings, within the permissions granted by the owner. See [MCP tools and permissions](docs/mcp.md) for client and authentication requirements.
 
@@ -73,7 +74,7 @@ To try the booking flow, open **Calendars**, connect the synthetic calendar, sel
 
 ### Self-host Overlap
 
-Each installation serves one host. A live installation requires Cloudflare Workers with SQLite Durable Objects, an operator-provisioned password verifier, Turnstile keys and a Google OAuth client. iCloud is optional. Account requirements and plan limits apply.
+Each installation serves one host. A live installation requires Cloudflare Workers with SQLite Durable Objects, an operator-provisioned password verifier, Turnstile keys and a Google OAuth client. iCloud is optional. Account requirements and plan limits apply. Operators can validate their installation with dedicated test accounts before accepting guests.
 
 Read the [installation guide](docs/install.md) for provider setup and the [capacity and cost notes](docs/limits.md) for limits and assumptions. Local synthetic tests do not establish live provider behavior or deployment capacity.
 

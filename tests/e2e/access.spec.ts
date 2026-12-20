@@ -2,7 +2,7 @@ import { test, expect, type Route, type Page } from "@playwright/test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { scopes, type Scope } from "../../src/domain/scopes";
-const origin = "http://127.0.0.1:8791";
+const origin = `http://127.0.0.1:${Number(process.env.OVERLAP_TEST_PORT_BASE || 8791)}`;
 test("owner bootstrap, CSRF, all independent token scopes, rotation and revocation", async ({
   request,
   playwright,
@@ -66,6 +66,30 @@ test("owner bootstrap, CSRF, all independent token scopes, rotation and revocati
     });
     const descriptors = (await client.listTools()).tools;
     const names = descriptors.map((t) => t.name);
+    const hints = Object.fromEntries(
+      descriptors.map((tool) => [tool.name, tool.annotations]),
+    );
+    const expectedHints = {
+      "links:read": ["list_booking_links", true, false, true, false],
+      "links:write": ["create_booking_link", false, false, false, false],
+      "bookings:cancel": ["cancel_booking", false, true, false, true],
+      "integrations:read": [
+        "get_integration_health",
+        false,
+        true,
+        false,
+        true,
+      ],
+      "availability:read": ["get_availability", false, true, false, true],
+    } as const;
+    const expected = expectedHints[scope as keyof typeof expectedHints];
+    if (expected)
+      expect(hints[expected[0]]).toMatchObject({
+        readOnlyHint: expected[1],
+        destructiveHint: expected[2],
+        idempotentHint: expected[3],
+        openWorldHint: expected[4],
+      });
     expect(descriptors.every((d) => d.outputSchema?.type === "object")).toBe(
       true,
     );
@@ -181,6 +205,9 @@ test("owner bootstrap, CSRF, all independent token scopes, rotation and revocati
         ).status(),
       ).toBe(200);
     await expect(client.listTools()).rejects.toThrow();
+    await expect(
+      client.callTool({ name: role[scope], arguments: {} }),
+    ).rejects.toThrow();
     await client.close();
   }
   const fresh = await playwright.request.newContext({ baseURL: origin });
