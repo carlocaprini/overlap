@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { week } from "../domain/config";
 import { api, ApiError } from "./common";
 import type { State } from "./admin";
@@ -61,6 +61,8 @@ export function WeeklyWorkspace({
   const [draft, setDraft] = useState(() => snapshot(state));
   const [request, setRequest] = useState<Request | null>(null);
   const [busy, setBusy] = useState(false);
+  const [csrf, setCsrf] = useState(state.csrf);
+  const [signInNeeded, setSignInNeeded] = useState(false);
   const lock = useRef(false);
   const [notice, setNotice] = useState("");
   const [current, setCurrent] = useState<State | null>(null);
@@ -93,27 +95,35 @@ export function WeeklyWorkspace({
   }, [dirty, pendingEditor, request, onDirty, onUncertain]);
   async function readCurrent() {
     const next = await api<State>("/admin/state");
-    if (!Number.isSafeInteger(next.revision) || next.revision < 1)
+    if (
+      !Number.isSafeInteger(next.revision) ||
+      next.revision < 1 ||
+      typeof next.csrf !== "string" ||
+      !next.csrf
+    )
       throw new Error("Unverifiable current revision");
+    setCsrf(next.csrf);
     setCurrent(next);
     return next;
   }
-  async function send(intent: Request) {
+  async function send(intent: Request, retry = false) {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
     setNotice("Saving weekly hours…");
+    let acknowledged = false;
     try {
       const result = await api<{ revision: number }>(
         "/admin/weekly",
         intent,
-        state.csrf,
+        csrf,
       );
       if (
         !Number.isSafeInteger(result.revision) ||
         result.revision !== intent.revision + 1
       )
         throw new Error("Unverifiable weekly save receipt");
+      acknowledged = true;
       const latest = await readCurrent();
       const actual = snapshot(latest);
       const matches =
@@ -131,10 +141,23 @@ export function WeeklyWorkspace({
       setBaseRevision(latest.revision);
       setCurrent(null);
       setRequest(null);
+      setSignInNeeded(false);
       accept(latest);
       setNotice("Weekly changes saved and verified.");
     } catch (error) {
-      if (error instanceof ApiError && error.code === "stale_revision") {
+      if (
+        error instanceof ApiError &&
+        (error.status === 401 || error.status === 403)
+      ) {
+        setSignInNeeded(true);
+        setNotice(
+          "Sign in again to reconcile this request. Your draft is retained.",
+        );
+      } else if (
+        !acknowledged &&
+        error instanceof ApiError &&
+        error.code === "stale_revision"
+      ) {
         setRequest(null);
         setNeedsReload(true);
         try {
@@ -143,12 +166,16 @@ export function WeeklyWorkspace({
           setNotice(
             "Configuration changed elsewhere. Compare current hours before reapplying your draft.",
           );
-        } catch {
+        } catch (readError) {
+          if (readError instanceof ApiError && readError.status === 401)
+            setSignInNeeded(true);
           setNotice(
             "Configuration changed elsewhere. Reload the current revision before reapplying.",
           );
         }
       } else if (
+        !acknowledged &&
+        !retry &&
         error instanceof ApiError &&
         error.status >= 400 &&
         error.status < 500
@@ -159,9 +186,40 @@ export function WeeklyWorkspace({
         );
       } else {
         setNotice(
-          "The result is uncertain. Retry the same request to reconcile it; your draft is retained.",
+          acknowledged
+            ? "The save was acknowledged, but verification is unresolved. Retry the same request; your draft is retained."
+            : "The result is uncertain. Retry the same request to reconcile it; your draft is retained.",
         );
       }
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  }
+  async function signIn(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (lock.current) return;
+    const form = event.currentTarget;
+    const password = new FormData(form).get("password");
+    if (typeof password !== "string") return;
+    lock.current = true;
+    setBusy(true);
+    try {
+      const session = await api<{ csrf: string }>("/login", { password });
+      if (typeof session.csrf !== "string" || !session.csrf)
+        throw new Error("Unverifiable session");
+      setCsrf(session.csrf);
+      setSignInNeeded(false);
+      form.reset();
+      setNotice(
+        request
+          ? "Signed in. Retry the same request to reconcile."
+          : "Signed in. Reload the current revision to compare your draft.",
+      );
+    } catch {
+      setNotice(
+        "Could not sign in. Try again; your draft is retained.",
+      );
     } finally {
       lock.current = false;
       setBusy(false);
@@ -193,6 +251,13 @@ export function WeeklyWorkspace({
   }
   function reapply() {
     if (!current) return;
+    if (
+      request &&
+      !confirm(
+        "The previous request's outcome is unresolved. Reapply your draft against the current revision as a new action?",
+      )
+    )
+      return;
     const latest = snapshot(current);
     const next: WeeklyDraft = {
       host: same(base.host, draft.host) ? latest.host : draft.host,
@@ -206,6 +271,7 @@ export function WeeklyWorkspace({
     setDraft(next);
     accept(current);
     setCurrent(null);
+    setRequest(null);
     setNotice(
       "Draft reapplied to the current revision. Review the changes, then save again.",
     );
@@ -235,9 +301,50 @@ export function WeeklyWorkspace({
       <p role="status" aria-live="polite">
         {notice}
       </p>
+      {signInNeeded && (
+        <form onSubmit={(event) => void signIn(event)}>
+          <label>
+            Owner password{" "}
+            <input
+              type="password"
+              name="password"
+              autoComplete="current-password"
+              required
+            />
+          </label>
+          <button type="submit" disabled={busy}>
+            Sign in again
+          </button>
+        </form>
+      )}
       {dirty && <p>Unsaved changes: {changed.join(", ")}</p>}
       {pendingEditor && (
         <p>Apply the interval editor changes before saving, or discard them.</p>
+      )}
+      {request && !current && !signInNeeded && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true);
+            void readCurrent()
+              .then(() =>
+                setNotice(
+                  "The request outcome is unresolved. Compare the current hours with your draft; matching values alone do not prove this request committed.",
+                ),
+              )
+              .catch((error: unknown) => {
+                if (error instanceof ApiError && error.status === 401)
+                  setSignInNeeded(true);
+                setNotice(
+                  "Could not load the current revision. Your draft and request are retained.",
+                );
+              })
+              .finally(() => setBusy(false));
+          }}
+        >
+          Compare current revision
+        </button>
       )}
       {needsReload && (
         <button
@@ -252,9 +359,11 @@ export function WeeklyWorkspace({
                   "Compare current hours before reapplying your draft.",
                 );
               })
-              .catch(() =>
-                setNotice("Could not load the current revision. Try again."),
-              )
+              .catch((error: unknown) => {
+                if (error instanceof ApiError && error.status === 401)
+                  setSignInNeeded(true);
+                setNotice("Could not load the current revision. Try again.");
+              })
               .finally(() => setBusy(false));
           }}
         >
@@ -302,8 +411,8 @@ export function WeeklyWorkspace({
         {request ? (
           <button
             type="button"
-            disabled={busy}
-            onClick={() => void send(request)}
+            disabled={busy || signInNeeded}
+            onClick={() => void send(request, true)}
           >
             Retry same request
           </button>

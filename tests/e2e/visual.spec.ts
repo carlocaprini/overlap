@@ -330,6 +330,98 @@ test("weekly overview can show and select an inherited layer among 128 links", a
   ).toBeVisible();
 });
 
+for (const failure of ["verification", "replay"] as const) {
+  test(`weekly ${failure} authorization failure keeps the original intent until reconciliation`, async ({
+    page,
+  }) => {
+    const { host } = emptyConfig();
+    const state = {
+      host,
+      links: [],
+      health: [],
+      csrf: "test",
+      revision: 1,
+      usage: { day: null, week: null },
+      agenda: {
+        asOf: 1,
+        until: 2,
+        today: [],
+        next: null,
+        review: 0,
+        firstReview: null,
+      },
+      upcoming: [],
+      recoveryCount: 0,
+      recovery: [],
+    };
+    const attempts: unknown[] = [];
+    const csrfHeaders: (string | undefined)[] = [];
+    let denyState = false;
+    await page.route("**/api/v1/login", (route) =>
+      route.fulfill({ json: { csrf: "renewed" } }),
+    );
+    await page.route("**/api/v1/admin/state*", (route) =>
+      denyState
+        ? route.fulfill({ status: 401, json: { error: "unauthorized" } })
+        : route.fulfill({ json: state }),
+    );
+    await page.route("**/api/v1/admin/weekly", async (route) => {
+      const body = route.request().postDataJSON();
+      attempts.push(body);
+      csrfHeaders.push(route.request().headers()["x-csrf"]);
+      if (attempts.length === 1) {
+        state.host.schedule.weekly = body.host;
+        state.revision = 2;
+        if (failure === "verification") {
+          denyState = true;
+          return route.fulfill({ json: { revision: 2, changed: true } });
+        }
+        return route.abort("failed");
+      }
+      if (failure === "replay" && attempts.length === 2)
+        return route.fulfill({ status: 401, json: { error: "unauthorized" } });
+      return route.fulfill({ json: { revision: 2, changed: true } });
+    });
+    await page.goto("/admin");
+    await page.getByRole("button", { name: "Weekly overview" }).click();
+    await page.getByLabel("Start time").fill("09:10");
+    await page.getByLabel("End time").fill("10:10");
+    await page.getByRole("button", { name: "Create interval" }).click();
+    await page.getByRole("button", { name: "Save changes" }).click();
+    if (failure === "replay") {
+      await expect(
+        page.getByText(/uncertain|unverified/i).first(),
+      ).toBeVisible();
+      await page.getByRole("button", { name: "Retry same request" }).click();
+    }
+    await expect(
+      page.getByText("Sign in again to reconcile this request."),
+    ).toBeVisible();
+    await expect(page.getByText(/weekly changes were not saved/i)).toHaveCount(
+      0,
+    );
+    await expect(
+      page.getByRole("button", { name: /Host 09:10–10:10/ }).first(),
+    ).toBeVisible();
+    denyState = false;
+    await page.getByLabel("Owner password").fill("synthetic-password");
+    await page.getByRole("button", { name: "Sign in again" }).click();
+    await expect(
+      page.getByText("Signed in. Retry the same request to reconcile."),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Retry same request" }).click();
+    await expect(
+      page.getByText("Weekly changes saved and verified."),
+    ).toBeVisible();
+    expect(
+      attempts.every(
+        (attempt) => JSON.stringify(attempt) === JSON.stringify(attempts[0]),
+      ),
+    ).toBe(true);
+    expect(csrfHeaders.at(-1)).toBe("renewed");
+  });
+}
+
 test("weekly lost response replays the same request without claiming overwritten hours", async ({
   page,
 }) => {
@@ -442,6 +534,143 @@ test("weekly request lost before write retries without creating a second intent"
     page.getByText("Weekly changes saved and verified."),
   ).toBeVisible();
   expect(attempts[1]).toEqual(attempts[0]);
+});
+
+test("weekly lost request reconciles a later revision before a fresh save", async ({
+  page,
+}) => {
+  const { host } = emptyConfig();
+  const state = {
+    host,
+    links: [],
+    health: [],
+    csrf: "test",
+    revision: 1,
+    usage: { day: null, week: null },
+    agenda: {
+      asOf: 1,
+      until: 2,
+      today: [],
+      next: null,
+      review: 0,
+      firstReview: null,
+    },
+    upcoming: [],
+    recoveryCount: 0,
+    recovery: [],
+  };
+  const attempts: {
+    revision: number;
+    request: string;
+    host: typeof host.schedule.weekly;
+  }[] = [];
+  await page.route("**/api/v1/admin/state*", (route) =>
+    route.fulfill({ json: state }),
+  );
+  await page.route("**/api/v1/admin/weekly", async (route) => {
+    const body = route.request().postDataJSON();
+    attempts.push(body);
+    if (attempts.length === 1) {
+      state.host.schedule.weekly = [[[780, 840]], [], [], [], [], [], []];
+      state.revision = 2;
+      return route.abort("failed");
+    }
+    if (attempts.length === 2)
+      return route.fulfill({ status: 409, json: { error: "stale_revision" } });
+    state.host.schedule.weekly = body.host;
+    state.revision = 3;
+    return route.fulfill({ json: { revision: 3, changed: true } });
+  });
+  await page.goto("/admin");
+  await page.getByRole("button", { name: "Weekly overview" }).click();
+  await page.getByLabel("Start time").fill("09:10");
+  await page.getByLabel("End time").fill("10:10");
+  await page.getByRole("button", { name: "Create interval" }).click();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByText(/result is uncertain/)).toBeVisible();
+  await page.getByRole("button", { name: "Retry same request" }).click();
+  await expect(page.getByText(/Configuration changed elsewhere/)).toBeVisible();
+  expect(attempts[1]).toEqual(attempts[0]);
+  await expect(
+    page.getByText("Weekly changes saved and verified."),
+  ).toHaveCount(0);
+  await page
+    .getByRole("button", { name: /Reapply my changed schedules/ })
+    .click();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(
+    page.getByText("Weekly changes saved and verified."),
+  ).toBeVisible();
+  expect(attempts[2].revision).toBe(2);
+  expect(attempts[2].request).not.toBe(attempts[0].request);
+});
+
+test("an unresolved weekly request can be compared before an explicit new save", async ({
+  page,
+}) => {
+  const { host } = emptyConfig();
+  const state = {
+    host,
+    links: [],
+    health: [],
+    csrf: "test",
+    revision: 1,
+    usage: { day: null, week: null },
+    agenda: {
+      asOf: 1,
+      until: 2,
+      today: [],
+      next: null,
+      review: 0,
+      firstReview: null,
+    },
+    upcoming: [],
+    recoveryCount: 0,
+    recovery: [],
+  };
+  const attempts: {
+    revision: number;
+    request: string;
+    host: typeof host.schedule.weekly;
+  }[] = [];
+  await page.route("**/api/v1/admin/state*", (route) =>
+    route.fulfill({ json: state }),
+  );
+  await page.route("**/api/v1/admin/weekly", async (route) => {
+    const body = route.request().postDataJSON();
+    attempts.push(body);
+    if (attempts.length === 1) return route.abort("failed");
+    if (attempts.length === 2)
+      return route.fulfill({
+        status: 409,
+        json: { error: "request_conflict" },
+      });
+    state.host.schedule.weekly = body.host;
+    state.revision = 2;
+    return route.fulfill({ json: { revision: 2, changed: true } });
+  });
+  await page.goto("/admin");
+  await page.getByRole("button", { name: "Weekly overview" }).click();
+  await page.getByLabel("Start time").fill("09:10");
+  await page.getByLabel("End time").fill("10:10");
+  await page.getByRole("button", { name: "Create interval" }).click();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await page.getByRole("button", { name: "Retry same request" }).click();
+  await expect(page.getByText(/result is uncertain/)).toBeVisible();
+  await page.getByRole("button", { name: "Compare current revision" }).click();
+  await expect(
+    page.getByText(/matching values alone do not prove/),
+  ).toBeVisible();
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page
+    .getByRole("button", { name: /Reapply my changed schedules/ })
+    .click();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(
+    page.getByText("Weekly changes saved and verified."),
+  ).toBeVisible();
+  expect(attempts[1]).toEqual(attempts[0]);
+  expect(attempts[2].request).not.toBe(attempts[0].request);
 });
 
 test("weekly editor preserves Sunday overnight hours and rejects a ninth interval", async ({

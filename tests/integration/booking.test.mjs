@@ -281,6 +281,78 @@ const originalSession = HostObject.prototype.session;
     await response.arrayBuffer();
     return response.status;
   }
+  // Fail after db.save has updated configuration but before the request receipt
+  // is inserted. SQLite must roll back both the configuration and its revision.
+  await db.exec(
+    "CREATE TRIGGER weekly_test_abort BEFORE INSERT ON requests BEGIN SELECT RAISE(ABORT, 'synthetic rollback'); END",
+  );
+  const interruptedWeekly = await send("/admin/weekly", weeklyRequest, owner);
+  assert.equal(interruptedWeekly.status, 503);
+  await interruptedWeekly.arrayBuffer();
+  await db.exec("DROP TRIGGER weekly_test_abort");
+  assert.deepEqual(await json("/admin/export", undefined, owner), weeklyBefore);
+  assert.equal((await state()).revision, snapshot.revision);
+  assert.equal(
+    (await db.exec("SELECT id FROM requests WHERE id=?", weeklyRequest.request))
+      .length,
+    0,
+  );
+
+  // Race duplicate delivery against a different intent at the same revision.
+  // Whichever wins, a duplicate replay must return its original result and the
+  // losing intent must never replace it or commit a partial configuration.
+  const competing = {
+    ...weeklyRequest,
+    request: crypto.randomUUID(),
+    host: weeklyBefore.host.schedule.weekly,
+  };
+  const raced = await Promise.all([
+    send("/admin/weekly", weeklyRequest, owner),
+    send("/admin/weekly", weeklyRequest, owner),
+    send("/admin/weekly", competing, owner),
+  ]);
+  const raceStatus = raced.map((response) => response.status);
+  const raceBodies = await Promise.all(
+    raced.map((response) => response.json()),
+  );
+  const duplicateWon = raceStatus[0] === 200;
+  assert.deepEqual(
+    raceStatus,
+    duplicateWon ? [200, 200, 409] : [409, 409, 200],
+  );
+  if (duplicateWon) assert.deepEqual(raceBodies[0], raceBodies[1]);
+  const winner = duplicateWon ? weeklyRequest : competing;
+  const loser = duplicateWon ? competing : weeklyRequest;
+  const winnerResult = duplicateWon ? raceBodies[0] : raceBodies[2];
+  assert.deepEqual(await json("/admin/weekly", winner, owner), winnerResult);
+  assert.equal(await weeklyStatus(loser, owner), 409);
+  assert.equal(
+    (await db.exec("SELECT id FROM requests WHERE id=?", winner.request))
+      .length,
+    1,
+  );
+  assert.equal(
+    (await db.exec("SELECT id FROM requests WHERE id=?", loser.request)).length,
+    0,
+  );
+  const raceExpected = structuredClone(weeklyBefore);
+  raceExpected.host.schedule.weekly = winner.host;
+  raceExpected.links.find((row) => row.id === id).config.schedule.weekly =
+    winner.links[0].weekly;
+  assert.deepEqual(await json("/admin/export", undefined, owner), raceExpected);
+  assert.equal((await state()).revision, snapshot.revision + 1);
+  assert.equal(
+    (await state()).links.find((row) => row.id === id).key,
+    weeklyKey,
+  );
+  await json(
+    "/admin/config",
+    { file: weeklyBefore, revision: snapshot.revision + 1, dry: false },
+    owner,
+  );
+  snapshot = await state();
+  weeklyRequest.revision = snapshot.revision;
+  weeklyRequest.request = crypto.randomUUID();
   assert.equal(await weeklyStatus(weeklyRequest), 401);
   const savedWeekly = await json("/admin/weekly", weeklyRequest, owner);
   assert.equal(savedWeekly.revision, snapshot.revision + 1);
