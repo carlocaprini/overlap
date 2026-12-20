@@ -1,41 +1,101 @@
-# Overlap
+<div align="center">
+  <img src="public/mark.svg" alt="" width="96">
+  <h1>Overlap</h1>
+  <p><strong>Where our time meets.</strong></p>
+  <p>Open-source scheduling for one host, on your own infrastructure.</p>
+  <p>
+    <a href="https://github.com/carlocaprini/overlap/releases"><img src="https://img.shields.io/github/v/release/carlocaprini/overlap" alt="Latest release"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4338CA" alt="License: MIT"></a>
+  </p>
+  <p><a href="https://overlap.carlocaprini.com/demo/">Try the demo</a> · <a href="#features">Features</a> · <a href="#self-host-overlap">Self-host</a> · <a href="#documentation">Documentation</a></p>
+</div>
 
-**Where our time meets.** Overlap is an open-source, self-hosted booking service for one host. Manage it in the private Control Center or authorize an agent to use the built-in Model Context Protocol (MCP) server. Your agent can create invitations, adjust availability or check calendar connections. Guests open an invitation, see free times in their own timezone and book without an account. Their confirmation lets them reschedule or cancel. Hosts can generate Google Meet, use an existing meeting URL or let guests supply a link for their appointment.
+Overlap lets you create booking links with their own availability and rules. Guests choose a time that works for them, without creating an account.
 
-- [**Try a booking**](https://overlap.carlocaprini.com/demo/) in the interactive demo with simulated availability.
-- [**Connect your agent**](docs/mcp.md) to an existing installation and list your invitations with read-only access.
-- [**Self-host Overlap**](docs/install.md) with the guided or manual installation.
+![An Overlap demo invitation showing a week of available times](tests/e2e/visual/guest-1280-en-light.png)
 
-The first candidate supports one Google account, an optional iCloud account and multiple selected calendars within each. New events use one owned Google destination. The public homepage and interactive demo run entirely from static assets. Guest screens support English and Italian. The Control Center uses English.
+The demo uses simulated availability. It does not create calendar events or send emails.
 
-Hosts can optionally send a localized booking confirmation from their connected Gmail account. Enable Gmail in Notifications and opt in the desired booking links. Calendar invitations continue independently. Gmail authorization and delivery have been tested with simulated providers; live account behavior has not yet been verified. [Setup](docs/install.md#optional-gmail-confirmations) · [Templates](docs/configuration.md#booking-confirmation-email)
+## Why Overlap?
 
-## Try it locally
+Scheduling a meeting should be simple for the guest and leave the host in control of their time. Overlap brings your calendars and booking rules together so you can share different invitations for different conversations.
 
-Use Node.js from `.node-version` with npm. From a clean checkout run
+## Features
+
+- **Invitations.** Create independently enabled links with their own fixed duration, availability and presentation. Guest invitations support English and Italian. Generate a Google Meet link, use an existing HTTPS meeting URL or allow a guest to provide one.
+- **Availability.** Set weekly hours and date exceptions, minimum notice, booking horizon, start interval and buffers. An invitation can inherit or restrict your general hours. Set daily and weekly limits by meeting count or minutes.
+- **Calendars.** Connect one Google account and, optionally, one iCloud account for read-only availability. Choose which calendars to check for conflicts. New appointments go to one owned Google calendar.
+- **Guest booking.** Guests see times in their chosen time zone, book without an account and can reschedule or cancel through their management link. A confirmed appointment can be downloaded as a calendar file.
+- **Confirmations.** Hosts can optionally send localized booking confirmations from a connected Gmail account, enabled in Notifications and per booking link. Calendar invitations continue independently. Gmail authorization and delivery have been tested with simulated providers; live account behavior has not yet been verified. See [setup](docs/install.md#optional-gmail-confirmations) and [templates](docs/configuration.md#booking-confirmation-email).
+- **Link statistics.** Review visits, visits reaching the details step, verified confirmations and cancellations. Statistics stay in the installation and are enabled by default for new and upgraded links. The owner can turn collection off per link. Visits are not unique people. Activity under a signed-in owner session is excluded, while activity without that session can count. See [booking link statistics](docs/statistics.md).
+- **Agent access.** Use the built-in Model Context Protocol (MCP) server to manage invitations and availability or consult bookings, within the permissions granted by the owner. See [MCP tools and permissions](docs/mcp.md) for client and authentication requirements.
+
+## How it works
+
+1. Connect the calendars Overlap should check and choose the Google calendar for new appointments.
+2. Set your general availability and create invitations for the conversations you want to offer.
+3. Share an invitation. Your guest chooses an available time and completes the booking.
+
+An invitation's hours can restrict the host's general availability. The times shown also account for calendar conflicts, exceptions, buffers and booking limits.
+
+## Examples
+
+| Invitation | Example settings | Purpose |
+| --- | --- | --- |
+| Intro call | 30 minutes on Tuesday and Thursday mornings, with 24 hours' notice | Reserve a limited window for first conversations |
+| Consultation | 60 minutes, a 15-minute buffer after each meeting, and at most three meetings per day | Leave time between longer appointments |
+
+These are examples you can configure, not preinstalled templates.
+
+With a compatible agent and the necessary permissions, you can ask:
+
+> Duplicate my consultation invitation, set it to 60 minutes and leave it disabled.
+
+The [MCP guide](docs/mcp.md) explains how to issue a grant and connect a client.
+
+## Try Overlap
+
+### Demo
+
+[Try a booking](https://overlap.carlocaprini.com/demo/) with simulated availability. No calendar event or email is created.
+
+### Run locally
+
+Use the Node.js version in `.node-version` with npm. From a clean checkout run:
 
 ```sh
 npm ci
 npm run dev
 ```
 
-Open <http://127.0.0.1:8787/> for the homepage, [/demo/](http://127.0.0.1:8787/demo/) for the in-memory demo or [/admin](http://127.0.0.1:8787/admin) for the Control Center. The launcher creates a local password in `.wrangler/synthetic/owner-password` and isolated SQLite storage under that directory. The local fixture calendar records simulated events on loopback. A real Google or Apple account is unnecessary.
+Open <http://127.0.0.1:8787/> for the homepage, <http://127.0.0.1:8787/demo/> for the demo or <http://127.0.0.1:8787/admin> for the Control Center. The launcher writes a local password to `.wrangler/synthetic/owner-password` and uses isolated SQLite storage under that directory. The local fixture calendar records simulated events on loopback. A real Google or Apple account is not needed.
 
-To try the full booking flow, open **Calendars**, connect the synthetic calendar, select it as the destination and save. Set host hours under **Availability**, create and enable an invitation under **Links**, then resume bookings on **Overview**. Open the saved invitation in another browser profile.
+To try the booking flow, open **Calendars**, connect the synthetic calendar, select it as the destination and save. Set host hours under **Availability**, create and enable an invitation under **Links**, then resume bookings on **Overview**. Open the saved invitation in another browser profile.
 
-## Installation
+### Self-host Overlap
 
-The Worker serves the application and static assets. One SQLite Durable Object coordinates every link. A live installation needs Cloudflare Workers Free, an operator-provisioned password verifier, Turnstile, and an operator-owned Google OAuth client. iCloud is optional. Operators can validate their installation with dedicated test accounts before accepting guests.
+Each installation serves one host. A live installation requires Cloudflare Workers with SQLite Durable Objects, an operator-provisioned password verifier, Turnstile keys and a Google OAuth client. iCloud is optional. Account requirements and plan limits apply. Operators can validate their installation with dedicated test accounts before accepting guests.
 
-- [Installation and provider setup](docs/install.md)
-- [Configuration and API](docs/configuration.md)
-- [MCP tools and permissions](docs/mcp.md)
-- [Operations, backup and recovery](docs/operations.md)
-- [Security and privacy](SECURITY.md)
-- [Release and live validation](docs/release.md)
-- [Runtime limits and local measurements](docs/limits.md)
+Read the [installation guide](docs/install.md) for provider setup and the [capacity and cost notes](docs/limits.md) for limits and assumptions. Local synthetic tests do not establish live provider behavior or deployment capacity.
 
-## Development
+## Documentation
+
+| Task | Guide |
+| --- | --- |
+| Install and configure providers | [Installation](docs/install.md) |
+| Configure invitations and availability | [Configuration and API](docs/configuration.md) |
+| Connect an agent | [MCP tools and permissions](docs/mcp.md) |
+| Understand link statistics | [Booking link statistics](docs/statistics.md) |
+| Back up or recover an installation | [Operations and recovery](docs/operations.md) |
+| Review security and privacy | [Security and privacy](SECURITY.md) |
+| Understand capacity assumptions | [Runtime limits and measurements](docs/limits.md) |
+| Review release procedures | [Release management](docs/release.md) |
+
+## Contributing
+
+Issues and contributions are welcome. Read the [contribution guidance](AGENTS.md) before changing contracts, and use synthetic accounts, calendars and bookings in tests and screenshots.
+
+Use the Node.js version in `.node-version`, then run:
 
 ```sh
 npm ci
@@ -43,6 +103,12 @@ npx playwright install chromium --only-shell
 npm run check
 ```
 
-On Linux, install browser system dependencies with `npx playwright install --with-deps chromium --only-shell`. The suite runs with generated keys and synthetic calendars. Review the [architecture and contribution guide](AGENTS.md) before changing contracts.
+On Linux, install browser system dependencies with `npx playwright install --with-deps chromium --only-shell`. See [open issues](https://github.com/carlocaprini/overlap/issues) for current work.
+
+## Security
+
+Report suspected vulnerabilities privately through GitHub security advisories. See [SECURITY.md](SECURITY.md) for details.
+
+## License
 
 Original code is available under the [MIT license](LICENSE). See [third-party notices](docs/notices.md) for bundled libraries and fonts.
