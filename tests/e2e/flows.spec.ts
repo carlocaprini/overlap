@@ -1083,25 +1083,18 @@ test("the saved invitation preview reads the guest slots and never books", async
 test("owner can preview both email languages, including an unavailable join link, with keyboard and narrow layouts", async ({
   page,
 }) => {
+  // The preview uses a synthetic owner state so other scenarios cannot exhaust
+  // the real sign-in budget; recipient validation is exercised by the Worker test.
+  await page.route("**/api/v1/admin/state*", (route) => route.fulfill({ json: {
+    revision: 1, host: emptyConfig().host, links: [], health: [], csrf: "test",
+    mail: { health: "disconnected", actionable: 0 }, synthetic: false,
+    usage: { day: null, week: null }, recoveryCount: 0,
+    agenda: { today: [], next: null, review: 0 },
+  } }));
   await page.goto("/admin?tab=Notifications");
-  await page
-    .getByLabel("Owner password")
-    .fill(process.env.OVERLAP_TEST_PASSWORD!);
-  await page.getByRole("button", { name: "Sign in" }).click();
   await expect(
     page.getByRole("heading", { name: "Notifications", exact: true }),
   ).toBeVisible();
-  const settings = await (await page.request.get("/api/v1/admin/state")).json();
-  const invalid = await page.request.post("/api/v1/admin/email/test", {
-    headers: { Origin: new URL(page.url()).origin, "X-CSRF": settings.csrf },
-    data: {
-      lang: "en",
-      revision: settings.revision,
-      request: crypto.randomUUID(),
-      to: "another@example.invalid",
-    },
-  });
-  expect(invalid.status()).toBe(422);
   const signature = page.getByRole("textbox", {
     name: "Shared signature",
     exact: true,
