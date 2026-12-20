@@ -128,7 +128,7 @@ try {
     const body = join(temp, "description.md");
     writeFileSync(
       body,
-      "Review the version, compatibility evidence and changelog before approving publication. See docs/release.md.\n",
+      "Review the version, candidate checks and changelog before publication. See docs/release.md.\n",
     );
     gh(
       "pr",
