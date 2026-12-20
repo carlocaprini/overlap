@@ -492,6 +492,7 @@
 }
 
 .admin-release {
+  grid-column: 2;
   display: flex;
   gap: 1rem;
   padding: 1rem;
@@ -506,4 +507,8 @@
 .release-notes p {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+@media (max-width: 800px) {
+  .admin-release { grid-column: 1; }
 }

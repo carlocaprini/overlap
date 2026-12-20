@@ -1685,8 +1685,8 @@ export function Admin() {
             {tab === "Configuration" && (
               <ConfigFiles state={state} post={post} />
             )}
-            <footer className="admin-release"><ReleaseLinks version={installedVersion} /></footer>
           </div>
+          <footer className="admin-release"><ReleaseLinks version={installedVersion} /></footer>
         </main>
       )}
     </>

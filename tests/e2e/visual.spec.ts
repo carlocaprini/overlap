@@ -2311,6 +2311,8 @@ test("owner can read today's agenda and open the exact booking from a phone", as
   const calls: string[] = [];
   await page.route("**/api/v1/**", async (route) => {
     const url = new URL(route.request().url());
+    if (url.pathname === "/api/v1/version")
+      return route.fulfill({ json: { version: null } });
     calls.push(url.pathname);
     if (url.pathname.endsWith("/admin/state"))
       return route.fulfill({ json: snapshot });
