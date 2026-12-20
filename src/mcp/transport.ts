@@ -28,6 +28,7 @@ export async function mcp(
       .map(([name, t]) => ({
         name,
         description: t.description,
+        annotations: t.annotations,
         ...(structured
           ? {
               outputSchema: {
