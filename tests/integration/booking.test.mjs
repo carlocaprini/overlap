@@ -262,6 +262,258 @@ const originalSession = HostObject.prototype.session;
     owner,
   );
   snapshot = await state();
+  // Weekly edits are committed and replayed as one revision, without changing
+  // other configuration or the invitation identity.
+  const weeklyBefore = await json("/admin/export", undefined, owner);
+  const weeklyKey = snapshot.links.find((row) => row.id === id).key;
+  const changedHost = structuredClone(weeklyBefore.host.schedule.weekly);
+  changedHost[0] = [[550, 1020]];
+  const changedLink = Array.from({ length: 7 }, () => []);
+  changedLink[0] = [[600, 1140]];
+  const weeklyRequest = {
+    revision: snapshot.revision,
+    request: crypto.randomUUID(),
+    host: changedHost,
+    links: [{ id, weekly: changedLink }],
+  };
+  async function weeklyStatus(body, session) {
+    const response = await send("/admin/weekly", body, session);
+    await response.arrayBuffer();
+    return response.status;
+  }
+  // Fail after db.save has updated configuration but before the request receipt
+  // is inserted. SQLite must roll back both the configuration and its revision.
+  await db.exec(
+    "CREATE TRIGGER weekly_test_abort BEFORE INSERT ON requests BEGIN SELECT RAISE(ABORT, 'synthetic rollback'); END",
+  );
+  const interruptedWeekly = await send("/admin/weekly", weeklyRequest, owner);
+  assert.equal(interruptedWeekly.status, 503);
+  await interruptedWeekly.arrayBuffer();
+  await db.exec("DROP TRIGGER weekly_test_abort");
+  assert.deepEqual(await json("/admin/export", undefined, owner), weeklyBefore);
+  assert.equal((await state()).revision, snapshot.revision);
+  assert.equal(
+    (await db.exec("SELECT id FROM requests WHERE id=?", weeklyRequest.request))
+      .length,
+    0,
+  );
+
+  // Race duplicate delivery against a different intent at the same revision.
+  // Whichever wins, a duplicate replay must return its original result and the
+  // losing intent must never replace it or commit a partial configuration.
+  const competing = {
+    ...weeklyRequest,
+    request: crypto.randomUUID(),
+    host: weeklyBefore.host.schedule.weekly,
+  };
+  const raced = await Promise.all([
+    send("/admin/weekly", weeklyRequest, owner),
+    send("/admin/weekly", weeklyRequest, owner),
+    send("/admin/weekly", competing, owner),
+  ]);
+  const raceStatus = raced.map((response) => response.status);
+  const raceBodies = await Promise.all(
+    raced.map((response) => response.json()),
+  );
+  const duplicateWon = raceStatus[0] === 200;
+  assert.deepEqual(
+    raceStatus,
+    duplicateWon ? [200, 200, 409] : [409, 409, 200],
+  );
+  if (duplicateWon) assert.deepEqual(raceBodies[0], raceBodies[1]);
+  const winner = duplicateWon ? weeklyRequest : competing;
+  const loser = duplicateWon ? competing : weeklyRequest;
+  const winnerResult = duplicateWon ? raceBodies[0] : raceBodies[2];
+  assert.deepEqual(await json("/admin/weekly", winner, owner), winnerResult);
+  assert.equal(await weeklyStatus(loser, owner), 409);
+  assert.equal(
+    (await db.exec("SELECT id FROM requests WHERE id=?", winner.request))
+      .length,
+    1,
+  );
+  assert.equal(
+    (await db.exec("SELECT id FROM requests WHERE id=?", loser.request)).length,
+    0,
+  );
+  const raceExpected = structuredClone(weeklyBefore);
+  raceExpected.host.schedule.weekly = winner.host;
+  raceExpected.links.find((row) => row.id === id).config.schedule.weekly =
+    winner.links[0].weekly;
+  assert.deepEqual(await json("/admin/export", undefined, owner), raceExpected);
+  assert.equal((await state()).revision, snapshot.revision + 1);
+  assert.equal(
+    (await state()).links.find((row) => row.id === id).key,
+    weeklyKey,
+  );
+  await json(
+    "/admin/config",
+    { file: weeklyBefore, revision: snapshot.revision + 1, dry: false },
+    owner,
+  );
+  snapshot = await state();
+  weeklyRequest.revision = snapshot.revision;
+  weeklyRequest.request = crypto.randomUUID();
+  assert.equal(await weeklyStatus(weeklyRequest), 401);
+  const savedWeekly = await json("/admin/weekly", weeklyRequest, owner);
+  assert.equal(savedWeekly.revision, snapshot.revision + 1);
+  assert.deepEqual(
+    await json("/admin/weekly", weeklyRequest, owner),
+    savedWeekly,
+  );
+  assert.equal((await state()).revision, savedWeekly.revision);
+  assert.equal(
+    await weeklyStatus(
+      { ...weeklyRequest, host: weeklyBefore.host.schedule.weekly },
+      owner,
+    ),
+    409,
+  );
+  assert.equal(
+    await weeklyStatus(
+      { ...weeklyRequest, request: crypto.randomUUID() },
+      owner,
+    ),
+    409,
+  );
+  const weeklyAfter = await json("/admin/export", undefined, owner);
+  const expectedWeekly = structuredClone(weeklyBefore);
+  expectedWeekly.host.schedule.weekly = changedHost;
+  expectedWeekly.links.find((row) => row.id === id).config.schedule.weekly =
+    changedLink;
+  assert.deepEqual(weeklyAfter, expectedWeekly);
+  assert.equal(
+    (await state()).links.find((row) => row.id === id).key,
+    weeklyKey,
+  );
+  assert.equal(
+    await weeklyStatus(
+      {
+        revision: savedWeekly.revision,
+        request: crypto.randomUUID(),
+        host: changedHost,
+        links: [{ id: crypto.randomUUID(), weekly: changedLink }],
+      },
+      owner,
+    ),
+    404,
+  );
+  assert.deepEqual(
+    await json("/admin/export", undefined, owner),
+    expectedWeekly,
+  );
+  assert.equal(
+    await weeklyStatus(
+      {
+        ...weeklyRequest,
+        revision: savedWeekly.revision,
+        request: crypto.randomUUID(),
+        host: [[[540, 540]], ...changedHost.slice(1)],
+      },
+      owner,
+    ),
+    422,
+  );
+  const concurrentFile = structuredClone(expectedWeekly);
+  concurrentFile.links[0].config.notice = 1;
+  const concurrent = await json(
+    "/admin/config",
+    {
+      file: concurrentFile,
+      revision: savedWeekly.revision,
+      dry: false,
+    },
+    owner,
+  );
+  // Simulate a lost response: replay the same request after an intervening write.
+  assert.deepEqual(
+    await json("/admin/weekly", weeklyRequest, owner),
+    savedWeekly,
+  );
+  assert.deepEqual(
+    await json("/admin/export", undefined, owner),
+    concurrentFile,
+  );
+  await json(
+    "/admin/weekly",
+    {
+      revision: concurrent.revision,
+      request: crypto.randomUUID(),
+      host: weeklyBefore.host.schedule.weekly,
+      links: [
+        {
+          id,
+          weekly: weeklyBefore.links.find((row) => row.id === id).config
+            .schedule.weekly,
+        },
+      ],
+    },
+    owner,
+  );
+  const restored = await state();
+  await json(
+    "/admin/config",
+    { file: weeklyBefore, revision: restored.revision, dry: false },
+    owner,
+  );
+  snapshot = await state();
+  // A weekly edit must round-trip through the shared configuration export and
+  // constrain real guest availability, including the Sunday-to-Monday spill.
+  const overnightHost = Array.from({ length: 7 }, () => []);
+  const overnightLink = Array.from({ length: 7 }, () => []);
+  overnightHost[6] = [[1380, 30]];
+  overnightLink[6] = [[1410, 45]];
+  const overnightSaved = await json(
+    "/admin/weekly",
+    {
+      revision: snapshot.revision,
+      request: crypto.randomUUID(),
+      host: overnightHost,
+      links: [{ id, weekly: overnightLink }],
+    },
+    owner,
+  );
+  const overnightExpected = structuredClone(weeklyBefore);
+  overnightExpected.host.schedule.weekly = overnightHost;
+  overnightExpected.links.find((row) => row.id === id).config.schedule.weekly =
+    overnightLink;
+  assert.deepEqual(
+    await json("/admin/export", undefined, owner),
+    overnightExpected,
+  );
+  const sunday = new Date(now + 86400000);
+  sunday.setUTCHours(0, 0, 0, 0);
+  sunday.setUTCDate(sunday.getUTCDate() + ((7 - sunday.getUTCDay()) % 7));
+  const sundayStart = sunday.getTime();
+  unavailable = false;
+  const overnightSlots = await json(
+    "/invites/" +
+      weeklyKey +
+      "/slots?zone=UTC&date=" +
+      sunday.toISOString().slice(0, 10),
+  );
+  assert.deepEqual(overnightSlots.slots, [
+    sundayStart + (23 * 60 + 30) * 60000,
+    sundayStart + 24 * 60 * 60000,
+  ]);
+  unavailable = true;
+  await json(
+    "/admin/weekly",
+    {
+      revision: overnightSaved.revision,
+      request: crypto.randomUUID(),
+      host: weeklyBefore.host.schedule.weekly,
+      links: [
+        {
+          id,
+          weekly: weeklyBefore.links.find((row) => row.id === id).config
+            .schedule.weekly,
+        },
+      ],
+    },
+    owner,
+  );
+  assert.deepEqual(await json("/admin/export", undefined, owner), weeklyBefore);
+  snapshot = await state();
   const path =
     "/invites/" + snapshot.links.find((row) => row.id === id).key + "/book";
   const activityPath = path.replace(/book$/, "activity");
@@ -444,6 +696,39 @@ const originalSession = HostObject.prototype.session;
       { file, revision: snapshot.revision, dry: false },
       owner,
     );
+    if (index === 0) {
+      const beforeMulti = await json("/admin/export", undefined, owner);
+      const multiState = await state();
+      const hostHours = structuredClone(beforeMulti.host.schedule.weekly);
+      hostHours[1] = [[550, 1020]];
+      const firstHours = Array.from({ length: 7 }, () => []);
+      const secondHours = Array.from({ length: 7 }, () => []);
+      firstHours[1] = [[600, 720]];
+      secondHours[1] = [[660, 960]];
+      const multi = await json(
+        "/admin/weekly",
+        {
+          revision: multiState.revision,
+          request: crypto.randomUUID(),
+          host: hostHours,
+          links: [
+            { id, weekly: firstHours },
+            { id: secondId, weekly: secondHours },
+          ],
+        },
+        owner,
+      );
+      const expected = structuredClone(beforeMulti);
+      expected.host.schedule.weekly = hostHours;
+      expected.links[0].config.schedule.weekly = firstHours;
+      expected.links[1].config.schedule.weekly = secondHours;
+      assert.deepEqual(await json("/admin/export", undefined, owner), expected);
+      await json(
+        "/admin/config",
+        { file: beforeMulti, revision: multi.revision, dry: false },
+        owner,
+      );
+    }
     snapshot = await state();
     const candidates = [id, secondId].map((link, n) => {
       const key = snapshot.links.find((row) => row.id === link).key;

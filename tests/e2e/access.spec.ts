@@ -2,7 +2,7 @@ import { test, expect, type Route, type Page } from "@playwright/test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { scopes, type Scope } from "../../src/domain/scopes";
-const origin = "http://127.0.0.1:8791";
+const origin = `http://127.0.0.1:${Number(process.env.OVERLAP_TEST_PORT_BASE || 8791)}`;
 test("owner bootstrap, CSRF, all independent token scopes, rotation and revocation", async ({
   request,
   playwright,
