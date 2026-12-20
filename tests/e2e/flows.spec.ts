@@ -12,7 +12,7 @@ test("localized public demo works without API traffic and supports reduced motio
   await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
   const calls: string[] = [];
   page.on("request", (r) => {
-    if (r.url().includes("/api/")) calls.push(r.url());
+    if (r.url().includes("/api/") && !r.url().endsWith("/api/v1/version")) calls.push(r.url());
   });
   await page.goto("/?lang=it");
   await expect(page.getByRole("link", { name: /Prova la demo/ })).toBeVisible();
@@ -1072,6 +1072,7 @@ test("the saved invitation preview reads the guest slots and never books", async
     calls.every((path) =>
       [
         "GET /api/v1/admin/state",
+        "GET /api/v1/version",
         "GET /api/v1/invites/example",
         "GET /api/v1/invites/example/slots",
       ].includes(path),

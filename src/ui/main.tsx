@@ -4,6 +4,7 @@ import { lazy, Suspense } from "react";
 import "./style.css";
 import { Theme } from "./common";
 import { Home } from "./home";
+import { GuideRelease } from "./release";
 const Admin = lazy(() => import("./admin").then((m) => ({ default: m.Admin })));
 const Guest = lazy(() => import("./guest").then((m) => ({ default: m.Guest })));
 const path =
@@ -30,3 +31,6 @@ createRoot(guideTheme ?? document.getElementById("root")!).render(
     )}
   </Suspense>,
 );
+
+const guideRelease = document.getElementById("guide-release");
+if (guideRelease) createRoot(guideRelease).render(<GuideRelease />);

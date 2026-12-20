@@ -51,6 +51,7 @@ const mutateLink = z
         it: linkSchema.shape.text.shape.it.partial().optional(),
       })
       .optional(),
+    eventTitle: linkSchema.shape.eventTitle.unwrap().partial().optional(),
     meeting: z
       .strictObject({
         method: z.enum(["google_meet", "custom_url"]).optional(),

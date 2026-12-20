@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from "react";
+import { ReleaseLinks, useInstalledVersion } from "./release";
 import type { Locale } from "../domain/config";
 import { Brand, LocalePicker, Theme, repo, tr, useLanguage } from "./common";
 
@@ -23,6 +24,7 @@ export function HomePage({
   lang: Locale;
   preferences?: ReactNode;
 }) {
+  const version = useInstalledVersion();
   const t = (en: string, it: string) => tr(lang, en, it);
   const demo = lang === "it" ? "/it/demo/" : "/demo/?lang=en";
   const nav = (
@@ -458,6 +460,7 @@ export function HomePage({
             <a href="https://carlocaprini.com/">Carlo Caprini</a>
           </span>
           <a href={repo + "/issues"}>{t("Feedback", "Segnalazioni")}</a>
+          <ReleaseLinks version={version} lang={lang} />
         </div>
         <div className="preferences">
           {preferences ?? (

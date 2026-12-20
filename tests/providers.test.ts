@@ -77,6 +77,7 @@ test("owned Google writes set stable event and conference IDs, conditional ETag 
   );
   const insert = JSON.parse(String(calls[0].init.body));
   assert.equal(insert.id, intent.id);
+  assert.equal(insert.summary, intent.title);
   assert.equal(insert.conferenceData.createRequest.requestId, intent.op);
   assert.ok(!JSON.stringify(insert).includes("private note"));
   for (const c of calls.slice(1))
