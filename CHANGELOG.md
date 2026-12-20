@@ -1,5 +1,24 @@
 # overlap-scheduler
 
+## 0.4.0
+
+### Minor Changes
+
+- 3166f30: Show booking link statistics in the Control Center and scoped MCP reports. Collection starts by default on new and existing links, with individual owner controls and a bilingual guest Privacy page.
+
+## 0.3.2
+
+### Patch Changes
+
+- e9967e4: Explain rejected passwords and sign-in delays in the Control Center, and let owners retry loading the dashboard after signing in.
+- 39443ad: Reject line breaks when configuring the owner password so the generated credential can be entered in the Control Center.
+
+## 0.3.1
+
+### Patch Changes
+
+- eb64825: Fix owner sign-in when a password manager fills the password field without a change event.
+
 ## 0.3.0
 
 ### Minor Changes

@@ -70,7 +70,7 @@ export class Mock implements Provider {
     await this.afterWrite?.();
   }
 }
-export function fixture(path = ":memory:") {
+export function fixture(path = ":memory:", collectStatistics = true) {
   const db = store(path);
   db.run(
     "INSERT INTO connections VALUES('google','synthetic','','1',?,'verified',0)",
@@ -82,7 +82,7 @@ export function fixture(path = ":memory:") {
   link.enabled = true;
   link.notice = 0;
   link.horizon = 10;
-  file.links.push({ id, config: link });
+  file.links.push({ id, config: link, ...(collectStatistics ? {} : { statistics: false }) });
   file.host.paused = false;
   file.host.calendars.destination = "destination";
   file.host.schedule.weekly = Array.from({ length: 7 }, () => [[0, 1440]]);

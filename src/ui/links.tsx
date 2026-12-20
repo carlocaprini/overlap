@@ -5,6 +5,7 @@ import {
   defaultLink,
   linkSchema,
   invitationPath,
+  renderEventTitle,
   translate,
   type Link,
   type Locale,
@@ -504,6 +505,38 @@ export function Links({
                 />
               </Field>
             ))}
+            <Field label="Calendar event title">
+              <input
+                value={draft.eventTitle?.[lang] ?? ""}
+                onChange={(e) => {
+                  const titles = {
+                    en: "",
+                    it: "",
+                    ...draft.eventTitle,
+                    [lang]: e.target.value,
+                  };
+                  set({ ...draft, eventTitle: titles });
+                }}
+              />
+            </Field>
+            <p>
+              Optional. Use {"{{host.name}}"} and {"{{guest.name}}"} for
+              participant names. An empty language uses the other language, then
+              the invitation title.
+            </p>
+            <p>
+              Preview:{" "}
+              {draft.eventTitle?.[lang] ||
+              draft.eventTitle?.[lang === "en" ? "it" : "en"]
+                ? renderEventTitle(
+                    draft.eventTitle?.[lang] ||
+                      draft.eventTitle?.[lang === "en" ? "it" : "en"] ||
+                      "",
+                    "Sample Host",
+                    "Sample Guest",
+                  )
+                : translate(draft, lang).title}
+            </p>
             <div className="controls">
               <Field label="Optional URL label">
                 <input

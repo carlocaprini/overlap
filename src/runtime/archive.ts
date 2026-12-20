@@ -12,6 +12,8 @@ const tables = [
   "conference",
   "requests",
   "audit",
+  "stat_windows",
+  "stat_days",
 ] as const;
 const pageSize = 32;
 type Table = (typeof tables)[number];
@@ -21,6 +23,11 @@ export function quarantineRow(
   table: string,
   value: Record<string, string | number | null>,
 ) {
+  if (table === "bookings" || table === "ops") value.stat_owner ??= 0;
+  if (table === "bookings") {
+    value.stat_confirmed ??= null;
+    value.stat_cancelled ??= null;
+  }
   if (table === "bookings")
     Object.assign(value, {
       manage: "",
@@ -315,6 +322,7 @@ export async function archivePart(
       for (const t of [...restored].reverse()) db.run("DROP TABLE " + t);
       for (const t of restored)
         db.run("ALTER TABLE incoming_" + t + " RENAME TO " + t);
+      db.closeMeasurement(m.at);
       db.run("DELETE FROM grants");
       db.run("UPDATE tokens SET revoked=1");
       db.run("DELETE FROM sessions WHERE kind<>'owner'");

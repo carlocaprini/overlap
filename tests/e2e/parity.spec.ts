@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { Link } from "../../src/domain/config";
+import { defaultLink, type Link } from "../../src/domain/config";
 
 test.use({ locale: "it-IT" });
 test("every link field survives editor, configuration file and scoped MCP round trips", async ({
@@ -195,6 +195,8 @@ test("every link field survives editor, configuration file and scoped MCP round 
       (l: { config: Link }) => l.config.slug === config.slug,
     );
   expect(link.config).toEqual(config);
+  const unrelated = crypto.randomUUID();
+  file.links.push({ id: unrelated, config: defaultLink() });
   const state = await (await req.get("/api/v1/admin/state")).json(),
     headers = { Origin: origin, "X-CSRF": state.csrf };
   for (const dry of [true, false])
@@ -234,6 +236,21 @@ test("every link field survives editor, configuration file and scoped MCP round 
     discovery.tools.find((tool) => tool.name === "update_booking_link")
       ?.description,
   ).toContain("Supplying confirmationEmail replaces the entire email policy");
+
+  const beforeToggle = await call("get_link_preview", {
+    id: link.id,
+    locale: "en",
+  });
+  const toggle = await req.post("/api/v1/admin/tools/set_statistics_collection", {
+    headers,
+    data: {
+      id: unrelated,
+      enabled: false,
+      revision: beforeToggle.revision,
+      request: crypto.randomUUID(),
+    },
+  });
+  expect(toggle.status()).toBe(200);
   const remote = await call("get_booking_link", { id: link.id });
   expect(remote.config).toEqual(config);
   const publicKey = new URL(remote.share.en).pathname.split("/")[2];
@@ -253,6 +270,7 @@ test("every link field survives editor, configuration file and scoped MCP round 
   const publishedCards = new Map<string, Buffer>();
   for (const locale of ["en", "it"]) {
     const preview = await call("get_link_preview", { id: link.id, locale });
+    expect(preview.revision).toBeGreaterThan(beforeToggle.revision);
     const url = new URL(
       "/card/" + new URL(preview.url).pathname.split("/")[2],
       origin,

@@ -1,14 +1,19 @@
 import { stopConfirmations } from "./confirmation-store";
 import { generatedMeeting } from "../domain/meeting";
-import { emptyConfig, fileSchema, type Config } from "../domain/config";
+import {
+  emptyConfig,
+  fileSchema,
+  localDate,
+  type Config,
+} from "../domain/config";
 import { canonical, check, Fault, random } from "./security";
-const ledgerTables = `CREATE TABLE bookings(id TEXT PRIMARY KEY,link TEXT NOT NULL,version INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','confirmed','cancelled','failed','needs_review')),start INTEGER NOT NULL CHECK(start>=0),duration INTEGER NOT NULL CHECK(duration BETWEEN 1 AND 60),before INTEGER NOT NULL CHECK(before BETWEEN 0 AND 240),after INTEGER NOT NULL CHECK(after BETWEEN 0 AND 240),destination TEXT NOT NULL,event TEXT NOT NULL UNIQUE,guest TEXT NOT NULL,snapshot TEXT NOT NULL,salt TEXT NOT NULL,manage TEXT NOT NULL,status TEXT NOT NULL,etag TEXT NOT NULL,meet TEXT NOT NULL,ended INTEGER) STRICT;
+const ledgerTables = `CREATE TABLE bookings(id TEXT PRIMARY KEY,link TEXT NOT NULL,version INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','confirmed','cancelled','failed','needs_review')),start INTEGER NOT NULL CHECK(start>=0),duration INTEGER NOT NULL CHECK(duration BETWEEN 1 AND 60),before INTEGER NOT NULL CHECK(before BETWEEN 0 AND 240),after INTEGER NOT NULL CHECK(after BETWEEN 0 AND 240),destination TEXT NOT NULL,event TEXT NOT NULL UNIQUE,guest TEXT NOT NULL,snapshot TEXT NOT NULL,salt TEXT NOT NULL,manage TEXT NOT NULL,status TEXT NOT NULL,etag TEXT NOT NULL,meet TEXT NOT NULL,ended INTEGER,stat_owner INTEGER NOT NULL DEFAULT 0,stat_confirmed TEXT,stat_cancelled TEXT) STRICT;
         CREATE INDEX bookings_start ON bookings(start);
         CREATE INDEX bookings_manage ON bookings(manage);
         CREATE INDEX bookings_status ON bookings(status);
         CREATE TABLE holds(booking TEXT NOT NULL REFERENCES bookings(id) DEFERRABLE INITIALLY DEFERRED,link TEXT NOT NULL,start INTEGER NOT NULL,duration INTEGER NOT NULL CHECK(duration BETWEEN 1 AND 60),before INTEGER NOT NULL,after INTEGER NOT NULL CHECK(after BETWEEN 0 AND 240),CHECK(start>=0 AND before BETWEEN 0 AND 240),PRIMARY KEY(booking,start)) STRICT;
         CREATE INDEX holds_start ON holds(start);
-        CREATE TABLE ops(id TEXT PRIMARY KEY,booking TEXT NOT NULL REFERENCES bookings(id),kind TEXT NOT NULL CHECK(kind IN ('create','move','cancel','repair')),actor TEXT NOT NULL,fingerprint TEXT NOT NULL,target INTEGER NOT NULL,revision INTEGER NOT NULL,phase TEXT NOT NULL CHECK(phase IN ('prepared','intent','review','done','failed')),attempt INTEGER NOT NULL DEFAULT 0,due INTEGER NOT NULL,fence INTEGER NOT NULL DEFAULT 0,dispatch_etag TEXT NOT NULL DEFAULT '',delete_ack INTEGER NOT NULL DEFAULT 0,error TEXT NOT NULL DEFAULT '') STRICT;
+        CREATE TABLE ops(id TEXT PRIMARY KEY,booking TEXT NOT NULL REFERENCES bookings(id),kind TEXT NOT NULL CHECK(kind IN ('create','move','cancel','repair')),actor TEXT NOT NULL,fingerprint TEXT NOT NULL,target INTEGER NOT NULL,revision INTEGER NOT NULL,phase TEXT NOT NULL CHECK(phase IN ('prepared','intent','review','done','failed')),attempt INTEGER NOT NULL DEFAULT 0,due INTEGER NOT NULL,fence INTEGER NOT NULL DEFAULT 0,dispatch_etag TEXT NOT NULL DEFAULT '',delete_ack INTEGER NOT NULL DEFAULT 0,error TEXT NOT NULL DEFAULT '',stat_owner INTEGER NOT NULL DEFAULT 0) STRICT;
         CREATE UNIQUE INDEX ops_active ON ops(booking) WHERE phase NOT IN ('done','failed');
         CREATE INDEX ops_due ON ops(phase,due);
         CREATE TABLE conference(booking TEXT PRIMARY KEY REFERENCES bookings(id),state TEXT NOT NULL CHECK(state IN ('pending','ready','failed','not_applicable')),attempt INTEGER NOT NULL,due INTEGER NOT NULL) STRICT;
@@ -35,6 +40,89 @@ export class Store {
   migrate() {
     this.tx(() => {
       this.migrateLedger();
+      for (const prefix of ["", "incoming_"]) {
+        for (const [table, column, definition] of [
+          ["bookings", "stat_owner", "INTEGER NOT NULL DEFAULT 0"],
+          ["bookings", "stat_confirmed", "TEXT"],
+          ["bookings", "stat_cancelled", "TEXT"],
+          ["ops", "stat_owner", "INTEGER NOT NULL DEFAULT 0"],
+        ]) {
+          const name = prefix + table;
+          if (
+            this.one(
+              "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+              name,
+            ) &&
+            !this.one(
+              "SELECT 1 FROM pragma_table_info(?) WHERE name=?",
+              name,
+              column,
+            )
+          )
+            this.run(
+              "ALTER TABLE " +
+                name +
+                " ADD COLUMN " +
+                column +
+                " " +
+                definition,
+            );
+        }
+      }
+      const initializeMeasurements = !this.one(
+        "SELECT 1 FROM sqlite_master WHERE name='stat_windows'",
+      );
+      this
+        .run(`CREATE TABLE IF NOT EXISTS stat_days(link TEXT NOT NULL,day TEXT NOT NULL,visits INTEGER NOT NULL CHECK(visits>=0),details INTEGER NOT NULL CHECK(details>=0),PRIMARY KEY(link,day)) STRICT;
+        CREATE TABLE IF NOT EXISTS stat_windows(segment INTEGER PRIMARY KEY,link TEXT NOT NULL,start INTEGER NOT NULL,end INTEGER,zone TEXT NOT NULL,first_day TEXT NOT NULL,last_day TEXT,generation INTEGER NOT NULL) STRICT;
+        CREATE TABLE IF NOT EXISTS stat_visits(link TEXT NOT NULL,token TEXT NOT NULL,steps INTEGER NOT NULL CHECK(steps BETWEEN 1 AND 3),expires INTEGER NOT NULL,PRIMARY KEY(link,token)) STRICT;
+        CREATE TABLE IF NOT EXISTS booking_revisions(singleton INTEGER PRIMARY KEY CHECK(singleton=1),owner_revision INTEGER NOT NULL,booking_revision INTEGER NOT NULL) STRICT;
+        CREATE TABLE IF NOT EXISTS stat_capacity(id INTEGER PRIMARY KEY CHECK(id=1),live INTEGER NOT NULL CHECK(live BETWEEN 0 AND 4096)) STRICT;
+        INSERT OR IGNORE INTO stat_capacity VALUES(1,0);
+        CREATE TRIGGER IF NOT EXISTS stat_admitted AFTER INSERT ON stat_visits BEGIN UPDATE stat_capacity SET live=live+1 WHERE id=1; END;
+        CREATE TRIGGER IF NOT EXISTS stat_forgotten AFTER DELETE ON stat_visits BEGIN UPDATE stat_capacity SET live=live-1 WHERE id=1; END;
+        CREATE UNIQUE INDEX IF NOT EXISTS stat_open_window ON stat_windows(link) WHERE end IS NULL;
+        CREATE INDEX IF NOT EXISTS stat_link_windows ON stat_windows(link,start DESC);
+        CREATE INDEX IF NOT EXISTS stat_expiry ON stat_visits(expires);
+        CREATE INDEX IF NOT EXISTS stat_day ON stat_days(day,link);
+        CREATE INDEX IF NOT EXISTS stat_active ON bookings(link,state) WHERE stat_owner=0 AND state IN ('confirmed','needs_review');
+        CREATE INDEX IF NOT EXISTS verified_create ON ops(booking) WHERE kind='create' AND phase='done';
+        CREATE INDEX IF NOT EXISTS stat_confirmation_day ON bookings(stat_confirmed,link) WHERE stat_confirmed IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS stat_cancellation_day ON bookings(stat_cancelled,link) WHERE stat_cancelled IS NOT NULL;`);
+
+      if (
+        initializeMeasurements &&
+        !this.one("SELECT 1 FROM sqlite_master WHERE name='restore_quarantine'")
+      ) {
+        const { file, revision } = this.config();
+        const now = Date.now();
+        for (const link of file.links)
+          if (link.statistics !== false)
+            this.openMeasurement(
+              link.id,
+              file.host.profile.zone,
+              revision,
+              now,
+            );
+      }
+      // A multipart import started on the previous release has no staging
+      // tables for statistics. It may resume and finish in the new release.
+      if (
+        this.one("SELECT 1 FROM sqlite_master WHERE name='incoming_config'")
+      ) {
+        for (const table of ["stat_days", "stat_windows"]) {
+          const definition = this.one<{ sql: string }>(
+            "SELECT sql FROM sqlite_master WHERE name=?",
+            table,
+          )!.sql;
+          this.run(
+            definition.replace(
+              /^CREATE TABLE [^(]+/,
+              "CREATE TABLE IF NOT EXISTS incoming_" + table,
+            ),
+          );
+        }
+      }
       if (
         !this.one("SELECT 1 FROM pragma_table_info('audit') WHERE name='error'")
       ) {
@@ -131,8 +219,25 @@ export class Store {
       ])
         this.run("DROP INDEX IF EXISTS " + index);
       this.run(ledgerTables);
-      for (const t of ledgerNames)
-        this.run("INSERT INTO " + t + " SELECT * FROM prior_" + t);
+      for (const t of ledgerNames) {
+        const columns = this.rows<{ name: string }>(
+          "SELECT name FROM pragma_table_info(?) WHERE name IN (SELECT name FROM pragma_table_info(?))",
+          t,
+          "prior_" + t,
+        )
+          .map((c) => c.name)
+          .join(",");
+        this.run(
+          "INSERT INTO " +
+            t +
+            "(" +
+            columns +
+            ") SELECT " +
+            columns +
+            " FROM prior_" +
+            t,
+        );
+      }
       for (const t of [...ledgerNames].reverse())
         this.run("DROP TABLE prior_" + t);
       this.run("INSERT OR IGNORE INTO migrations VALUES(2),(3)");
@@ -154,6 +259,43 @@ export class Store {
         CREATE TABLE requests(id TEXT PRIMARY KEY,actor TEXT NOT NULL,fingerprint TEXT NOT NULL,result TEXT NOT NULL);
         INSERT INTO migrations VALUES(1),(2),(3)`);
     this.run("INSERT INTO config VALUES(1,1,?)", JSON.stringify(emptyConfig()));
+  }
+  private openMeasurement(
+    link: string,
+    zone: string,
+    generation: number,
+    at: number,
+  ) {
+    this.run(
+      "INSERT INTO stat_windows(link,start,zone,first_day,generation) VALUES(?,?,?,?,?)",
+      link,
+      at,
+      zone,
+      localDate(at, zone).toString(),
+      generation,
+    );
+  }
+  closeMeasurement(at: number, link?: string) {
+    const sql = "SELECT segment,start,zone FROM stat_windows WHERE end IS NULL";
+    const windows = link
+      ? this.rows<{ segment: number; start: number; zone: string }>(
+          sql + " AND link=?",
+          link,
+        )
+      : this.rows<{ segment: number; start: number; zone: string }>(sql);
+    for (const open of windows)
+      this.run(
+        "UPDATE stat_windows SET end=?,last_day=? WHERE segment=?",
+        at,
+        localDate(Math.max(open.start, at - 1), open.zone).toString(),
+        open.segment,
+      );
+  }
+  measurementGeneration(link: string) {
+    return this.one<{ generation: number }>(
+      "SELECT generation FROM stat_windows WHERE link=? AND end IS NULL",
+      link,
+    )?.generation;
   }
   pruneDestinations() {
     this.run(
@@ -177,13 +319,21 @@ export class Store {
     );
   }
   config() {
-    const row = this.one<{ revision: number; body: string }>(
-      "SELECT * FROM config WHERE singleton=1",
+    const row = this.one<{
+      revision: number;
+      bookingRevision: number;
+      body: string;
+    }>(
+      "SELECT c.body,c.revision,coalesce(r.booking_revision,c.revision) bookingRevision FROM config c LEFT JOIN booking_revisions r ON r.singleton=c.singleton AND r.owner_revision=c.revision WHERE c.singleton=1",
     )!;
     const file = JSON.parse(row.body) as Config;
     for (const link of file.links)
       link.config.meeting ??= { ...generatedMeeting };
-    return { revision: row.revision, file };
+    return {
+      revision: row.revision,
+      bookingRevision: row.bookingRevision,
+      file,
+    };
   }
   audit(
     actor: string,
@@ -315,7 +465,7 @@ export class Store {
             changes.push("host." + section);
         for (const l of file.links) {
           const old = previous.file.links.find((x) => x.id === l.id);
-          if (!old || canonical(l.config) !== canonical(old.config))
+          if (!old || canonical(l) !== canonical(old))
             changes.push("links." + l.id);
         }
         return { revision, changed: changes.length > 0, changes };
@@ -343,6 +493,27 @@ export class Store {
             provider,
           );
       }
+      const zone = file.host.profile.zone;
+      const now = Date.now();
+      if (action !== "restore")
+        for (const link of file.links) {
+          const old = previous.file.links.find((l) => l.id === link.id);
+          const wasOn = !!old && old.statistics !== false;
+          const on = link.statistics !== false;
+          if (on === wasOn && (!on || zone === previous.file.host.profile.zone))
+            continue;
+          const generation =
+            wasOn && on ? this.measurementGeneration(link.id) : revision + 1;
+          if (wasOn) this.closeMeasurement(now, link.id);
+          if (on)
+            this.openMeasurement(
+              link.id,
+              zone,
+              generation ?? revision + 1,
+              now,
+            );
+          else this.run("DELETE FROM stat_visits WHERE link=?", link.id);
+        }
       for (const l of file.links)
         if (!previous.file.links.some((row) => row.id === l.id))
           this.run("INSERT INTO shares VALUES(?,?)", l.id, random());
@@ -350,6 +521,27 @@ export class Store {
         "UPDATE config SET body=?,revision=revision+1 WHERE singleton=1",
         JSON.stringify(file),
       );
+      // Consecutive statistics-only revisions describe the same bookable slots.
+      // Other saves and provider revision bumps invalidate the mapping by revision.
+      if (
+        action === "statistics_setting" ||
+        file.links.some(
+          (link, index) =>
+            link.statistics !== previous.file.links[index]?.statistics,
+        )
+      ) {
+        const bookingTerms = (config: Config) =>
+          canonical({
+            ...config,
+            links: config.links.map(({ id, config }) => ({ id, config })),
+          });
+        if (bookingTerms(file) === bookingTerms(previous.file))
+          this.run(
+            "INSERT OR REPLACE INTO booking_revisions VALUES(1,?,?)",
+            revision + 1,
+            previous.bookingRevision,
+          );
+      }
       this.audit(
         actor,
         action,

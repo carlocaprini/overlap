@@ -224,6 +224,28 @@ export async function publish({
     return completionOnly;
   };
   const completionOnly = verify();
+  if (mode === "verify-authority") return;
+  const publishedReleases = () =>
+    JSON.parse(
+      gh(
+        "api",
+        "--paginate",
+        "--slurp",
+        "repos/" + env.GITHUB_REPOSITORY + "/releases?per_page=100",
+      ),
+    ).flat();
+  const existingRelease = publishedReleases().find((r) => r.tag_name === tag);
+  if (existingRelease?.draft)
+    throw Error("Existing draft release needs owner review");
+  // Validate notes before upload or deployment for new releases. Existing releases
+  // remain untouched during historical recovery.
+  const { extractReleaseNotes } = await import("./release-notes.mjs");
+  const notes = existingRelease
+    ? null
+    : extractReleaseNotes(
+        readFileSync(resolve(root, "CHANGELOG.md"), "utf8"),
+        pkg.version,
+      );
   if (mode === "verify") return;
   if (mode !== "publish") throw Error("Expected publish mode");
   const configured = new URL(env.PUBLIC_ORIGIN),
@@ -549,31 +571,31 @@ export async function publish({
   const exact = rest("git/ref/tags/" + tag);
   if (exact.object.type !== "commit" || exact.object.sha !== sha)
     throw Error("Tag readback failed");
-  const published = JSON.parse(
-    gh(
-      "api",
-      "--paginate",
-      "--slurp",
-      "repos/" + env.GITHUB_REPOSITORY + "/releases?per_page=100",
-    ),
-  )
-    .flat()
-    .find((r) => r.tag_name === tag);
+  const published = publishedReleases().find((r) => r.tag_name === tag);
   if (published?.draft)
     throw Error("Existing draft release needs owner review");
   if ((await deployed()) !== provedVersion)
     throw Error("Active version changed before release");
-  if (!published)
-    gh(
-      "release",
-      "create",
-      tag,
-      "--verify-tag",
-      "--title",
-      tag,
-      "--notes-file",
-      "CHANGELOG.md",
-    );
+  if (!published) {
+    if (!notes) throw Error("Release disappeared during publication");
+    const directory = mkdtempSync(resolve(tmpdir(), "overlap-notes-"));
+    try {
+      const file = resolve(directory, "notes.md");
+      writeFileSync(file, notes, { mode: 0o600 });
+      gh(
+        "release",
+        "create",
+        tag,
+        "--verify-tag",
+        "--title",
+        tag,
+        "--notes-file",
+        file,
+      );
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
   const release = JSON.parse(
     gh("release", "view", tag, "--json", "isDraft,tagName"),
   );
