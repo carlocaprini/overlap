@@ -1,10 +1,11 @@
 import { defineConfig } from "@playwright/test";
 import { randomBytes } from "node:crypto";
 process.env.OVERLAP_TEST_PASSWORD ||= randomBytes(24).toString("base64url");
+const portBase = Number(process.env.OVERLAP_TEST_PORT_BASE || 8791);
 const suites = ["access", "flows", "parity", "visual"].map((name, i) => ({
   name,
-  port: 8791 + i,
-  url: "http://127.0.0.1:" + (8791 + i),
+  port: portBase + i,
+  url: "http://127.0.0.1:" + (portBase + i),
 }));
 export default defineConfig({
   projects: suites.map((s) => ({

@@ -25,6 +25,7 @@ import {
 } from "./common";
 import { Links, type Saved, type Command } from "./links";
 import { HostAvailability } from "./policy";
+import { WeeklyWorkspace } from "./weekly-workspace";
 type Health = {
   provider: "google" | "icloud";
   health: string;
@@ -1102,6 +1103,7 @@ const tabs = [
   "Overview",
   "Links",
   "Availability",
+  "Weekly overview",
   "Bookings",
   "Calendars",
   "Profile",
@@ -1379,12 +1381,20 @@ export function Admin() {
     await loadSignedInState();
   }
   const [dirtyLink, setDirtyLink] = useState(false);
+  const [dirtyWeekly, setDirtyWeekly] = useState(false);
+  const [uncertainWeekly, setUncertainWeekly] = useState(false);
   const allowLeave = () =>
-    tab !== "Links" ||
-    !dirtyLink ||
-    confirm(
-      "Discard unsaved invitation changes? Choose Cancel to keep editing.",
-    );
+    !(tab === "Weekly overview" && uncertainWeekly) &&
+    (tab !== "Weekly overview" ||
+      !dirtyWeekly ||
+      confirm(
+        "Discard unsaved weekly changes? Choose Cancel to keep editing.",
+      )) &&
+    (tab !== "Links" ||
+      !dirtyLink ||
+      confirm(
+        "Discard unsaved invitation changes? Choose Cancel to keep editing.",
+      ));
   useEffect(() => {
     if (tab === "Calendars" && auth) {
       const target = location.hash.slice(1);
@@ -1394,9 +1404,24 @@ export function Admin() {
   }, [tab, auth]);
   const navigate = (v: string, id = "", target = "") => {
     if ((v === tab && id === booking) || !allowLeave()) return;
+    if (
+      v === "Weekly overview" &&
+      schedule &&
+      state &&
+      JSON.stringify(schedule) !== JSON.stringify(state.host.schedule)
+    ) {
+      if (
+        !confirm(
+          "Discard unsaved host availability changes before opening the weekly overview?",
+        )
+      )
+        return;
+      scheduleDraft.discard();
+    }
     if (v === "Overview") received.current = 0;
     setBooking(id);
     setDirtyLink(false);
+    setDirtyWeekly(false);
     setTab(v);
     setMsg("");
     const u = new URL(location.href);
@@ -1551,7 +1576,12 @@ export function Admin() {
             )}
             {tab === "Overview" && (
               <>
-                <Overview state={state} navigate={navigate} command={command} pending={pending} />
+                <Overview
+                  state={state}
+                  navigate={navigate}
+                  command={command}
+                  pending={pending}
+                />
                 <WhatsNew version={installedVersion} />
               </>
             )}
@@ -1574,18 +1604,35 @@ export function Admin() {
               />
             )}
             {tab === "Availability" && schedule && (
-              <HostAvailability
-                value={schedule}
-                saved={state.host.schedule}
-                zone={state.host.profile.zone}
-                set={scheduleDraft.change}
-                save={async () => {
-                  await command("update_availability_policy", {
-                    schedule,
-                    revision: scheduleDraft.revision,
-                  });
-                  scheduleDraft.discardSubmitted();
-                }}
+              <>
+                <button
+                  type="button"
+                  onClick={() => navigate("Weekly overview")}
+                >
+                  Weekly overview
+                </button>
+                <HostAvailability
+                  value={schedule}
+                  saved={state.host.schedule}
+                  zone={state.host.profile.zone}
+                  set={scheduleDraft.change}
+                  save={async () => {
+                    await command("update_availability_policy", {
+                      schedule,
+                      revision: scheduleDraft.revision,
+                    });
+                    scheduleDraft.discardSubmitted();
+                  }}
+                />
+              </>
+            )}
+            {tab === "Weekly overview" && (
+              <WeeklyWorkspace
+                state={state}
+                accept={acceptState}
+                onDirty={setDirtyWeekly}
+                onUncertain={setUncertainWeekly}
+                navigate={navigate}
               />
             )}
             {tab === "Profile" && profile && (
@@ -1686,7 +1733,9 @@ export function Admin() {
               <ConfigFiles state={state} post={post} />
             )}
           </div>
-          <footer className="admin-release"><ReleaseLinks version={installedVersion} /></footer>
+          <footer className="admin-release">
+            <ReleaseLinks version={installedVersion} />
+          </footer>
         </main>
       )}
     </>

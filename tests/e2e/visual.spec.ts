@@ -7,6 +7,571 @@ import {
 } from "@playwright/test";
 import { defaultLink, emptyConfig } from "../../src/domain/config";
 import AxeBuilder from "@axe-core/playwright";
+test("weekly overview keeps link layers separate and explicitly converts inheritance", async ({
+  page,
+}) => {
+  const { host } = emptyConfig();
+  host.schedule.weekly = [[[540, 1020]], [], [], [], [], [], []];
+  const intro = defaultLink(),
+    consultation = defaultLink(),
+    inherited = defaultLink();
+  intro.enabled = consultation.enabled = inherited.enabled = true;
+  intro.text.en.title = "Intro";
+  consultation.text.en.title = "Consultation";
+  inherited.text.en.title = "Inherited";
+  intro.schedule.weekly = [[[540, 720]], [], [], [], [], [], []];
+  consultation.schedule.weekly = [[[660, 1140]], [], [], [], [], [], []];
+  const links = [intro, consultation, inherited].map((config, index) => ({
+    id: `00000000-0000-4000-8000-00000000000${index + 1}`,
+    key: `synthetic${index}`,
+    config,
+  }));
+  await page.route("**/api/v1/admin/state*", (route) =>
+    route.fulfill({
+      json: {
+        host,
+        links,
+        health: [],
+        csrf: "test",
+        revision: 1,
+        usage: { day: null, week: null },
+        agenda: {
+          asOf: 1,
+          until: 2,
+          today: [],
+          next: null,
+          review: 0,
+          firstReview: null,
+        },
+        upcoming: [],
+        recoveryCount: 0,
+        recovery: [],
+      },
+    }),
+  );
+  await page.goto("/admin");
+  await page.getByRole("button", { name: "Availability", exact: true }).click();
+  await page.getByRole("button", { name: "Weekly overview" }).last().click();
+  await expect(
+    page.getByRole("heading", { name: "Weekly overview" }),
+  ).toBeVisible();
+  await expect(page.getByText(/calendar conflicts/)).toBeVisible();
+  await expect(
+    page.getByLabel("Inherited (enabled, inherited)"),
+  ).not.toBeChecked();
+  await expect(
+    page.getByRole("button", { name: /Intro 09:00–12:00/ }).first(),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: /Intro 09:00–12:00/ })
+    .first()
+    .focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByLabel("Start time")).toHaveValue("09:00");
+  const consultationWindow = page.locator(".weekly-window").filter({
+    has: page.getByRole("button", {
+      name: /Consultation 11:00–19:00, Monday/,
+    }),
+  });
+  await expect(consultationWindow.locator(".weekly-outside")).toHaveCount(1);
+  await page
+    .getByLabel("Select layer")
+    .selectOption({ label: "Inherited (inherited)" });
+  await page.getByRole("button", { name: "Add interval" }).click();
+  const dialog = page.getByRole("dialog", { name: "Convert inherited hours" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(
+    page.getByLabel("Inherited (enabled, inherited)"),
+  ).not.toBeChecked();
+  await page.getByRole("button", { name: "Add interval" }).click();
+  await dialog.getByRole("button", { name: "Copy host hours" }).click();
+  await expect(
+    page.getByLabel("Inherited (enabled, custom hours)"),
+  ).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 800 });
+  await expect(page.locator("html")).toHaveJSProperty("scrollWidth", 320);
+  const accessibility = await new AxeBuilder({ page })
+    .include(".weekly-overview")
+    .analyze();
+  expect(accessibility.violations).toEqual([]);
+});
+test("weekly draft saves once and retains edits on revision conflict", async ({
+  page,
+}) => {
+  const { host } = emptyConfig();
+  host.schedule.weekly = [[[550, 610]], [], [], [], [], [], []];
+  const state = {
+    host,
+    links: [],
+    health: [],
+    csrf: "test",
+    revision: 1,
+    usage: { day: null, week: null },
+    agenda: {
+      asOf: 1,
+      until: 2,
+      today: [],
+      next: null,
+      review: 0,
+      firstReview: null,
+    },
+    upcoming: [],
+    recoveryCount: 0,
+    recovery: [],
+  };
+  let writes = 0;
+  let conflict = false;
+  await page.route("**/api/v1/admin/state*", (route) =>
+    route.fulfill({ json: state }),
+  );
+  await page.route("**/api/v1/admin/weekly", async (route) => {
+    writes++;
+    const body = route.request().postDataJSON();
+    if (conflict)
+      return route.fulfill({ status: 409, json: { error: "stale_revision" } });
+    expect(body.revision).toBe(state.revision);
+    state.host.schedule.weekly = body.host;
+    state.revision++;
+    await route.fulfill({ json: { revision: state.revision, changed: true } });
+  });
+  await page.goto("/admin");
+  await page.getByRole("button", { name: "Availability", exact: true }).click();
+  await page.getByRole("button", { name: "Weekly overview" }).last().click();
+  await page.getByLabel("Weekday").selectOption({ label: "Tuesday" });
+  await page.getByLabel("Start time").fill("11:00");
+  await page.getByLabel("End time").fill("12:00");
+  await expect(
+    page.getByText(/Apply the interval editor changes before saving/),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Save changes" }),
+  ).toBeDisabled();
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await page.getByRole("button", { name: "Availability", exact: true }).click();
+  await expect(page.getByLabel("Start time")).toHaveValue("11:00");
+  await page.getByRole("button", { name: "Create interval" }).click();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect.poll(() => state.revision).toBe(2);
+  expect(writes).toBe(1);
+  expect(state.host.schedule.weekly[0]).toEqual([[550, 610]]);
+  expect(state.host.schedule.weekly[1]).toEqual([[660, 720]]);
+  const offGrid = page.locator(".weekly-window").filter({
+    has: page.getByRole("button", { name: /Host 09:10–10:10, Monday/ }),
+  });
+  await offGrid.scrollIntoViewIfNeeded();
+  const offGridBox = (await offGrid
+    .locator(".weekly-window-button")
+    .boundingBox())!;
+  const fridayBox = (await page
+    .locator(".weekly-timeline")
+    .nth(4)
+    .boundingBox())!;
+  await page.mouse.move(
+    offGridBox.x + offGridBox.width / 2,
+    offGridBox.y + offGridBox.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.move(
+    fridayBox.x + fridayBox.width / 2,
+    offGridBox.y + offGridBox.height / 2,
+    { steps: 4 },
+  );
+  await page.mouse.up();
+  await expect(
+    page.getByRole("button", { name: /Host 09:15–10:15, Friday/ }).first(),
+  ).toBeVisible();
+  conflict = true;
+  const timeline = page.locator(".weekly-timeline").nth(2);
+  await timeline.scrollIntoViewIfNeeded();
+  const box = (await timeline.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + (box.height * 11) / 24);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, box.y + (box.height * 12) / 24, {
+    steps: 4,
+  });
+  await expect(page.locator(".weekly-preview")).toContainText("11:00–12:00");
+  await page.mouse.up();
+  const created = page.locator(".weekly-window").filter({
+    has: page.getByRole("button", { name: /Host 11:00–12:00, Wednesday/ }),
+  });
+  const source = (await created
+    .locator(".weekly-window-button")
+    .boundingBox())!;
+  const destination = (await page
+    .locator(".weekly-timeline")
+    .nth(3)
+    .boundingBox())!;
+  await page.mouse.move(
+    source.x + source.width / 2,
+    source.y + source.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.move(
+    destination.x + destination.width / 2,
+    source.y + source.height / 2,
+    { steps: 4 },
+  );
+  await page.mouse.up();
+  const moved = page.locator(".weekly-window").filter({
+    has: page.getByRole("button", { name: /Host 11:00–12:00, Thursday/ }),
+  });
+  await expect(moved).toBeVisible();
+  const firstHandle = (await moved
+    .locator(".weekly-handle-start")
+    .boundingBox())!;
+  await page.mouse.move(
+    firstHandle.x + firstHandle.width / 2,
+    firstHandle.y + 3,
+  );
+  await page.mouse.down();
+  await page.mouse.move(
+    firstHandle.x + firstHandle.width / 2,
+    firstHandle.y + 3 + 10,
+    { steps: 3 },
+  );
+  await page.mouse.up();
+  const resized = page.locator(".weekly-window").filter({
+    has: page.getByRole("button", { name: /Host 11:15–12:00, Thursday/ }),
+  });
+  await expect(resized).toBeVisible();
+  const lastHandle = (await resized
+    .locator(".weekly-handle-end")
+    .boundingBox())!;
+  await page.mouse.move(
+    lastHandle.x + lastHandle.width / 2,
+    lastHandle.y + lastHandle.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.move(
+    lastHandle.x + lastHandle.width / 2,
+    lastHandle.y + lastHandle.height / 2 + 10,
+    { steps: 3 },
+  );
+  await page.mouse.up();
+  await expect(
+    page.getByRole("button", { name: /Host 11:15–12:15, Thursday/ }).first(),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByText(/Configuration changed elsewhere/)).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /Host 11:15–12:15, Thursday/ }).last(),
+  ).toBeVisible();
+  expect(state.host.schedule.weekly[2]).toEqual([]);
+});
+
+test("weekly overview can show and select an inherited layer among 128 links", async ({
+  page,
+}) => {
+  const { host } = emptyConfig();
+  host.schedule.weekly = [[[540, 1020]], [], [], [], [], [], []];
+  const links = Array.from({ length: 128 }, (_, index) => {
+    const config = defaultLink();
+    config.enabled = true;
+    config.text.en.title = "Same name";
+    return {
+      id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+      key: `synthetic${index}`,
+      config,
+    };
+  });
+  await page.route("**/api/v1/admin/state*", (route) =>
+    route.fulfill({
+      json: {
+        host,
+        links,
+        health: [],
+        csrf: "test",
+        revision: 1,
+        usage: { day: null, week: null },
+        agenda: {
+          asOf: 1,
+          until: 2,
+          today: [],
+          next: null,
+          review: 0,
+          firstReview: null,
+        },
+        upcoming: [],
+        recoveryCount: 0,
+        recovery: [],
+      },
+    }),
+  );
+  await page.goto("/admin");
+  await page.getByRole("button", { name: "Availability", exact: true }).click();
+  await page.getByRole("button", { name: "Weekly overview" }).last().click();
+  const layer = page.getByLabel("Same name (link 128) (enabled, inherited)");
+  await expect(layer).not.toBeChecked();
+  await layer.check();
+  await expect(
+    page
+      .getByRole("button", { name: /Same name \(link 128\) 09:00–17:00/ })
+      .first(),
+  ).toBeVisible();
+  await page
+    .getByLabel("Select layer")
+    .selectOption({ label: "Same name (link 128) (inherited)" });
+  await page.getByRole("button", { name: "Add interval" }).click();
+  await page
+    .getByRole("dialog", { name: "Convert inherited hours" })
+    .getByRole("button", { name: "Cancel" })
+    .click();
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator("html")).toHaveJSProperty("scrollWidth", 390);
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await expect(page.locator("html")).toHaveJSProperty("scrollWidth", 768);
+  await page
+    .getByRole("combobox", { name: "Control Center section" })
+    .selectOption("Availability");
+  await expect(
+    page.getByRole("button", { name: "Copy hours for Monday" }),
+  ).toBeVisible();
+});
+
+test("weekly lost response replays the same request without claiming overwritten hours", async ({
+  page,
+}) => {
+  const { host } = emptyConfig();
+  const state = {
+    host,
+    links: [],
+    health: [],
+    csrf: "test",
+    revision: 1,
+    usage: { day: null, week: null },
+    agenda: {
+      asOf: 1,
+      until: 2,
+      today: [],
+      next: null,
+      review: 0,
+      firstReview: null,
+    },
+    upcoming: [],
+    recoveryCount: 0,
+    recovery: [],
+  };
+  const attempts: unknown[] = [];
+  await page.route("**/api/v1/admin/state*", (route) =>
+    route.fulfill({ json: state }),
+  );
+  await page.route("**/api/v1/admin/weekly", async (route) => {
+    const body = route.request().postDataJSON();
+    attempts.push(body);
+    if (attempts.length === 1) {
+      state.host.schedule.weekly = body.host;
+      state.revision = 2;
+      state.host.schedule.weekly = [[[780, 840]], [], [], [], [], [], []];
+      state.revision = 3;
+      return route.abort("failed");
+    }
+    await route.fulfill({ json: { revision: 2, changed: true } });
+  });
+  await page.goto("/admin");
+  await page.getByRole("button", { name: "Availability", exact: true }).click();
+  await page.getByRole("button", { name: "Weekly overview" }).last().click();
+  await page.getByLabel("Start time").fill("09:10");
+  await page.getByLabel("End time").fill("10:10");
+  await page.getByRole("button", { name: "Create interval" }).click();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByText(/result is uncertain/)).toBeVisible();
+  await page.getByRole("button", { name: "Retry same request" }).click();
+  await expect(
+    page.getByText(/save was acknowledged, but current hours differ/),
+  ).toBeVisible();
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]).toEqual(attempts[0]);
+  await expect(
+    page.getByRole("button", { name: /Host 09:10–10:10/ }).first(),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Weekly changes saved and verified."),
+  ).toHaveCount(0);
+});
+
+test("weekly request lost before write retries without creating a second intent", async ({
+  page,
+}) => {
+  const { host } = emptyConfig();
+  const state = {
+    host,
+    links: [],
+    health: [],
+    csrf: "test",
+    revision: 1,
+    usage: { day: null, week: null },
+    agenda: {
+      asOf: 1,
+      until: 2,
+      today: [],
+      next: null,
+      review: 0,
+      firstReview: null,
+    },
+    upcoming: [],
+    recoveryCount: 0,
+    recovery: [],
+  };
+  const attempts: unknown[] = [];
+  await page.route("**/api/v1/admin/state*", (route) =>
+    route.fulfill({ json: state }),
+  );
+  await page.route("**/api/v1/admin/weekly", async (route) => {
+    const body = route.request().postDataJSON();
+    attempts.push(body);
+    if (attempts.length === 1) return route.abort("failed");
+    state.host.schedule.weekly = body.host;
+    state.revision = 2;
+    return route.fulfill({ json: { revision: 2, changed: true } });
+  });
+  await page.goto("/admin");
+  await page.getByRole("button", { name: "Weekly overview" }).click();
+  await page.getByLabel("Start time").fill("09:10");
+  await page.getByLabel("End time").fill("10:10");
+  await page.getByRole("button", { name: "Create interval" }).click();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByText(/result is uncertain/)).toBeVisible();
+  expect(state.revision).toBe(1);
+  await expect(
+    page.getByText("Weekly changes saved and verified."),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Retry same request" }).click();
+  await expect(
+    page.getByText("Weekly changes saved and verified."),
+  ).toBeVisible();
+  expect(attempts[1]).toEqual(attempts[0]);
+});
+
+test("weekly editor preserves Sunday overnight hours and rejects a ninth interval", async ({
+  page,
+}) => {
+  const { host } = emptyConfig();
+  host.schedule.weekly = [
+    Array.from({ length: 8 }, (_, i): [number, number] => [
+      i * 60,
+      i * 60 + 30,
+    ]),
+    [],
+    [],
+    [],
+    [],
+    [],
+    [[1390, 80]],
+  ];
+  const state = {
+    host,
+    links: [],
+    health: [],
+    csrf: "test",
+    revision: 1,
+    usage: { day: null, week: null },
+    agenda: {
+      asOf: 1,
+      until: 2,
+      today: [],
+      next: null,
+      review: 0,
+      firstReview: null,
+    },
+    upcoming: [],
+    recoveryCount: 0,
+    recovery: [],
+  };
+  let writes = 0;
+  await page.route("**/api/v1/admin/state*", (route) =>
+    route.fulfill({ json: state }),
+  );
+  await page.route("**/api/v1/admin/weekly", async (route) => {
+    writes++;
+    const body = route.request().postDataJSON();
+    state.host.schedule.weekly = body.host;
+    state.revision++;
+    await route.fulfill({ json: { revision: state.revision, changed: true } });
+  });
+  await page.goto("/admin");
+  await page.getByRole("button", { name: "Weekly overview" }).click();
+  await expect(
+    page.getByRole("button", { name: /Host 23:10–24:00, Sunday/ }).first(),
+  ).toBeVisible();
+  await expect(
+    page
+      .getByRole("button", {
+        name: /Host 00:00–01:20, Monday.*continues from Sunday/,
+      })
+      .first(),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Create interval" }).click();
+  await expect(
+    page.getByText("Each day can have at most eight intervals."),
+  ).toBeVisible();
+  expect(writes).toBe(0);
+  await page.getByLabel("Weekday").selectOption({ label: "Tuesday" });
+  await page.getByRole("button", { name: "Create interval" }).click();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(
+    page.getByText("Weekly changes saved and verified."),
+  ).toBeVisible();
+  expect(state.host.schedule.weekly[6]).toEqual([[1390, 80]]);
+  expect(state.host.schedule.weekly[0]).toHaveLength(8);
+  expect(writes).toBe(1);
+});
+
+test("weekly save requires a valid receipt even when current hours match", async ({
+  page,
+}) => {
+  const { host } = emptyConfig();
+  const state = {
+    host,
+    links: [],
+    health: [],
+    csrf: "test",
+    revision: 1,
+    usage: { day: null, week: null },
+    agenda: {
+      asOf: 1,
+      until: 2,
+      today: [],
+      next: null,
+      review: 0,
+      firstReview: null,
+    },
+    upcoming: [],
+    recoveryCount: 0,
+    recovery: [],
+  };
+  const attempts: unknown[] = [];
+  await page.route("**/api/v1/admin/state*", (route) =>
+    route.fulfill({ json: state }),
+  );
+  await page.route("**/api/v1/admin/weekly", async (route) => {
+    const body = route.request().postDataJSON();
+    attempts.push(body);
+    if (attempts.length === 1) {
+      state.host.schedule.weekly = body.host;
+      state.revision = 2;
+      return route.fulfill({ json: {} });
+    }
+    return route.fulfill({ json: { revision: 2, changed: true } });
+  });
+  await page.goto("/admin");
+  await page.getByRole("button", { name: "Weekly overview" }).click();
+  await page.getByLabel("Start time").fill("09:10");
+  await page.getByLabel("End time").fill("10:10");
+  await page.getByRole("button", { name: "Create interval" }).click();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByText(/result is uncertain/)).toBeVisible();
+  await expect(
+    page.getByText("Weekly changes saved and verified."),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Retry same request" }).click();
+  await expect(
+    page.getByText("Weekly changes saved and verified."),
+  ).toBeVisible();
+  expect(attempts[1]).toEqual(attempts[0]);
+});
+
 async function controlContrast(control: Locator, outline = false) {
   return control.evaluate((el, outline) => {
     const luminance = (rgb: string) => {
@@ -1660,7 +2225,7 @@ test("Control Center navigation and form rows fit narrow screens", async ({
   await expect(
     page
       .getByRole("navigation", { name: "Control Center sections" })
-      .getByRole("button", { name: "Overview" }),
+      .getByRole("button", { name: "Overview", exact: true }),
   ).toHaveAttribute("aria-current", "page");
   const today = await page
       .getByRole("region", { name: "Today", exact: true })
@@ -2430,7 +2995,7 @@ test("owner can consult a fresh agenda without losing drafts or changing their o
   const refreshed = page.waitForResponse((r) =>
     r.url().endsWith("state?refresh=passive"),
   );
-  await nav.getByRole("button", { name: "Overview" }).click();
+  await nav.getByRole("button", { name: "Overview", exact: true }).click();
   await refreshed;
   await nav.getByRole("button", { name: "Profile" }).click();
   await expect(name).toHaveValue("Unsaved host");

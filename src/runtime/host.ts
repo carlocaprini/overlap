@@ -7,6 +7,7 @@ import {
   invitationPath,
   localDate,
   translate,
+  week,
   zone,
   locale,
 } from "../domain/config";
@@ -670,6 +671,68 @@ export class HostObject extends DurableObject<Env> {
           .parse(v);
         return json(
           this.db.save(q.file, q.revision, "owner", "file_apply", q.dry),
+        );
+      }
+      if (p === "/admin/weekly") {
+        const q = z
+          .strictObject({
+            revision: z.number().int().positive(),
+            request: z.uuid(),
+            host: week.optional(),
+            links: z
+              .array(z.strictObject({ id: z.uuid(), weekly: week.nullable() }))
+              .max(128),
+          })
+          .parse(v);
+        check(
+          new Set(q.links.map((link) => link.id)).size === q.links.length,
+          "duplicate_link",
+        );
+        const fingerprint = await digest(canonical(["weekly_hours", q]));
+        return json(
+          this.db.tx(() => {
+            validate();
+            const previous = this.db.one<{
+              actor: string;
+              fingerprint: string;
+              result: string;
+            }>("SELECT * FROM requests WHERE id=?", q.request);
+            if (previous) {
+              check(
+                previous.actor === "owner" &&
+                  previous.fingerprint === fingerprint,
+                "request_conflict",
+                409,
+              );
+              return JSON.parse(previous.result);
+            }
+            const { file } = this.db.config();
+            if (q.host) file.host.schedule.weekly = q.host;
+            for (const change of q.links) {
+              const link = file.links.find((row) => row.id === change.id);
+              check(link, "unknown_link", 404);
+              link.config.schedule.weekly = change.weekly;
+            }
+            const result = this.db.save(
+              file,
+              q.revision,
+              "owner",
+              "weekly_hours",
+              false,
+              {
+                resource: "configuration",
+                correlation: q.request,
+              },
+            );
+            this.db.run(
+              "INSERT INTO requests VALUES(?,?,?,?)",
+              q.request,
+              "owner",
+              fingerprint,
+              JSON.stringify(result),
+            );
+            return result;
+          }),
         );
       }
       if (p === "/admin/token") {
