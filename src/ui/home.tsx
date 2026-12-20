@@ -177,8 +177,8 @@ export function HomePage({
                 />
                 <figcaption>
                   {t(
-                    "Synthetic example · Tuesday and Thursday mornings · 24 hours’ notice",
-                    "Esempio simulato · martedì e giovedì mattina · 24 ore di preavviso",
+                    "Synthetic example · Tuesday and Thursday, 10:00–12:30 · 24 hours’ notice",
+                    "Esempio simulato · martedì e giovedì, 10:00–12:30 · 24 ore di preavviso",
                   )}
                   {" · "}
                   <a href={`/home-fixtures/intro-${lang}.png`}>
