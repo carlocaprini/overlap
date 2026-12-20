@@ -100,7 +100,7 @@ export async function remote(url: string, init: RequestInit = {}) {
     signal: AbortSignal.timeout(8000),
   });
 }
-function retryAfter(response: Response, quotaDenied = false) {
+export function retryAfter(response: Response, quotaDenied = false) {
   if (quotaDenied || [429, 503].includes(response.status)) {
     const header = response.headers.get("Retry-After");
     if (header) {

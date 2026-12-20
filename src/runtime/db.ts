@@ -1,3 +1,4 @@
+import { stopConfirmations } from "./confirmation-store";
 import { generatedMeeting } from "../domain/meeting";
 import {
   emptyConfig,
@@ -153,6 +154,31 @@ export class Store {
       !version || version === 1 || version === 2 || version === 3,
       "unsupported_schema",
       503,
+    );
+    this.run(
+      "CREATE TABLE IF NOT EXISTS gmail_grant(singleton INTEGER PRIMARY KEY CHECK(singleton=1),subject TEXT NOT NULL,email TEXT NOT NULL,generation INTEGER NOT NULL,secret TEXT NOT NULL,health TEXT NOT NULL)",
+    );
+    this.run(
+      "CREATE TABLE IF NOT EXISTS confirmation_jobs(booking TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'confirmation',template TEXT NOT NULL,subject TEXT NOT NULL,sender TEXT NOT NULL,generation INTEGER NOT NULL,state TEXT NOT NULL,due INTEGER NOT NULL,attempt INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 1,reason TEXT NOT NULL DEFAULT '',PRIMARY KEY(booking,kind))",
+    );
+    if (
+      !this.rows<{ name: string }>("PRAGMA table_info(confirmation_jobs)").some(
+        (column) => column.name === "kind",
+      )
+    ) {
+      this.run(
+        "ALTER TABLE confirmation_jobs RENAME TO confirmation_jobs_legacy",
+      );
+      this.run(
+        "CREATE TABLE confirmation_jobs(booking TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'confirmation',template TEXT NOT NULL,subject TEXT NOT NULL,sender TEXT NOT NULL,generation INTEGER NOT NULL,state TEXT NOT NULL,due INTEGER NOT NULL,attempt INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 1,reason TEXT NOT NULL DEFAULT '',PRIMARY KEY(booking,kind))",
+      );
+      this.run(
+        "INSERT INTO confirmation_jobs(booking,template,subject,sender,generation,state,due,attempt,revision,reason) SELECT booking,template,subject,sender,generation,state,due,attempt,revision,reason FROM confirmation_jobs_legacy",
+      );
+      this.run("DROP TABLE confirmation_jobs_legacy");
+    }
+    this.run(
+      "CREATE INDEX IF NOT EXISTS confirmation_due ON confirmation_jobs(state,due)",
     );
     this.run(
       "CREATE TABLE IF NOT EXISTS challenge_claims(proof TEXT PRIMARY KEY,intent TEXT NOT NULL,verification TEXT NOT NULL,expires INTEGER NOT NULL)",
@@ -427,6 +453,7 @@ export class Store {
         const changes: string[] = [];
         for (const section of [
           "profile",
+          "confirmationEmail",
           "paused",
           "schedule",
           "calendars",
@@ -443,6 +470,18 @@ export class Store {
         }
         return { revision, changed: changes.length > 0, changes };
       }
+      if (
+        previous.file.host.confirmationEmail?.enabled &&
+        !file.host.confirmationEmail?.enabled
+      )
+        stopConfirmations(this, "disabled");
+      for (const row of file.links)
+        if (
+          previous.file.links.find((l) => l.id === row.id)?.config
+            .confirmationEmail?.enabled &&
+          !row.config.confirmationEmail?.enabled
+        )
+          stopConfirmations(this, "disabled", row.id);
       for (const provider of ["google", "icloud"] as const) {
         const old = previous.file.host.calendars;
         if (

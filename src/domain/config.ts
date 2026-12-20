@@ -1,3 +1,4 @@
+import { linkEmail, hostEmail } from "./email";
 import { generatedMeeting, meetingSettings } from "./meeting";
 import { z } from "zod";
 import { Temporal } from "@js-temporal/polyfill";
@@ -120,6 +121,7 @@ export const linkSchema = z
       .max(60)
       .nullable(),
     enabled: z.boolean(),
+    confirmationEmail: linkEmail.optional(),
     text: z.strictObject({ en: copy, it: copy }),
     eventTitle: z
       .strictObject({
@@ -163,6 +165,7 @@ export const profile = z.strictObject({
   retentionDays: z.number().int().min(1).max(365),
 });
 export const hostSchema = z.strictObject({
+  confirmationEmail: hostEmail.optional(),
   profile,
   paused: z.boolean(),
   schedule: schedule.extend({ weekly: week }),
