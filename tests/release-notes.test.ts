@@ -1,5 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 // @ts-expect-error This shared Markdown module is written in JavaScript.
 import { extractReleaseNotes } from "../scripts/release-notes.mjs";
 
@@ -73,5 +84,82 @@ test("rejects unclosed fences after substantive nested content", () => {
       () => extractReleaseNotes("## 1.2.0\n\n" + body, "1.2.0"),
       /Unclosed/,
     );
+  }
+});
+
+test("the generated public artifact contains only bounded installed release notes", () => {
+  const root = mkdtempSync(join(tmpdir(), "overlap-release-artifact-"));
+  try {
+    mkdirSync(join(root, "dist"));
+    mkdirSync(join(root, "docs"));
+    writeFileSync(join(root, "LICENSE"), "Synthetic license");
+    writeFileSync(
+      join(root, "package.json"),
+      JSON.stringify({ version: "9.8.7" }),
+    );
+    writeFileSync(
+      join(root, "dist/index.html"),
+      '<html lang="en"><title>Fixture</title><div id="root"></div></html>',
+    );
+    for (const guide of ["install", "limits", "mcp", "statistics"])
+      writeFileSync(join(root, "docs", guide + ".md"), "# Synthetic guide\n");
+    const changelog = (text: string) =>
+      "# Changelog\n\n## Unreleased\n- pending-sentinel\n\n## 9.9.0\n- newer-sentinel\n\n## 9.8.7\n\n### Changes\n\n<!-- private-comment-sentinel -->\n\n- " +
+      text +
+      "\n\n## 9.8.6\n- older-sentinel\n";
+    writeFileSync(join(root, "CHANGELOG.md"), changelog("Public improvement"));
+    const script = fileURLToPath(
+      new URL("../scripts/static-pages.mjs", import.meta.url),
+    );
+    const generate = () =>
+      execFileSync(
+        process.execPath,
+        ["--import", import.meta.resolve("tsx"), script],
+        {
+          cwd: root,
+          stdio: "pipe",
+          env: {
+            ...process.env,
+            TSX_TSCONFIG_PATH: fileURLToPath(
+              new URL("../tsconfig.json", import.meta.url),
+            ),
+          },
+        },
+      );
+    generate();
+    const raw = readFileSync(join(root, "dist/release-notes.json"), "utf8");
+    const artifact = JSON.parse(raw);
+    assert.equal(artifact.version, "9.8.7");
+    assert.equal(artifact.truncated, false);
+    assert.equal(artifact.excerpt, "Public improvement");
+    for (const forbidden of [
+      "pending-sentinel",
+      "newer-sentinel",
+      "older-sentinel",
+      "private-comment-sentinel",
+    ])
+      assert.equal(raw.includes(forbidden), false);
+    writeFileSync(
+      join(root, "CHANGELOG.md"),
+      changelog("Public improvement " + "x".repeat(950)),
+    );
+    generate();
+    const bounded = JSON.parse(
+      readFileSync(join(root, "dist/release-notes.json"), "utf8"),
+    );
+    assert.equal(bounded.version, "9.8.7");
+    assert.equal(bounded.truncated, true);
+    assert.equal(bounded.excerpt.length, 900);
+    writeFileSync(
+      join(root, "CHANGELOG.md"),
+      "# Changelog\n\n## 9.8.6\n- Older\n",
+    );
+    generate();
+    assert.equal(
+      JSON.parse(readFileSync(join(root, "dist/release-notes.json"), "utf8")),
+      null,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
