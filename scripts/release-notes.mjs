@@ -1,3 +1,5 @@
+import { marked } from "marked";
+
 const semver =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 
@@ -17,27 +19,11 @@ export function extractReleaseNotes(markdown, version) {
       )
   )
     throw Error("Invalid release version");
-  const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
-  const sections = [];
-  let openFence;
-  for (let i = 0; i < lines.length; i++) {
-    const fence = lines[i].match(/^ {0,3}(`{3,}|~{3,})/);
-    if (fence) {
-      const marker = fence[1];
-      if (!openFence) openFence = marker;
-      else if (
-        marker[0] === openFence[0] &&
-        marker.length >= openFence.length &&
-        /^\s*$/.test(lines[i].slice(fence[0].length))
-      )
-        openFence = undefined;
-      continue;
-    }
-    if (openFence) continue;
-    const heading = lines[i].match(/^ {0,3}##\s+(.+?)\s*#*\s*$/);
-    if (heading) sections.push({ index: i, title: heading[1].trim() });
-  }
-  if (openFence) throw Error("Unclosed fenced block in changelog");
+  const tokens = marked.lexer(markdown.replace(/\r\n?/g, "\n"));
+  const sections = tokens
+    .map((token, index) => ({ token, index }))
+    .filter(({ token }) => token.type === "heading" && token.depth === 2)
+    .map(({ token, index }) => ({ index, title: token.text.trim() }));
   if (
     sections.some(
       (section) =>
@@ -49,11 +35,48 @@ export function extractReleaseNotes(markdown, version) {
   if (matches.length !== 1) throw Error("Missing or duplicate release section");
   const start = matches[0].index;
   const end =
-    sections.find((section) => section.index > start)?.index ?? lines.length;
-  const notes = lines.slice(start, end).join("\n").trim();
-  const content = lines
-    .slice(start + 1, end)
-    .filter((line) => line.trim() && !/^\s*#{1,6}(?:\s|$)/.test(line));
-  if (!content.length) throw Error("Empty release section");
-  return notes + "\n";
+    sections.find((section) => section.index > start)?.index ?? tokens.length;
+  const selected = tokens.slice(start, end);
+  const substantive = (token) => {
+    if (
+      token.type === "space" ||
+      token.type === "heading" ||
+      token.type === "hr"
+    )
+      return false;
+    if (token.type === "list")
+      return token.items.some((item) => item.tokens.some(substantive));
+    if (token.type === "blockquote") return token.tokens.some(substantive);
+    if (token.type === "code") {
+      const opening = token.raw.match(/^ {0,3}(`{3,}|~{3,})/);
+      if (opening) {
+        const lines = token.raw.trimEnd().split("\n");
+        const closing =
+          lines.length > 1 && lines.at(-1).match(/^ {0,3}(`{3,}|~{3,})\s*$/);
+        if (
+          !closing ||
+          closing[1][0] !== opening[1][0] ||
+          closing[1].length < opening[1].length
+        )
+          throw Error("Unclosed fenced block in changelog");
+      }
+      return Boolean(token.text.trim());
+    }
+    const text = token.text ?? token.raw ?? "";
+    return Boolean(
+      text
+        .replace(/<!--[\s\S]*?-->/g, "")
+        .replace(/<[^>]*>/g, "")
+        .trim(),
+    );
+  };
+  // Visit all selected tokens even after finding content so malformed fences fail.
+  const hasContent = selected.slice(1).map(substantive).some(Boolean);
+  if (!hasContent) throw Error("Empty release section");
+  return (
+    selected
+      .map((token) => token.raw)
+      .join("")
+      .trim() + "\n"
+  );
 }

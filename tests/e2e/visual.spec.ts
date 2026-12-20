@@ -2778,7 +2778,17 @@ test("installed release links and private notes follow the reported version", as
   await page.goto("/admin");
   await expect(page.getByRole("heading",{name:"What's new in v0.4.0"})).toBeVisible();
   await expect(page.getByText("A public improvement.")).toBeVisible();
-  await page.getByRole("button",{name:"Dismiss"}).click();
+  await page.setViewportSize({width:320,height:840});
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({colorScheme, reducedMotion:"reduce"});
+    await expect(page.locator(".release-notes")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    expect((await new AxeBuilder({page}).include(".release-notes").analyze()).violations).toEqual([]);
+  }
+  await page.getByRole("link",{name:"Read release notes"}).focus();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button",{name:"Dismiss"})).toBeFocused();
+  await page.keyboard.press("Enter");
   await page.reload();
   await expect(page.getByRole("heading",{name:"What's new in v0.4.0"})).toHaveCount(0);
   version="0.5.0";

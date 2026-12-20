@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-// @ts-expect-error The same dependency-free module runs before npm installation.
+// @ts-expect-error This shared Markdown module is written in JavaScript.
 import { extractReleaseNotes } from "../scripts/release-notes.mjs";
 
 test("extracts exact complete release sections, respecting fenced headings", () => {
@@ -35,5 +35,30 @@ test("extracts exact complete release sections, respecting fenced headings", () 
   assert.equal(
     extractReleaseNotes("## 2.0.0-rc.1\n- preview", "2.0.0-rc.1"),
     "## 2.0.0-rc.1\n- preview\n",
+  );
+});
+
+test("preserves nested Markdown and comments, and stops at Setext headings", () => {
+  const text =
+    "## 1.2.0\n\n- Details\n  ## Nested\n  More text\n\n<!--\n## Not a release\n-->\n\n- After comment\n\n1.1.0\n-----\n- Old notes\n";
+  assert.equal(
+    extractReleaseNotes(text, "1.2.0"),
+    "## 1.2.0\n\n- Details\n  ## Nested\n  More text\n\n<!--\n## Not a release\n-->\n\n- After comment\n",
+  );
+  assert.equal(
+    extractReleaseNotes(text, "1.1.0"),
+    "1.1.0\n-----\n- Old notes\n",
+  );
+  assert.throws(
+    () => extractReleaseNotes("## 1.2.0\n<!--\n## Hidden\n-->\n", "1.2.0"),
+    /Empty/,
+  );
+  assert.throws(
+    () => extractReleaseNotes("## 1.2.0\n```\n```\n", "1.2.0"),
+    /Empty/,
+  );
+  assert.throws(
+    () => extractReleaseNotes("## 1.2.0\n<!-- inline -->\n", "1.2.0"),
+    /Empty/,
   );
 });

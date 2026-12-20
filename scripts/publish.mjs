@@ -11,7 +11,6 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { installationConfig } from "./install-config.mjs";
-import { extractReleaseNotes } from "./release-notes.mjs";
 export function verifyAuthority(
   env,
   pr,
@@ -225,14 +224,28 @@ export async function publish({
     return completionOnly;
   };
   const completionOnly = verify();
-  const publishedReleases = () => JSON.parse(
-    gh("api", "--paginate", "--slurp", "repos/" + env.GITHUB_REPOSITORY + "/releases?per_page=100"),
-  ).flat();
+  if (mode === "verify-authority") return;
+  const publishedReleases = () =>
+    JSON.parse(
+      gh(
+        "api",
+        "--paginate",
+        "--slurp",
+        "repos/" + env.GITHUB_REPOSITORY + "/releases?per_page=100",
+      ),
+    ).flat();
   const existingRelease = publishedReleases().find((r) => r.tag_name === tag);
-  if (existingRelease?.draft) throw Error("Existing draft release needs owner review");
+  if (existingRelease?.draft)
+    throw Error("Existing draft release needs owner review");
   // Validate notes before upload or deployment for new releases. Existing releases
   // remain untouched during historical recovery.
-  const notes = existingRelease ? null : extractReleaseNotes(readFileSync(resolve(root, "CHANGELOG.md"), "utf8"), pkg.version);
+  const { extractReleaseNotes } = await import("./release-notes.mjs");
+  const notes = existingRelease
+    ? null
+    : extractReleaseNotes(
+        readFileSync(resolve(root, "CHANGELOG.md"), "utf8"),
+        pkg.version,
+      );
   if (mode === "verify") return;
   if (mode !== "publish") throw Error("Expected publish mode");
   const configured = new URL(env.PUBLIC_ORIGIN),
@@ -569,7 +582,16 @@ export async function publish({
     try {
       const file = resolve(directory, "notes.md");
       writeFileSync(file, notes, { mode: 0o600 });
-      gh("release", "create", tag, "--verify-tag", "--title", tag, "--notes-file", file);
+      gh(
+        "release",
+        "create",
+        tag,
+        "--verify-tag",
+        "--title",
+        tag,
+        "--notes-file",
+        file,
+      );
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
