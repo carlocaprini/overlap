@@ -252,6 +252,8 @@ test("owner form uses the input value and rotation invalidates existing sessions
     contexts.push(context);
     await context.route("**/api/v1/**", async (route) => {
       const request = route.request();
+      if (new URL(request.url()).pathname === "/api/v1/version")
+        return route.fulfill({ json: { version: null } });
       const headers = await request.allHeaders();
       headers["cf-connecting-ip"] = address;
       const response = await mf.dispatchFetch(request.url(), {

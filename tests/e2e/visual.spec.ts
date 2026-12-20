@@ -2311,6 +2311,8 @@ test("owner can read today's agenda and open the exact booking from a phone", as
   const calls: string[] = [];
   await page.route("**/api/v1/**", async (route) => {
     const url = new URL(route.request().url());
+    if (url.pathname === "/api/v1/version")
+      return route.fulfill({ json: { version: null } });
     calls.push(url.pathname);
     if (url.pathname.endsWith("/admin/state"))
       return route.fulfill({ json: snapshot });
@@ -2756,4 +2758,51 @@ test("owner configures localized calendar event titles independently of invitati
   await page.getByRole("button",{name:"Save invitation"}).click();
   await expect.poll(()=>state.revision).toBe(3);
   expect(state.links[0].config.eventTitle).toEqual({en:"",it:""});
+});
+
+test("installed release links and private notes follow the reported version", async ({page}) => {
+  let version: string | null = "0.4.0";
+  let artifact = {version:"0.4.0",excerpt:"A public improvement.",truncated:false};
+  await page.route("**/api/v1/version",route=>route.fulfill({json:{version,commit:"hidden",deployment:"hidden"}}));
+  await page.route("**/release-notes.json",route=>route.fulfill({json:artifact}));
+  await page.goto("/");
+  await expect(page.getByRole("link",{name:"v0.4.0"})).toHaveAttribute("href","https://github.com/carlocaprini/overlap/releases/tag/v0.4.0");
+  await expect(page.getByRole("link",{name:"Changelog",exact:true})).toBeVisible();
+  await page.goto("/it/");
+  await expect(page.getByRole("link",{name:"Novità",exact:true})).toBeVisible();
+  await page.goto("/guides/install/");
+  await expect(page.getByRole("link",{name:"v0.4.0"})).toBeVisible();
+  const {host}=emptyConfig();
+  const state={host,links:[],health:[],csrf:"test",usage:{day:null,week:null},agenda:{asOf:1,until:2,today:[],next:null,review:0,firstReview:null},upcoming:[],recoveryCount:0,recovery:[],revision:1};
+  await page.route("**/api/v1/admin/state*",route=>route.fulfill({json:state}));
+  await page.goto("/admin");
+  await expect(page.getByRole("heading",{name:"What's new in v0.4.0"})).toBeVisible();
+  await expect(page.getByText("A public improvement.")).toBeVisible();
+  await page.setViewportSize({width:320,height:840});
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({colorScheme, reducedMotion:"reduce"});
+    await expect(page.locator(".release-notes")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    expect((await new AxeBuilder({page}).include(".release-notes").analyze()).violations).toEqual([]);
+  }
+  await page.getByRole("link",{name:"Read release notes"}).focus();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button",{name:"Dismiss"})).toBeFocused();
+  await page.keyboard.press("Enter");
+  await page.reload();
+  await expect(page.getByRole("heading",{name:"What's new in v0.4.0"})).toHaveCount(0);
+  version="0.5.0";
+  artifact={version:"0.4.0",excerpt:"Wrong release.",truncated:false};
+  await page.reload();
+  await expect(page.getByRole("link",{name:"v0.5.0"})).toBeVisible();
+  await expect(page.getByText("Wrong release.")).toHaveCount(0);
+  artifact={version:"0.5.0",excerpt:"<script>unsafe</script> New release.",truncated:true};
+  await page.reload();
+  await expect(page.getByRole("heading",{name:"What's new in v0.5.0"})).toBeVisible();
+  await expect(page.getByText("<script>unsafe</script> New release.…")).toBeVisible();
+  await expect(page.locator(".release-notes script")).toHaveCount(0);
+  version="invalid";
+  await page.goto("/");
+  await expect(page.getByRole("link",{name:/^v\d/})).toHaveCount(0);
+  await expect(page.getByRole("link",{name:"Changelog",exact:true})).toBeVisible();
 });

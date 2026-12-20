@@ -304,7 +304,7 @@ footer {
   gap: clamp(2rem, 5vw, 5rem);
 }
 .project-info p { color: var(--muted); max-width: 52ch; }
-.home-footer, .footer-links, .preferences {
+.home-footer, .footer-links, .preferences, #guide-release {
   display: flex;
   flex-wrap: wrap;
   align-items: center;

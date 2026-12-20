@@ -9,6 +9,7 @@ import {
   type FormEvent,
 } from "react";
 import { LinkStatistics } from "./statistics";
+import { ReleaseLinks, useInstalledVersion, WhatsNew } from "./release";
 import { Overview, healthText as healthLabel } from "./overview";
 import type { overviewAgenda } from "../runtime/overview";
 import { type Host, type Config } from "../domain/config";
@@ -1156,6 +1157,7 @@ export function Admin() {
   const [booking, setBooking] = useState(
     () => new URLSearchParams(location.search).get("booking") || "",
   );
+  const installedVersion = useInstalledVersion(auth);
   const profileDraft = useOwnerDraft(state?.host.profile, state?.revision);
   const scheduleDraft = useOwnerDraft(state?.host.schedule, state?.revision);
   const { value: profile, change: setProfile } = profileDraft;
@@ -1548,12 +1550,10 @@ export function Admin() {
               </Notice>
             )}
             {tab === "Overview" && (
-              <Overview
-                state={state}
-                navigate={navigate}
-                command={command}
-                pending={pending}
-              />
+              <>
+                <Overview state={state} navigate={navigate} command={command} pending={pending} />
+                <WhatsNew version={installedVersion} />
+              </>
             )}
             {tab === "Statistics" && (
               <LinkStatistics
@@ -1686,6 +1686,7 @@ export function Admin() {
               <ConfigFiles state={state} post={post} />
             )}
           </div>
+          <footer className="admin-release"><ReleaseLinks version={installedVersion} /></footer>
         </main>
       )}
     </>
