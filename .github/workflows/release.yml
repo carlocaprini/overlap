@@ -12,7 +12,7 @@ on:
         description: Current live Worker version UUID, or first for a verified new installation
         required: true
       evidence:
-        description: Repository issue number containing completed live and compatibility checks
+        description: Closed owner-authored release record for the reviewed candidate
         required: true
 permissions: {}
 concurrency:
