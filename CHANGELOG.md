@@ -1,5 +1,20 @@
 # overlap-scheduler
 
+## 0.5.0
+
+### Minor Changes
+
+- dd7a9c4: Configure a localized calendar event title independently for each booking link.
+- 51d3244: Copy weekly availability hours to selected days in the Control Center.
+- dc365f2: Send optional, personalized booking confirmations in English and Italian from the host's verified Gmail account. Manage templates, test messages and delivery status in the Control Center. Gmail authorization and delivery have been tested with simulated providers; live account behavior has not yet been verified.
+- bcbe36d: Show the installed version and its release notes, and publish version-specific release notes.
+- a931027: Compare and edit recurring host and invitation hours together in the Control Center, with one revision-checked save for weekly changes.
+
+### Patch Changes
+
+- 2a752d0: Clarify delegated MCP tool capabilities with conservative discovery annotations and a documented tool inventory.
+- f7006b8: Explain Overlap’s scheduling workflows, guest experience and self-hosted model on the bilingual homepage.
+
 ## 0.4.0
 
 ### Minor Changes
