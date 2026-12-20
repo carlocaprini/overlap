@@ -125,8 +125,8 @@ for (const lang of ["en", "it"])
         ? "Prova un invito con disponibilità simulata."
         : "Try a booking invitation with synthetic availability."
       : it
-        ? "Condividi inviti personali e gestisci il tuo tempo."
-        : "Share a personal booking invitation and manage your availability.";
+        ? "Crea inviti di prenotazione con Overlap, uno strumento open source e self-hosted per una persona."
+        : "Create booking invitations with Overlap, an open-source, self-hosted scheduler for one host.";
     const escape = (s) =>
       s
         .replaceAll("&", "&amp;")
@@ -146,12 +146,14 @@ for (const lang of ["en", "it"])
       asset +
       '"><meta property="og:locale" content="' +
       (it ? "it_IT" : "en_US") +
-      '"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="' +
+      '"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="' +
+      title +
+      '"><meta name="twitter:description" content="' +
+      description +
+      '"><meta name="twitter:image" content="' +
       asset +
       '">' +
-      (origin
-        ? '<link rel="canonical" href="' + escape(origin + path) + '">'
-        : "") +
+      '<link rel="canonical" href="' + escape(origin + path) + '">' +
       '<link rel="alternate" hreflang="en" href="' +
       escape(origin + (demo ? "/demo/" : "/")) +
       '"><link rel="alternate" hreflang="it" href="' +

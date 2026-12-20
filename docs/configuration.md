@@ -42,6 +42,12 @@ Each invitation can generate Google Meet or use an existing HTTPS meeting URL. I
 
 Configuration files retain schema version 1. The optional `meeting` object accepts `method` (`google_meet` or `custom_url`) and a boolean `allowGuestOverride`. Include `url` for a custom default. Treat exported configuration as private. Room URLs can contain access parameters.
 
+### Booking confirmation email
+
+Enable Gmail in Notifications, enable confirmation emails globally, and opt in each booking link. Older files and links start with confirmation email off. The optional host and link field is called `confirmationEmail`. Both accept `enabled`, and optional `subject` and `body` objects keyed by `en` or `it`. Host settings also accept `senderName`, shared `signature` and language-specific `signatures`. A missing override inherits. An empty body or signature removes that section. An empty subject uses the localized default. The sender display name falls back to the host profile.
+
+Paragraphs, *emphasis*, **strong emphasis** and explicit HTTPS links are supported. Insert variables with double braces, for example `{{guest.name}}`. The other variables are `host.name`, `booking.title`, `booking.date`, `booking.time`, `booking.duration` and `booking.timezone`. Subject and sender name allow up to 160 characters, each personal text up to 3,000, each link up to 2,048 bytes, and the two rendered bodies together up to 64 KiB. The existing 96 KB file bound applies. Changes affect new bookings. Preview either language with synthetic details, then save before sending a test to the verified mailbox.
+
 Each entry in `links` can set `statistics: false` next to its stable `id` and `config`. Omit the field for default-on collection. The 96 KB scheduling configuration budget excludes this one optional boolean per link (up to 128). A configuration import replaces the per-link settings shown in its dry run. The owner can change a single link in Control Center → Statistics. See [booking link statistics](statistics.md).
 
 Each invitation can define an optional calendar event title in English and Italian. Use the plain-text placeholders `{{host.name}}` and `{{guest.name}}`. An empty language falls back to the other language, then to the invitation title. The rendered event title is saved with the private booking details at creation and remains unchanged for retries and moves. Editing it does not change public invitation or social preview titles.
