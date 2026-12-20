@@ -1,3 +1,5 @@
+import { actionableConfirmations } from "./confirmation-store";
+import { Notifications } from "./notifications";
 import { publicMeeting } from "../domain/meeting";
 import { DurableObject } from "cloudflare:workers";
 import { Temporal } from "@js-temporal/polyfill";
@@ -98,6 +100,7 @@ export class HostObject extends DurableObject<Env> {
   db: Store;
   connections: Connections;
   ledger: Ledger;
+  notifications: Notifications;
   private pendingCreates = new Map<
     string,
     { intent: string; result: ReturnType<Ledger["submit"]> }
@@ -119,6 +122,11 @@ export class HostObject extends DurableObject<Env> {
       env.PUBLIC_ORIGIN,
       (d) => this.connections.provider(d),
       (due) => this.arm(due),
+    );
+    this.notifications = new Notifications(
+      this.db,
+      this.ledger,
+      this.connections,
     );
     ctx.blockConcurrencyWhile(async () => {
       if ((await ctx.storage.getAlarm()) === null)
@@ -163,6 +171,7 @@ export class HostObject extends DurableObject<Env> {
       "SELECT min(expires) deadline FROM stat_visits",
     )?.deadline;
     const retentionDue = this.ledger.sweepRetention(now);
+    await this.notifications.drain();
     const next = this.ledger.nextWork();
     const proofExpiry = this.db.one<{ deadline: number | null }>(
       "SELECT min(expires) AS deadline FROM challenge_claims",
@@ -178,6 +187,7 @@ export class HostObject extends DurableObject<Env> {
         Date.now() + 1000,
         Math.min(
           next || Infinity,
+          this.notifications.next() ?? Infinity,
           expires || Infinity,
           proofExpiry ?? Infinity,
           nextVisitExpiry ?? Infinity,
@@ -480,7 +490,7 @@ export class HostObject extends DurableObject<Env> {
     }
     if (p === "/google/callback" && get) {
       const { s, validate } = await this.session(req, "owner", false);
-      await this.connections.exchange(
+      const tab = await this.connections.exchange(
         url.searchParams.get("state") ?? "",
         url.searchParams.get("code") ?? "",
         s.hash,
@@ -488,7 +498,10 @@ export class HostObject extends DurableObject<Env> {
       );
       return new Response(null, {
         status: 303,
-        headers: { ...baseHeaders, Location: "/admin?tab=Calendars" },
+        headers: {
+          ...baseHeaders,
+          Location: "/admin?tab=" + (tab ?? "Calendars"),
+        },
       });
     }
     if (p.startsWith("/admin/")) {
@@ -555,6 +568,11 @@ export class HostObject extends DurableObject<Env> {
           recovery: this.db.rows(
             "SELECT id,kind,phase,attempt,due FROM ops WHERE phase NOT IN ('done','failed') ORDER BY due LIMIT 30",
           ),
+          mail: {
+            address: this.connections.mailGrant()?.email,
+            health: this.connections.mailGrant()?.health ?? "disconnected",
+            actionable: actionableConfirmations(this.db),
+          },
           synthetic: this.connections.synthetic,
         });
       }
@@ -722,6 +740,57 @@ export class HostObject extends DurableObject<Env> {
             this.db.audit("owner", "revoke_token", id, "success", id);
         });
         return json({ ok: true });
+      }
+      if (p === "/admin/email/connect" || p === "/admin/email/disconnect") {
+        const q = z.strictObject({ revision: z.number().int() }).parse(v);
+        check(q.revision === this.db.config().revision, "stale_revision", 409);
+        if (p.endsWith("/connect"))
+          return json(await this.connections.start(s.hash, false, true));
+        this.db.tx(() => {
+          validate();
+          this.connections.removeMail();
+          this.db.run("UPDATE config SET revision=revision+1");
+          this.db.audit("owner", "disconnect_email", "google");
+        });
+        return json({ ok: true });
+      }
+      if (p === "/admin/email/test") {
+        const q = z
+          .strictObject({
+            lang: z.enum(["en", "it"]),
+            request: z.uuid(),
+            link: z.uuid().optional(),
+            revision: z.number().int(),
+          })
+          .parse(v);
+        return json(
+          await this.notifications.test(
+            q.lang,
+            q.link,
+            q.revision,
+            q.request,
+            validate,
+          ),
+        );
+      }
+      if (p === "/admin/email/resend") {
+        const q = z
+          .strictObject({
+            id: z.uuid(),
+            revision: z.number().int(),
+            request: z.uuid(),
+            ack: z.boolean(),
+          })
+          .parse(v);
+        return json(
+          await this.notifications.resend(
+            q.id,
+            q.revision,
+            q.request,
+            q.ack,
+            validate,
+          ),
+        );
       }
       if (p === "/admin/google") {
         return json(

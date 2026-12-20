@@ -8,6 +8,8 @@
 
 The first candidate supports one Google account, an optional iCloud account and multiple selected calendars within each. New events use one owned Google destination. The public homepage and interactive demo run entirely from static assets. Guest screens support English and Italian. The Control Center uses English.
 
+Hosts can optionally send a localized booking confirmation from their connected Gmail account. Enable Gmail in Notifications and opt in the desired booking links. Calendar invitations continue independently. Gmail authorization and delivery have been tested with simulated providers; live account behavior has not yet been verified. [Setup](docs/install.md#optional-gmail-confirmations) · [Templates](docs/configuration.md#booking-confirmation-email)
+
 ## Try it locally
 
 Use Node.js from `.node-version` with npm. From a clean checkout run

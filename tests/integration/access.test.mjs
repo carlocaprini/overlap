@@ -71,6 +71,21 @@ test("owner idle and absolute deadlines, verifier rotation and MCP expiry reject
     };
   }
   const owner = await login(password);
+  const ownerState = await (
+    await send("/api/v1/admin/state", undefined, owner)
+  ).json();
+  // The real Worker rejects an arbitrary test-mail recipient before any send.
+  const arbitraryRecipient = await send(
+    "/api/v1/admin/email/test",
+    {
+      lang: "en",
+      revision: ownerState.revision,
+      request: crypto.randomUUID(),
+      to: "another@example.invalid",
+    },
+    owner,
+  );
+  assert.equal(arbitraryRecipient.status, 422);
   const db = await mf.unsafeGetDurableObjectStorage("access", "HostObject", {
     name: "installation",
   });
