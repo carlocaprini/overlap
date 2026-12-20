@@ -968,3 +968,23 @@ test("verified guest cancellation records statistics and suppresses queued confi
   await f.mail.drain();
   assert.equal(f.messages.length, 0);
 });
+
+test("confirmation uses the invitation title rather than the separate calendar event title", async (t) => {
+  const f = await mailFixture(t);
+  const current = f.db.config();
+  current.file.links[0].config.text.en.title = "Public appointment";
+  current.file.links[0].config.eventTitle = {
+    en: "Private calendar title",
+    it: "",
+  };
+  current.file.host.confirmationEmail!.body = {
+    en: "Your appointment: {{booking.title}}",
+  };
+  f.db.save(current.file, current.revision, "owner", "edit");
+  await f.ledger.submit(f.input(), "guest", "status", allow);
+  await f.mail.drain();
+  assert.equal(f.messages.length, 1);
+  const mail = unpack(f.messages[0]);
+  assert.match(mail.text, /Your appointment: Public appointment/);
+  assert.doesNotMatch(mail.text, /Private calendar title/);
+});
