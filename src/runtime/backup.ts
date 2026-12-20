@@ -21,6 +21,8 @@ export async function backupOperation(
     "conference",
     "requests",
     "audit",
+    "stat_windows",
+    "stat_days",
   ] as const;
   if (path === "/admin/backup") {
     const snapshot = Object.fromEntries(
@@ -78,6 +80,8 @@ export async function backupOperation(
       "conference",
       "requests",
       "audit",
+      "stat_windows",
+      "stat_days",
     ] as const) {
       if (t === "audit" && backup.snapshot.audit) db.run("DELETE FROM audit");
       const cols = db
@@ -105,6 +109,7 @@ export async function backupOperation(
         "success",
         String(db.config().revision),
       );
+    db.closeMeasurement(backup.at);
     db.pruneDestinations();
     db.run("DELETE FROM grants");
     db.run("UPDATE tokens SET revoked=1");

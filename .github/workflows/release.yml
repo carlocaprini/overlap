@@ -53,11 +53,15 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Verify release authority and evidence
+      - name: Verify release authority before installing dependencies
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/publish.mjs verify-authority
+      - run: npm ci
+      - name: Verify release authority and notes
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/publish.mjs verify
-      - run: npm ci
       - run: npx playwright install --with-deps chromium --only-shell
       - run: npm run check
       - name: Publish and verify the tested build

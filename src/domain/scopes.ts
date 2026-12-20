@@ -1,5 +1,6 @@
 export const scopes = [
   "links:read",
+  "statistics:read",
   "links:write",
   "availability:read",
   "availability:write",

@@ -103,7 +103,7 @@ test("owner idle and absolute deadlines, verifier rotation and MCP expiry reject
   assert.equal(found, true);
   async function seedBooking(id, status, at) {
     await db.exec(
-      "INSERT INTO bookings VALUES(?, 'link', 1, ?, ?,30,0,0,'dest',?,'{}',?,'','','','','',NULL)",
+      "INSERT INTO bookings(id,link,version,state,start,duration,before,after,destination,event,guest,snapshot,salt,manage,status,etag,meet,ended) VALUES(?, 'link', 1, ?, ?,30,0,0,'dest',?,'{}',?,'','','','','',NULL)",
       id,
       status,
       at,

@@ -12,7 +12,7 @@ test("localized public demo works without API traffic and supports reduced motio
   await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
   const calls: string[] = [];
   page.on("request", (r) => {
-    if (r.url().includes("/api/")) calls.push(r.url());
+    if (r.url().includes("/api/") && !r.url().endsWith("/api/v1/version")) calls.push(r.url());
   });
   await page.goto("/?lang=it");
   await expect(page.getByRole("link", { name: /Prova la demo/ })).toBeVisible();
@@ -216,9 +216,10 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
     "/mcp",
   ])
     expect(permitted(route)).toBe(false);
+  const anonymous = await browser.newContext({ baseURL: origin });
   const crawlerGet = async (url: string) => {
     expect(permitted(url)).toBe(true);
-    const response = await req.get(url);
+    const response = await anonymous.request.get(url);
     expect(response.headers()["x-robots-tag"]).toContain("noindex");
     return response;
   };
@@ -231,7 +232,7 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   );
   expect(html).toContain('property="og:title" content="Consulenza"');
   expect(html).not.toContain("fixture");
-  const missing = await req.get("/b/unavailable?lang=it");
+  const missing = await anonymous.request.get("/b/unavailable?lang=it");
   expect(await missing.text()).toContain(
     'property="og:image" content="' + origin + '/project.png"',
   );
@@ -239,11 +240,107 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
     (await req.get("/card/unavailable", { maxRedirects: 0 })).headers()
       .location,
   ).toBe(origin + "/project.png");
-  const img = await req.get(
+  const img = await anonymous.request.get(
     "/card/" + st.links[0].key + "?lang=it&v=" + st.revision,
   );
   expect(img.headers()["content-type"]).toBe("image/png");
   expect((await img.body()).subarray(1, 4).toString()).toBe("PNG");
+  const invitePath = "/api/v1/invites/" + st.links[0].key;
+  const invite = await (await anonymous.request.get(invitePath)).json();
+  const bot = await anonymous.request.post(invitePath + "/activity", {
+    headers: { Origin: origin, "User-Agent": "ExamplePreviewBot" },
+    data: {
+      visit: crypto.randomUUID(),
+      step: "visit",
+      generation: invite.statistics,
+    },
+  });
+  expect(bot.status()).toBe(204);
+  await anonymous.close();
+  const counts = async () =>
+    (
+      await (
+        await req.get("/api/v1/admin/statistics?period=7&id=" + st.links[0].id)
+      ).json()
+    ).links[0];
+  expect(await counts()).toMatchObject({
+    visits: 0,
+    details: 0,
+    active: 0,
+    visitToDetails: null,
+  });
+  const noScript = await browser.newContext({
+    baseURL: origin,
+    javaScriptEnabled: false,
+  });
+  const plain = await noScript.newPage();
+  await plain.goto(share + "?lang=it");
+  await expect(plain.locator("noscript p")).toBeVisible();
+  expect(await plain.locator("body").innerText()).toContain(
+    "Abilita JavaScript per scegliere un orario e prenotare.",
+  );
+  expect(await counts()).toMatchObject({ visits: 0, details: 0 });
+  await plain.goto("/b/unavailable?lang=it");
+  expect(await plain.locator("body").innerText()).toContain(
+    "Chiedi un link aggiornato",
+  );
+  await plain.goto("/b/unavailable?lang=en");
+  expect(await plain.locator("body").innerText()).toContain(
+    "Ask the host for a current link",
+  );
+  await plain.getByRole("link", { name: "Privacy", exact: true }).click();
+  await expect(
+    plain.getByRole("heading", { name: "Booking privacy" }),
+  ).toBeVisible();
+  await plain.goto(share + "?lang=it");
+  await plain.getByRole("link", { name: "Privacy", exact: true }).click();
+  await expect(
+    plain.getByRole("heading", { name: "Privacy delle prenotazioni" }),
+  ).toBeVisible();
+  await noScript.close();
+  const ownerTab = await page.context().newPage();
+  await ownerTab.goto(share);
+  await ownerTab.getByRole("button", { name: /Pick earliest time/ }).click();
+  await expect(
+    ownerTab.getByRole("heading", { name: "Your details" }),
+  ).toBeVisible();
+  for (const [locale, heading] of [
+    ["en", "Booking privacy"],
+    ["it", "Privacy delle prenotazioni"],
+  ]) {
+    await ownerTab.goto(share + "?lang=" + locale);
+    const privacy = ownerTab.getByRole("link", {
+      name: "Privacy",
+      exact: true,
+    });
+    await expect(privacy).toHaveCount(1);
+    await expect(privacy).toBeVisible();
+    for (
+      let i = 0;
+      i < 100 &&
+      !(await privacy.evaluate((el) => el === document.activeElement));
+      i++
+    )
+      await ownerTab.keyboard.press("Tab");
+    await expect(privacy).toBeFocused();
+    await ownerTab.keyboard.press("Enter");
+    await expect(
+      ownerTab.getByRole("heading", { name: heading }),
+    ).toBeVisible();
+    await expect(ownerTab.locator("html")).toHaveAttribute("lang", locale);
+  }
+  await ownerTab.goto("/guides/mcp/");
+  await ownerTab
+    .getByRole("link", { name: "booking link statistics", exact: true })
+    .click();
+  await expect(
+    ownerTab.getByRole("heading", {
+      name: "Booking link statistics",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await ownerTab.close();
+  expect(await counts()).toMatchObject({ visits: 0, details: 0 });
   const { secret } = await post("token", {
     name: "Read links",
     scopes: ["links:read"],
@@ -270,6 +367,17 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   const ctx = await browser.newContext({ baseURL: origin, timezoneId: "UTC" }),
     guest = await ctx.newPage();
   await guest.goto(share + "?lang=en");
+  await expect.poll(counts).toMatchObject({ visits: 1, details: 0 });
+  const browsingTab = await ctx.newPage();
+  await browsingTab.goto(share + "?lang=en");
+  await expect.poll(counts).toMatchObject({ visits: 2, details: 0 });
+  await browsingTab.reload();
+  await expect(
+    browsingTab.getByRole("button", { name: /Pick earliest time/ }),
+  ).toBeVisible();
+  await browsingTab.close();
+  await guest.bringToFront();
+
   const guestUrl = "https://room.example.invalid/guest?key=synthetic#join";
   const draft = await ctx.request.post("/api/v1/draft", {
     data: {},
@@ -342,6 +450,13 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   await expect(
     guest.getByRole("heading", { name: "Booking confirmed" }),
   ).toBeVisible();
+  await expect.poll(counts).toMatchObject({
+    visits: 2,
+    details: 1,
+    confirmations: 1,
+    cancellations: 0,
+    active: 1,
+  });
   const firstUrl = guest.url(),
     firstManagement = await guest
       .getByRole("link", { name: "Manage booking" })
@@ -435,6 +550,15 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   await checkItalianReceipt();
   await guest.goto(firstUrl);
   const second = await ctx.newPage();
+  await second.addInitScript(() => {
+    for (const name of ["sessionStorage", "localStorage"])
+      Object.defineProperty(window, name, {
+        get() {
+          throw new DOMException("Storage unavailable", "SecurityError");
+        },
+      });
+  });
+  await second.route("**/activity", (r) => r.abort());
   await second.goto(share + "?lang=en");
   await second.getByRole("button", { name: /Pick earliest time/ }).click();
   await second.getByLabel("Name", { exact: true }).fill("Another Guest");
@@ -536,6 +660,80 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
   });
   expect(replay.status()).toBe(200);
   expect((await replay.json()).phase).toBe("done");
+  expect(await counts()).toMatchObject({
+    confirmations: 2,
+    cancellations: 1,
+    active: 1,
+  });
+  const alternate = structuredClone(file.links[0]);
+  alternate.id = crypto.randomUUID();
+  alternate.config.slug = null;
+  alternate.config.text.en.title = "";
+  alternate.config.text.it.title = "Design consultation";
+  file.links.push(alternate);
+  await post("config", {
+    file,
+    revision: (await state()).revision,
+    dry: false,
+  });
+  // API setup changed the configuration revision outside this tab.
+  await page.reload();
+  await page.getByRole("button", { name: "Statistics", exact: true }).click();
+  await expect(
+    page.getByRole("option", {
+      name: "Design consultation (" + alternate.id + ")",
+      exact: true,
+    }),
+  ).toHaveCount(1);
+  const bounds = await (
+    await req.get("/api/v1/admin/statistics?period=7")
+  ).json();
+  await expect(
+    page.getByText(
+      "Reporting period: " +
+        bounds.from +
+        " through " +
+        bounds.until +
+        ", inclusive.",
+      { exact: false },
+    ),
+  ).toBeVisible();
+  await page
+    .getByRole("combobox", { name: "Period", exact: true })
+    .selectOption("all");
+  // One extra report page exercises navigation without waiting for a month of live traffic.
+  const cursorRoute = "**/admin/statistics?*";
+  await page.route(cursorRoute, async (route) => {
+    const response = await route.fetch();
+    const report = await response.json();
+    if (new URL(route.request().url()).searchParams.has("id"))
+      report.next = new URL(route.request().url()).searchParams.has("before")
+        ? null
+        : "2026-01-01";
+    await route.fulfill({ response, json: report });
+  });
+  const breakdown = page.getByRole("button", {
+    name: "Daily breakdown for Design consultation (demo)",
+    exact: true,
+  });
+  await breakdown.focus();
+  await page.keyboard.press("Enter");
+  const heading = page.getByRole("heading", {
+    name: "Daily breakdown",
+    exact: true,
+  });
+  await expect(heading).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Older days" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Newer days" })).toBeVisible();
+  await expect(heading).toBeFocused();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Older days" })).toBeVisible();
+  await expect(heading).toBeFocused();
+  await page.unroute(cursorRoute);
+
   expect(
     (
       await ctx.request.post(sent.url(), {
@@ -544,17 +742,107 @@ test("owner setup, crawler previews, real Worker booking, MCP scope, move and ca
       })
     ).status(),
   ).toBe(401);
+  await page.setViewportSize({ width: 320, height: 700 });
+  for (const colorScheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+    expect(
+      (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+    ).toEqual([]);
+  }
+  await page.getByRole("button", { name: "Disable collection" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("button", { name: "Enable collection" }),
+  ).toBeFocused();
+  const disabled = await ctx.newPage();
+  let signals = 0;
+  disabled.on("request", (r) => {
+    if (r.url().endsWith("/activity")) signals++;
+  });
+  await disabled.goto(share);
+  await disabled.getByRole("button", { name: /Pick earliest time/ }).click();
+  expect(signals).toBe(0);
+  await expect(
+    disabled.getByRole("link", { name: "Privacy", exact: true }),
+  ).toHaveCount(1);
+  const updated = await state();
+  const other = updated.links.find(
+    (l: { id: string }) => l.id === alternate.id,
+  );
+  const otherPath = "/api/v1/invites/" + other.key;
+  expect(
+    (await (await ctx.request.get(otherPath)).json()).statistics,
+  ).toBeGreaterThan(0);
+  const recorded = await ctx.request.post(otherPath + "/activity", {
+    headers: { Origin: origin },
+    data: {
+      visit: crypto.randomUUID(),
+      step: "visit",
+      generation: (await (await ctx.request.get(otherPath)).json()).statistics,
+    },
+  });
+  expect(recorded.status()).toBe(204);
+  const overview = async () =>
+    (await (await req.get("/api/v1/admin/statistics?period=all")).json()).links;
+  expect(await overview()).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: alternate.id, visits: 1, enabled: true }),
+      expect.objectContaining({ id: st.links[0].id, enabled: false }),
+    ]),
+  );
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await page.reload();
+  await page.getByRole("button", { name: "Statistics", exact: true }).click();
+  await page
+    .getByRole("button", {
+      name: "Enable collection for Design consultation (demo)",
+      exact: true,
+    })
+    .click();
+  await expect
+    .poll(overview)
+    .toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: st.links[0].id, enabled: true }),
+      ]),
+    );
+  await disabled.close();
   await ctx.close();
 });
 
 test("owner cancellation reports confirmed, rejected and pending outcomes", async ({
   page,
 }) => {
-  await page.goto("/admin");
-  await page
-    .getByLabel("Owner password")
-    .fill(process.env.OVERLAP_TEST_PASSWORD!);
-  await page.getByRole("button", { name: "Sign in" }).click();
+  // This scenario exercises cancellation presentation with synthetic operation results.
+  // Its owner-state reads must also be independent of other guests in the flows suite.
+  await page.route("**/api/v1/admin/state*", (route) =>
+    route.fulfill({
+      json: {
+        revision: 1,
+        host: emptyConfig().host,
+        links: [],
+        health: [],
+        usage: { day: null, week: null },
+        agenda: {
+          asOf: Date.now(),
+          until: Date.now() + 86400000,
+          today: [],
+          next: null,
+          review: 0,
+          firstReview: null,
+        },
+        upcoming: [],
+        recoveryCount: 0,
+        recovery: [],
+        csrf: "test",
+      },
+    }),
+  );
   let phase = "failed",
     cancelled = false,
     removed = false;
@@ -584,6 +872,7 @@ test("owner cancellation reports confirmed, rejected and pending outcomes", asyn
     removed = true;
     return r.fulfill({ json: { ok: true } });
   });
+  await page.goto("/admin");
   await page.getByRole("button", { name: "Bookings", exact: true }).click();
   await page.getByRole("button", { name: /Scheduled meeting/ }).click();
   const cancel = page.getByRole("button", { name: "Cancel appointment" });
@@ -783,6 +1072,7 @@ test("the saved invitation preview reads the guest slots and never books", async
     calls.every((path) =>
       [
         "GET /api/v1/admin/state",
+        "GET /api/v1/version",
         "GET /api/v1/invites/example",
         "GET /api/v1/invites/example/slots",
       ].includes(path),
