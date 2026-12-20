@@ -2,6 +2,7 @@
 
 Use the Node version in `.node-version`, commit the npm lockfile and keep the Worker and browser client in one package. Run `npm ci`, install the pinned Playwright Chromium headless shell and run `npm run check`. Start an isolated local instance with `npm run dev`.
 
+- When a product change affects the README or its synthetic screenshots, update them in the same PR where practical; otherwise link a focused follow-up and explain the gap. If no README change is needed, record why.
 - Keep timezone math and scheduling policy in `src/domain`. Use integer UTC milliseconds, elapsed meeting minutes and half-open intervals. Calendar availability and local reservations must both allow the entire protected interval.
 - Route all booking links to the same host object. Commit reservation and capacity changes together. Persist intent before network writes. Verify event identity, fields and operation phase after asynchronous calls. A timeout must leave uncertain allocations protected.
 - Keep provider-specific behavior inside the adapters. One Google connection and one optional iCloud connection are supported. iCloud is read-only. Missing required coverage makes booking unavailable.
