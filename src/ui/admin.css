@@ -490,3 +490,20 @@
 .admin-content .policy dialog fieldset label {
   display: block;
 }
+
+.admin-release {
+  display: flex;
+  gap: 1rem;
+  padding: 1rem;
+  flex-wrap: wrap;
+}
+.release-notes {
+  margin: 1rem 0;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--panel-radius);
+}
+.release-notes p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

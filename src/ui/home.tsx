@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from "react";
+import { ReleaseLinks, useInstalledVersion } from "./release";
 import type { Locale } from "../domain/config";
 import { Brand, LocalePicker, Theme, repo, tr, useLanguage } from "./common";
 
@@ -76,6 +77,7 @@ export function HomePage({
   lang: Locale;
   preferences?: ReactNode;
 }) {
+  const version = useInstalledVersion();
   const t = (en: string, it: string) => tr(lang, en, it);
   const steps = [
     [
@@ -213,6 +215,7 @@ export function HomePage({
           </span>
           <a href="/license.txt">{t("MIT license", "Licenza MIT")}</a>
           <a href={repo + "/issues"}>{t("Feedback", "Segnalazioni")}</a>
+          <ReleaseLinks version={version} lang={lang} />
         </div>
         <div className="preferences">
           {preferences ?? (

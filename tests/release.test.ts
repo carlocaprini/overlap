@@ -171,6 +171,7 @@ test("publication resumes only the exact tested upload and refuses inherited rel
   writeFileSync(join(root, ".build/worker.js"), "tested worker");
   writeFileSync(join(root, "dist/index.html"), "Overlap");
   writeFileSync(join(root, "package.json"), JSON.stringify({ version }));
+  writeFileSync(join(root, "CHANGELOG.md"), "# Changelog\n\n## " + version + "\n\n### Changes\n\n- Example change.\n");
   writeFileSync(join(root, "wrangler.json"), "{}");
   const origin = "https://publish.example.invalid",
     worker = "scheduler",
@@ -416,6 +417,8 @@ test("publication resumes only the exact tested upload and refuses inherited rel
         releases ? [{ tag_name: "v" + version, draft: false }] : [],
       ]);
     if (args[0] === "release" && args[1] === "create") {
+      const file = args[args.indexOf("--notes-file") + 1];
+      assert.equal(readFileSync(file, "utf8"), "## " + version + "\n\n### Changes\n\n- Example change.\n");
       if (interruptRelease) throw Error("release interrupted");
       releases++;
       return "";
@@ -447,6 +450,10 @@ test("publication resumes only the exact tested upload and refuses inherited rel
       root,
       run,
     });
+  writeFileSync(join(root, "CHANGELOG.md"), "# Changelog\n\n## 0.0.1\n\n- Old release.\n");
+  await assert.rejects(attempt(), /Missing or duplicate release section/);
+  assert.deepEqual([uploads, tags, releases], [0, 0, 0]);
+  writeFileSync(join(root, "CHANGELOG.md"), "# Changelog\n\n## " + version + "\n\n### Changes\n\n- Example change.\n");
   await assert.rejects(attempt(sha, secrets, ""), /Set CUSTOM_DOMAIN_ZONE/);
   for (const [status, code] of [
     [404, 12345],

@@ -1,0 +1,39 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+// @ts-expect-error The same dependency-free module runs before npm installation.
+import { extractReleaseNotes } from "../scripts/release-notes.mjs";
+
+test("extracts exact complete release sections, respecting fenced headings", () => {
+  const text =
+    "# Changelog\r\n\r\n## 1.2.0\r\n\r\n### Minor\r\n\r\n- One\r\n  continued\r\n\r\n```md\r\n## 9.9.9\r\n```\r\n\r\n## 1.1.0\r\n\r\n- Two\r\n";
+  assert.equal(
+    extractReleaseNotes(text, "1.2.0"),
+    "## 1.2.0\n\n### Minor\n\n- One\n  continued\n\n```md\n## 9.9.9\n```\n",
+  );
+  assert.equal(extractReleaseNotes(text, "1.1.0"), "## 1.1.0\n\n- Two\n");
+  assert.throws(
+    () => extractReleaseNotes(text, "1.2"),
+    /Invalid release version/,
+  );
+  assert.throws(
+    () => extractReleaseNotes(text, "1.2.0-01"),
+    /Invalid release version/,
+  );
+  assert.throws(() => extractReleaseNotes(text, "1.2.1"), /Missing/);
+  assert.throws(
+    () => extractReleaseNotes("## 1.2.0\n- a\n## 1.2.0\n- b", "1.2.0"),
+    /duplicate/,
+  );
+  assert.throws(
+    () => extractReleaseNotes("## 1.2.0\n### Changes\n", "1.2.0"),
+    /Empty/,
+  );
+  assert.throws(
+    () => extractReleaseNotes("## 1.2.0\n```\n- a", "1.2.0"),
+    /Unclosed/,
+  );
+  assert.equal(
+    extractReleaseNotes("## 2.0.0-rc.1\n- preview", "2.0.0-rc.1"),
+    "## 2.0.0-rc.1\n- preview\n",
+  );
+});
