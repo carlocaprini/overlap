@@ -96,6 +96,69 @@ test("weekly overview keeps link layers separate and explicitly converts inherit
     .analyze();
   expect(accessibility.violations).toEqual([]);
 });
+test("weekly inheritance conversion saves independent copied and empty schedules", async ({
+  page,
+}) => {
+  const { host } = emptyConfig();
+  host.schedule.weekly = [[[540, 1020]], [[600, 720]], [], [], [], [], []];
+  const links = ["Copied", "Empty", "Cancelled"].map((title, index) => {
+    const config = defaultLink();
+    config.enabled = true;
+    config.text.en.title = title;
+    return { id: `link-${index}`, key: `synthetic${index}`, config };
+  });
+  const state = {
+    host, links, health: [], csrf: "test", revision: 1,
+    usage: { day: null, week: null },
+    agenda: { asOf: 1, until: 2, today: [], next: null, review: 0, firstReview: null },
+    upcoming: [], recoveryCount: 0, recovery: [],
+  };
+  let saved: {
+    revision: number;
+    host: typeof host.schedule.weekly;
+    links: { id: string; weekly: typeof host.schedule.weekly | null }[];
+  } | undefined;
+  await page.route("**/api/v1/admin/state*", (route) => route.fulfill({ json: state }));
+  await page.route("**/api/v1/admin/weekly", async (route) => {
+    saved = route.request().postDataJSON();
+    state.host.schedule.weekly = saved!.host;
+    for (const link of saved!.links) {
+      state.links.find((item) => item.id === link.id)!.config.schedule.weekly = link.weekly;
+    }
+    state.revision++;
+    await route.fulfill({ json: { revision: state.revision, changed: true } });
+  });
+  await page.goto("/admin");
+  await page.getByRole("button", { name: "Availability", exact: true }).click();
+  await page.getByRole("button", { name: "Weekly overview" }).last().click();
+  const layer = page.getByLabel("Select layer");
+  const dialog = page.getByRole("dialog", { name: "Convert inherited hours" });
+  await layer.selectOption({ label: "Cancelled (inherited)" });
+  await page.getByRole("button", { name: "Add interval" }).click();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByLabel("Cancelled (enabled, inherited)")).toBeVisible();
+  await layer.selectOption({ label: "Copied (inherited)" });
+  await page.getByRole("button", { name: "Add interval" }).click();
+  await dialog.getByRole("button", { name: "Copy host hours" }).click();
+  await layer.selectOption({ label: "Empty (inherited)" });
+  await page.getByRole("button", { name: "Add interval" }).click();
+  await dialog.getByRole("button", { name: "Start empty" }).click();
+  await expect(page.getByLabel("Empty (enabled, custom hours)")).toBeVisible();
+  await layer.selectOption({ label: "Host" });
+  await page.getByRole("button", { name: /Host 09:00–17:00, Monday/ }).first().click();
+  await page.getByLabel("Start time").fill("10:00");
+  await page.getByRole("button", { name: "Update interval" }).click();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect.poll(() => state.revision).toBe(2);
+  expect(saved?.revision).toBe(1);
+  expect(saved?.host).toEqual([[[600, 1020]], [[600, 720]], [], [], [], [], []]);
+  expect(saved?.links).toEqual([
+    { id: "link-0", weekly: [[[540, 1020]], [[600, 720]], [], [], [], [], []] },
+    { id: "link-1", weekly: [[], [], [], [], [], [], []] },
+  ]);
+  expect(state.links[2].config.schedule.weekly).toBeNull();
+});
+
 test("weekly draft saves once and retains edits on revision conflict", async ({
   page,
 }) => {

@@ -456,6 +456,64 @@ const originalSession = HostObject.prototype.session;
     owner,
   );
   snapshot = await state();
+  // A weekly edit must round-trip through the shared configuration export and
+  // constrain real guest availability, including the Sunday-to-Monday spill.
+  const overnightHost = Array.from({ length: 7 }, () => []);
+  const overnightLink = Array.from({ length: 7 }, () => []);
+  overnightHost[6] = [[1380, 30]];
+  overnightLink[6] = [[1410, 45]];
+  const overnightSaved = await json(
+    "/admin/weekly",
+    {
+      revision: snapshot.revision,
+      request: crypto.randomUUID(),
+      host: overnightHost,
+      links: [{ id, weekly: overnightLink }],
+    },
+    owner,
+  );
+  const overnightExpected = structuredClone(weeklyBefore);
+  overnightExpected.host.schedule.weekly = overnightHost;
+  overnightExpected.links.find((row) => row.id === id).config.schedule.weekly =
+    overnightLink;
+  assert.deepEqual(
+    await json("/admin/export", undefined, owner),
+    overnightExpected,
+  );
+  const sunday = new Date(now + 86400000);
+  sunday.setUTCHours(0, 0, 0, 0);
+  sunday.setUTCDate(sunday.getUTCDate() + ((7 - sunday.getUTCDay()) % 7));
+  const sundayStart = sunday.getTime();
+  unavailable = false;
+  const overnightSlots = await json(
+    "/invites/" +
+      weeklyKey +
+      "/slots?zone=UTC&date=" +
+      sunday.toISOString().slice(0, 10),
+  );
+  assert.deepEqual(overnightSlots.slots, [
+    sundayStart + (23 * 60 + 30) * 60000,
+    sundayStart + 24 * 60 * 60000,
+  ]);
+  unavailable = true;
+  await json(
+    "/admin/weekly",
+    {
+      revision: overnightSaved.revision,
+      request: crypto.randomUUID(),
+      host: weeklyBefore.host.schedule.weekly,
+      links: [
+        {
+          id,
+          weekly: weeklyBefore.links.find((row) => row.id === id).config
+            .schedule.weekly,
+        },
+      ],
+    },
+    owner,
+  );
+  assert.deepEqual(await json("/admin/export", undefined, owner), weeklyBefore);
+  snapshot = await state();
   const path =
     "/invites/" + snapshot.links.find((row) => row.id === id).key + "/book";
   const activityPath = path.replace(/book$/, "activity");
