@@ -937,3 +937,34 @@ test("owner test-send intents deduplicate concurrent calls, interrupted response
   assert.equal((await send()).state, "uncertain");
   assert.equal(f.messages.length, 2);
 });
+
+test("verified guest cancellation records statistics and suppresses queued confirmation", async (t) => {
+  const f = await mailFixture(t);
+  const created = await f.ledger.submit(f.input(), "guest", "status", allow);
+  assert.equal(f.status(created.id).state, "queued");
+  const recorded = () =>
+    f.db.one<{ stat_confirmed: string | null; stat_cancelled: string | null }>(
+      "SELECT stat_confirmed,stat_cancelled FROM bookings WHERE id=?",
+      created.id,
+    )!;
+  assert.ok(recorded().stat_confirmed);
+  await f.ledger.submit(
+    {
+      kind: "cancel",
+      request: crypto.randomUUID(),
+      booking: created.id,
+      version: f.ledger.booking(created.id)!.version,
+      link: f.id,
+      revision: f.db.config().revision,
+      confirmed: true,
+    },
+    "guest",
+    "status",
+    allow,
+  );
+  assert.equal(f.ledger.booking(created.id)?.state, "cancelled");
+  assert.ok(recorded().stat_cancelled);
+  assert.equal(f.status(created.id).state, "suppressed");
+  await f.mail.drain();
+  assert.equal(f.messages.length, 0);
+});
