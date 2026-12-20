@@ -23,7 +23,7 @@ To try the full booking flow, open **Calendars**, connect the synthetic calendar
 
 ## Installation
 
-The Worker serves the application and static assets. One SQLite Durable Object coordinates every link. A live installation needs Cloudflare Workers Free, an operator-provisioned password verifier, Turnstile, and an operator-owned Google OAuth client. iCloud is optional. The candidate requires separate live validation before production use.
+The Worker serves the application and static assets. One SQLite Durable Object coordinates every link. A live installation needs Cloudflare Workers Free, an operator-provisioned password verifier, Turnstile, and an operator-owned Google OAuth client. iCloud is optional. Operators can validate their installation with dedicated test accounts before accepting guests.
 
 - [Installation and provider setup](docs/install.md)
 - [Configuration and API](docs/configuration.md)
