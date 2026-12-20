@@ -691,10 +691,15 @@ export function WeeklyEditor({
             type="button"
             onClick={() => {
               const next = structuredClone(schedule(target));
+              const [deletedStart, deletedEnd] =
+                next[selected.day][selected.index];
               next[selected.day].splice(selected.index, 1);
               update(next);
               markPending(false);
               setSelected(null);
+              setError(
+                `${name(target)} ${days[selected.day]} ${time(deletedStart)}–${time(deletedEnd)} deleted from the draft. Save changes to apply it.`,
+              );
             }}
           >
             Delete interval

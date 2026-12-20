@@ -422,6 +422,47 @@ for (const failure of ["verification", "replay"] as const) {
   });
 }
 
+test("weekly interval deletion announces the affected draft window", async ({
+  page,
+}) => {
+  const { host } = emptyConfig();
+  host.schedule.weekly = [[[550, 610]], [], [], [], [], [], []];
+  await page.route("**/api/v1/admin/state*", (route) =>
+    route.fulfill({
+      json: {
+        host,
+        links: [],
+        health: [],
+        csrf: "test",
+        revision: 1,
+        usage: { day: null, week: null },
+        agenda: {
+          asOf: 1,
+          until: 2,
+          today: [],
+          next: null,
+          review: 0,
+          firstReview: null,
+        },
+        upcoming: [],
+        recoveryCount: 0,
+        recovery: [],
+      },
+    }),
+  );
+  await page.goto("/admin");
+  await page.getByRole("button", { name: "Weekly overview" }).click();
+  await page
+    .getByRole("button", { name: /Host 09:10–10:10, Monday/ })
+    .first()
+    .click();
+  await page.getByRole("button", { name: "Delete interval" }).click();
+  await expect(page.locator(".weekly-overview [role=status]")).toHaveText(
+    "Host Monday 09:10–10:10 deleted from the draft. Save changes to apply it.",
+  );
+  await expect(page.getByText(/Unsaved changes: Host/)).toBeVisible();
+});
+
 test("weekly lost response replays the same request without claiming overwritten hours", async ({
   page,
 }) => {
