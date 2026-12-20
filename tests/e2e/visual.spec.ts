@@ -456,7 +456,13 @@ test("weekly interval deletion announces the affected draft window", async ({
     .getByRole("button", { name: /Host 09:10–10:10, Monday/ })
     .first()
     .click();
-  await page.getByRole("button", { name: "Delete interval" }).click();
+  await expect(page.getByLabel("Start time")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Delete interval" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByLabel("Start time")).toBeFocused();
   await expect(page.locator(".weekly-overview [role=status]")).toHaveText(
     "Host Monday 09:10–10:10 deleted from the draft. Save changes to apply it.",
   );

@@ -700,6 +700,7 @@ export function WeeklyEditor({
               setError(
                 `${name(target)} ${days[selected.day]} ${time(deletedStart)}–${time(deletedEnd)} deleted from the draft. Save changes to apply it.`,
               );
+              requestAnimationFrame(() => editorStart.current?.focus());
             }}
           >
             Delete interval
