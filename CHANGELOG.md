@@ -1,5 +1,11 @@
 # overlap-scheduler
 
+## 0.5.1
+
+### Patch Changes
+
+- e766563: Make dates without matching times easier for guests to distinguish in weekly and monthly booking calendars.
+
 ## 0.5.0
 
 ### Minor Changes
