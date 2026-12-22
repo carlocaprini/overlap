@@ -105,7 +105,7 @@ test("the generated public artifact contains only bounded installed release note
       writeFileSync(join(root, "docs", guide + ".md"), "# Synthetic guide\n");
     const changelog = (text: string) =>
       "# Changelog\n\n## Unreleased\n- pending-sentinel\n\n## 9.9.0\n- newer-sentinel\n\n## 9.8.7\n\n### Changes\n\n<!-- private-comment-sentinel -->\n\n- " +
-      text +
+      "<!-- novita -->" + text + "<!-- /novita -->" +
       "\n\n## 9.8.6\n- older-sentinel\n";
     writeFileSync(join(root, "CHANGELOG.md"), changelog("Public improvement"));
     const script = fileURLToPath(
