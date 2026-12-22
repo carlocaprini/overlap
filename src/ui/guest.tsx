@@ -2146,8 +2146,8 @@ export function Guest({
                 {month && (
                   <p className="small">
                     {t(
-                      "Numbers show matching start times. Choose ? to check a date. × is outside the booking window.",
-                      "I numeri indicano gli orari che corrispondono al filtro. Scegli ? per verificare una data. × indica una data fuori intervallo.",
+                      "Counts match the filter. 0: no times. ×: outside the booking window. Choose ? to check a date.",
+                      "I numeri indicano gli orari per il filtro. 0: nessuno. ×: fuori intervallo. Scegli ? per verificare una data.",
                     )}
                   </p>
                 )}
@@ -2273,6 +2273,14 @@ export function Guest({
                     )}
                   </>
                 )
+              )}
+              {!month && (
+                <p className="small">
+                  {t(
+                    "Counts match the filter. 0: no times. ×: outside the booking window.",
+                    "I numeri indicano gli orari per il filtro. 0: nessuno. ×: fuori intervallo.",
+                  )}
+                </p>
               )}
               <button
                 type="button"

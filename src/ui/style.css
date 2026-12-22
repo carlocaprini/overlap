@@ -1000,6 +1000,13 @@ fieldset {
 }
 .date-tabs small { display: block; font-variant-numeric: tabular-nums; }
 .date-tabs button[aria-disabled="true"] { cursor: default; opacity: 1; color: var(--muted); background: transparent; }
+.date-tabs button[data-state="empty"],
+.date-tabs button[data-state="outside"] {
+  color: var(--muted);
+  background: color-mix(in srgb, var(--muted) 9%, var(--surface));
+}
+.date-tabs button[data-state="empty"] strong,
+.date-tabs button[data-state="outside"] strong { color: inherit; }
 .month-dates, .calendar-weekdays {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));

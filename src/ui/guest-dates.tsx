@@ -103,6 +103,17 @@ export function GuestDates({
               key={key}
               type="button"
               data-day={key}
+              data-state={
+                outside
+                  ? "outside"
+                  : pending
+                    ? "checking"
+                    : n === undefined
+                      ? "unknown"
+                      : n === 0
+                        ? "empty"
+                        : "available"
+              }
               disabled={outside}
               aria-disabled={unavailable}
               tabIndex={unavailable && key !== active ? -1 : undefined}
