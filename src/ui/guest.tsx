@@ -2143,14 +2143,17 @@ export function Guest({
                   onPick={pickDay}
                   filterLabel={filterLabel}
                 />
-                {month && (
-                  <p className="small">
-                    {t(
-                      "Numbers show matching start times. Choose ? to check a date. × is outside the booking window.",
-                      "I numeri indicano gli orari che corrispondono al filtro. Scegli ? per verificare una data. × indica una data fuori intervallo.",
+                <p className="small">
+                  {t(
+                    "Numbers show times matching the selected filter. 0 means no matching times; × is outside the booking window.",
+                    "I numeri indicano gli orari che corrispondono al filtro selezionato. 0 indica nessun orario corrispondente; × indica una data fuori intervallo.",
+                  )}{" "}
+                  {month &&
+                    t(
+                      "Choose ? to check a date.",
+                      "Scegli ? per verificare una data.",
                     )}
-                  </p>
-                )}
+                </p>
               </div>
               {start !== null &&
                 !details &&

@@ -12,7 +12,7 @@ Use the semantic primary fill for a selected appointment time. Keep the time-of-
 
 ## Guest date discovery
 
-The week is the default view. Each date shows the number of eligible start times for the selected time of day. A zero is a checked result. The month distinguishes unchecked dates (?), checks in progress (…), and dates outside the booking window (×). Selecting an unchecked date reads one seven-day interval. Opening or paging through months does not initiate a calendar scan. A guest can change time from the details screen and keep their contact fields in memory.
+The week is the default view. Each date shows the number of eligible start times for the selected time of day. A checked zero is muted and cannot be selected; it refers to the current filter. Dates outside the booking window are also muted and marked ×. The month distinguishes unchecked dates (?) and checks in progress (…). Selecting an unchecked date reads one seven-day interval. Opening or paging through months does not initiate a calendar scan. A guest can change time from the details screen and keep their contact fields in memory.
 
 The receipt shows both ends of the appointment in the guest’s timezone. A confirmed booking can be downloaded as a local calendar file. The guest page checks the scoped receipt before each download so a move or cancellation in another tab is respected. The file uses the same UID after a move. The interactive demo performs this check locally. Its localized summary is generic and excludes guest data and the management link.
 

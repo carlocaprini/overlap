@@ -2780,28 +2780,67 @@ test("month checks only the chosen week and preserves filtered dates and UTC sel
   const day = (d: string) => page.locator('[data-day="' + d + '"]');
   await expect(page.locator("[data-day]")).toHaveCount(7);
   await expect(day("2027-01-05")).toHaveAccessibleDescription(/2 starts/);
+  await expect(day("2027-01-07")).toHaveAttribute("data-state", "empty");
+  await expect(day("2027-01-07")).toBeDisabled();
+  await expect(day("2027-01-07")).toHaveAttribute("aria-pressed", "false");
+  for (const mode of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: mode });
+    const colors = await day("2027-01-07").evaluate((element) => ({
+      day: getComputedStyle(element.querySelector("strong")!).color,
+      text: getComputedStyle(element).color,
+      available: getComputedStyle(
+        document.querySelector('[data-day="2027-01-05"] strong')!,
+      ).color,
+      background: getComputedStyle(element).backgroundColor,
+      availableBackground: getComputedStyle(
+        document.querySelector('[data-day="2027-01-05"]')!,
+      ).backgroundColor,
+    }));
+    expect(colors.day).toBe(colors.text);
+    expect(colors.day).not.toBe(colors.available);
+    expect(colors.background).not.toBe(colors.availableBackground);
+  }
+  await day("2027-01-07").dispatchEvent("click");
+  await expect(day("2027-01-07")).toHaveAttribute("aria-pressed", "false");
+  expect(reads).toEqual(["2027-01-04"]);
+  await expect(page.getByText(/0 means no matching times/)).toBeVisible();
   await button("Month").click();
   await expect(page.locator("[data-day]")).toHaveCount(31);
   await expect(day("2027-01-03")).toHaveAccessibleDescription(
     /Outside booking window/,
   );
+  await expect(day("2027-01-03")).toHaveAttribute("data-state", "outside");
+  await expect(day("2027-01-03")).toBeDisabled();
   await expect(day("2027-01-07")).toHaveAccessibleDescription(/No starts/);
+  await expect(day("2027-01-07")).toHaveAttribute("data-state", "empty");
   await expect(day("2027-01-19")).toHaveAccessibleDescription(
     /Check availability/,
   );
+  await expect(day("2027-01-19")).toHaveAttribute("data-state", "unknown");
   expect(reads).toEqual(["2027-01-04"]);
   await day("2027-01-12").click();
   await expect(day("2027-01-12")).toHaveAccessibleDescription(/Checking/);
+  await expect(day("2027-01-12")).toHaveAttribute("data-state", "checking");
   await expect.poll(() => reads.length).toBe(2);
   await day("2027-01-19").click();
   await expect(day("2027-01-19")).toHaveAccessibleDescription(/2 starts/);
   release();
   await expect(page.locator("[data-slot]")).toHaveCount(2);
+  await day("2027-01-18").click();
+  await expect(day("2027-01-18")).toHaveAttribute("aria-pressed", "true");
   await button("Afternoon").click();
+  await expect(day("2027-01-18")).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator("[data-slot]")).toHaveCount(0);
+  await expect(page.getByText(/No matching times on this date/)).toBeVisible();
   await expect(day("2027-01-19")).toHaveAccessibleDescription(
     /1 start.*Afternoon/,
   );
   await expect(day("2027-01-18")).toBeDisabled();
+  await expect(day("2027-01-18")).toHaveAccessibleDescription(
+    /No starts.*Afternoon/,
+  );
+  await expect(day("2027-01-18")).toHaveAttribute("data-state", "empty");
+  await day("2027-01-19").click();
   await button("Week").click();
   await expect(day("2027-01-19")).toHaveAttribute("aria-pressed", "true");
   const selected = page.locator("[data-slot]").first();
