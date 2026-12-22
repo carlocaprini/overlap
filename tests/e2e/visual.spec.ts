@@ -2803,7 +2803,7 @@ test("month checks only the chosen week and preserves filtered dates and UTC sel
   await day("2027-01-07").dispatchEvent("click");
   await expect(day("2027-01-07")).toHaveAttribute("aria-pressed", "false");
   expect(reads).toEqual(["2027-01-04"]);
-  await expect(page.getByText(/0 means no matching times/)).toBeVisible();
+  await expect(page.getByText(/0: no times/)).toBeVisible();
   await button("Month").click();
   await expect(page.locator("[data-day]")).toHaveCount(31);
   await expect(day("2027-01-03")).toHaveAccessibleDescription(

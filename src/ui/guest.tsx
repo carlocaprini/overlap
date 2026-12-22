@@ -2145,8 +2145,8 @@ export function Guest({
                 />
                 <p className="small">
                   {t(
-                    "Numbers show times matching the selected filter. 0 means no matching times; × is outside the booking window.",
-                    "I numeri indicano gli orari che corrispondono al filtro selezionato. 0 indica nessun orario corrispondente; × indica una data fuori intervallo.",
+                    "Counts match the filter. 0: no times. ×: outside the booking window.",
+                    "I numeri indicano gli orari per il filtro. 0: nessuno. ×: fuori intervallo.",
                   )}{" "}
                   {month &&
                     t(
