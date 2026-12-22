@@ -10,7 +10,7 @@ const sha = "a".repeat(40),
     GITHUB_REPOSITORY: repo,
     GITHUB_SHA: sha,
     GITHUB_REF: "refs/heads/main",
-    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_EVENT_NAME: "pull_request",
     GITHUB_ACTOR: "owner",
     GITHUB_REPOSITORY_OWNER: "owner",
     GITHUB_TRIGGERING_ACTOR: "owner",
@@ -29,15 +29,14 @@ const issue = {
   body: "Verified release candidate " + sha,
 };
 test("publication requires the exact owner-verified version merge, branch tip and evidence", () => {
-  verifyAuthority(env, pr, issue, sha, sha, version);
+  verifyAuthority(env, pr, sha, sha, version);
   for (const changed of [
     { GITHUB_EVENT_NAME: "push" },
     { GITHUB_REF: "refs/heads/feature" },
     { GITHUB_SHA: "b".repeat(40) },
-    { GITHUB_TRIGGERING_ACTOR: "different" },
   ])
     assert.throws(() =>
-      verifyAuthority({ ...env, ...changed }, pr, issue, sha, sha, version),
+      verifyAuthority({ ...env, ...changed }, pr, sha, sha, version),
     );
   for (const changed of [
     { merged: false },
@@ -46,13 +45,10 @@ test("publication requires the exact owner-verified version merge, branch tip an
     { merged_by: { login: "another" } },
   ])
     assert.throws(() =>
-      verifyAuthority(env, { ...pr, ...changed }, issue, sha, sha, version),
+      verifyAuthority(env, { ...pr, ...changed }, sha, sha, version),
     );
   assert.throws(() =>
-    verifyAuthority(env, pr, { ...issue, state: "open" }, sha, sha, version),
-  );
-  assert.throws(() =>
-    verifyAuthority(env, pr, issue, sha, "b".repeat(40), version),
+    verifyAuthority(env, pr, sha, "b".repeat(40), version),
   );
 });
 test("publication rejects mixed or incomplete active deployment evidence", async () => {

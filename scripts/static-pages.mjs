@@ -9,20 +9,8 @@ const version = JSON.parse(readFileSync("package.json", "utf8")).version;
 let releaseNotes = null;
 try {
   const section = extractReleaseNotes(readFileSync("CHANGELOG.md", "utf8"), version);
-  const inlineText = (tokens) => tokens.map((token) => {
-    if (token.type === "html") return "";
-    if (token.tokens) return inlineText(token.tokens);
-    return token.text ?? "";
-  }).join("");
-  const blocks = (tokens) => tokens.flatMap((token) => {
-    if (token.type === "list") return token.items.flatMap((item) => blocks(item.tokens));
-    if (token.type === "paragraph" || token.type === "text")
-      return [token.tokens ? inlineText(token.tokens) : token.text];
-    if (token.type === "blockquote") return blocks(token.tokens);
-    return [];
-  });
-  const items = blocks(marked.lexer(section));
-  const text = items.join("\n\n").trim();
+  const items = Array.from(section.matchAll(/<!-- novita -->([\s\S]*?)<!-- \/novita -->/g), (match) => match[1].trim().replace(/\s+/g, " "));
+  const text = items.filter(Boolean).join("\n\n");
   if (text) releaseNotes = { version, excerpt: text.slice(0, 900), truncated: text.length > 900 };
 } catch {
   // Local and unreleased builds need not have an exact changelog section.

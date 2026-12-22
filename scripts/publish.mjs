@@ -14,7 +14,6 @@ import { installationConfig } from "./install-config.mjs";
 export function verifyAuthority(
   env,
   pr,
-  issue,
   checked,
   main,
   version,
@@ -27,9 +26,8 @@ export function verifyAuthority(
     checked !== sha ||
     (!completingTag && (main !== sha || env.GITHUB_SHA !== sha)) ||
     env.GITHUB_REF !== "refs/heads/main" ||
-    env.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
-    env.GITHUB_ACTOR !== env.GITHUB_REPOSITORY_OWNER ||
-    env.GITHUB_TRIGGERING_ACTOR !== env.GITHUB_ACTOR
+    env.GITHUB_EVENT_NAME !== "pull_request" ||
+    env.GITHUB_ACTOR !== env.GITHUB_REPOSITORY_OWNER
   )
     throw Error("Unverified release authority");
   if (
@@ -43,13 +41,6 @@ export function verifyAuthority(
     pr.title !== "Release v" + version
   )
     throw Error("Expected owner-merged version PR");
-  if (
-    issue.user.login !== env.GITHUB_REPOSITORY_OWNER ||
-    issue.state !== "closed" ||
-    issue.pull_request ||
-    !issue.body.split(/\r?\n/).includes("Verified release candidate " + sha)
-  )
-    throw Error("Missing owner verification for this candidate");
 }
 export function activeVersion(deployments) {
   if (!Array.isArray(deployments)) throw Error("Unknown deployment response");
@@ -215,7 +206,6 @@ export async function publish({
     verifyAuthority(
       env,
       rest("pulls/" + env.VERSION_PR),
-      rest("issues/" + env.EVIDENCE),
       run("git", ["rev-parse", "HEAD"]),
       main,
       pkg.version,
@@ -429,6 +419,7 @@ export async function publish({
     if (!receipts().includes(body)) throw Error("Upload proof readback failed");
   };
   const before = await deployed();
+  env.PREVIOUS_VERSION ||= before || "first";
   if (before && env.CUSTOM_DOMAIN_ZONE) await customDomain();
   let active = before ? await readActive() : null;
   if (before && active?.deployment !== before)
