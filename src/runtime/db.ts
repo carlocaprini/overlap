@@ -552,6 +552,19 @@ export class Store {
       return { revision: revision + 1, changed: true };
     });
   }
+  budgetAvailable(key: string, max: number) {
+    const now = Date.now();
+    const window = this.one<{ count: number; until: number }>(
+      "SELECT count,until FROM budgets WHERE key=?",
+      key,
+    );
+    if (window && window.until > now && window.count >= max)
+      throw new Fault(
+        "rate_limited",
+        429,
+        Math.max(1, Math.ceil((window.until - now) / 1000)),
+      );
+  }
   budget(key: string, max: number, period: number) {
     const now = Date.now();
     this.run(
