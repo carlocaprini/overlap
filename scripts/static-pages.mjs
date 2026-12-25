@@ -78,12 +78,14 @@ for (const lang of ["en", "it"]) {
         "L’organizzatore usa i dati che inserisci per gestire l’appuntamento e l’invito di calendario.",
         "Per ogni link, le statistiche sono attive dalla creazione o dall’aggiornamento. L’organizzatore può disattivarle. L’installazione conserva conteggi giornalieri delle visite, dei passaggi ai dettagli, delle conferme e delle cancellazioni verificate.",
         "Per contare una visita una sola volta, la pagina associa un codice casuale alla voce della cronologia del browser. Il server lo usa per un massimo di 24 ore. I conteggi aggregati restano nell’installazione anche quando la raccolta viene disattivata. Le statistiche escludono dati di contatto, indirizzi IP e attività del proprietario autenticato e non utilizzano servizi di analisi esterni.",
+        "Per limitare gli abusi, il servizio conserva temporaneamente un codice derivato dall’indirizzo IP e dalla data, separato dalle statistiche.",
         "Per informazioni sul trattamento dei dati di questa prenotazione, contatta chi ti ha inviato il link.",
       ]
     : [
         "The host uses the details you enter to manage the appointment and its calendar invitation.",
         "Statistics start when each booking link is created or the installation is upgraded. The host can turn them off. The installation keeps daily totals for visits, visits reaching guest details, verified confirmations and verified cancellations.",
         "To count a visit once, the page associates a random code with its browser history entry. The server uses it for up to 24 hours. Aggregate counts stay in the installation when collection is turned off. Statistics exclude contact information, IP addresses and signed-in owner activity and use no external analytics service.",
+        "To limit abuse, the service temporarily stores a code derived from the IP address and date, separately from statistics.",
         "For questions about how your booking data is handled, contact the person who sent the invitation.",
       ];
   mkdirSync(directory, { recursive: true });

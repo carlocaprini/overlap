@@ -172,6 +172,7 @@ const originalSession = HostObject.prototype.session;
         ...(session.cookie && { Cookie: session.cookie }),
         ...(session.csrf && { "X-CSRF": session.csrf }),
         ...(session.lookup && { "X-Test-Lookup": "1" }),
+        ...(session.ip && { "CF-Connecting-IP": session.ip }),
         "Content-Type": "application/json",
       },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -266,6 +267,42 @@ const originalSession = HostObject.prototype.session;
   // other configuration or the invitation identity.
   const weeklyBefore = await json("/admin/export", undefined, owner);
   const weeklyKey = snapshot.links.find((row) => row.id === id).key;
+  const activityBody = {
+    visit: crypto.randomUUID(),
+    step: "visit",
+    generation: 1,
+  };
+  const absentKey = "a".repeat(43);
+  for (let i = 0; i < 60; i++)
+    assert.equal(
+      (
+        await send(`/invites/${absentKey}/activity`, activityBody, {
+          ip: "192.0.2.10",
+        })
+      ).status,
+      204,
+    );
+  assert.equal(
+    (
+      await send(`/invites/${weeklyKey}/activity`, activityBody, {
+        ip: "192.0.2.10",
+      })
+    ).status,
+    429,
+  );
+  assert.equal(
+    (
+      await send(`/invites/${weeklyKey}/activity`, activityBody, {
+        ip: "192.0.2.11",
+      })
+    ).status,
+    204,
+  );
+  assert.equal(
+    (await db.exec("SELECT count FROM budgets WHERE key='stat-ingestion'"))[0]
+      .count,
+    1,
+  );
   const changedHost = structuredClone(weeklyBefore.host.schedule.weekly);
   changedHost[0] = [[550, 1020]];
   const changedLink = Array.from({ length: 7 }, () => []);
@@ -519,9 +556,20 @@ const originalSession = HostObject.prototype.session;
   const activityPath = path.replace(/book$/, "activity");
   const generation = (await json(path.replace(/\/book$/, ""))).statistics;
   const signal = { visit: crypto.randomUUID(), step: "visit", generation };
+  await db.exec("DELETE FROM budgets WHERE key='stat-ingestion'");
   for (let i = 0; i < 120; i++)
-    assert.equal((await send(activityPath, signal)).status, 204);
-  assert.equal((await send(activityPath, signal)).status, 429);
+    assert.equal(
+      (
+        await send(activityPath, signal, {
+          ip: i < 60 ? "192.0.2.20" : "192.0.2.21",
+        })
+      ).status,
+      204,
+    );
+  assert.equal(
+    (await send(activityPath, signal, { ip: "192.0.2.22" })).status,
+    429,
+  );
   const draft = await session("/draft", {});
   oversized = true;
   const dense = await send(path.replace(/book$/, "slots") + "?zone=UTC");
@@ -760,6 +808,10 @@ const originalSession = HostObject.prototype.session;
   }
 
   assert.ok(secondReceipt?.management);
+  await db.exec(
+    "UPDATE budgets SET count=600,until=? WHERE key='host'",
+    now + 60000,
+  );
   const ownManagement = await session("/manage/exchange", {
     secret: receipt.management,
   });
@@ -768,6 +820,8 @@ const originalSession = HostObject.prototype.session;
   });
   const scoped = async (booking, session) =>
     send("/manage/status?booking=" + booking, undefined, session);
+  assert.equal((await scoped(receipt.id, ownManagement)).status, 200);
+  await db.exec("UPDATE budgets SET count=1 WHERE key='host'");
   assert.equal(
     (await (await scoped(receipt.id, ownManagement)).json()).id,
     receipt.id,
@@ -858,12 +912,16 @@ const originalSession = HostObject.prototype.session;
   );
   const revisionAfter = (await state()).revision;
   const visitor = (
-    await db.exec("SELECT key FROM budgets WHERE key LIKE 'visitor:%'")
+    await db.exec("SELECT key FROM budgets WHERE key LIKE 'visitor:guest:%'")
   )[0].key;
+  await db.exec(
+    "UPDATE budgets SET count=600,until=? WHERE key='host'",
+    now + 60000,
+  );
   let laterBooking;
   for (const [i, [key, limit]] of [
     [visitor, 150],
-    ["host", 600],
+    ["host:guest", 600],
   ].entries()) {
     const request = (offset) => ({
       ...m,
@@ -876,7 +934,7 @@ const originalSession = HostObject.prototype.session;
       "UPDATE budgets SET count=1,until=? WHERE key IN (?,?)",
       now + 60000,
       visitor,
-      "host",
+      "host:guest",
     );
     await db.exec(
       "UPDATE budgets SET count=?,until=? WHERE key=?",
@@ -919,6 +977,7 @@ const originalSession = HostObject.prototype.session;
       1,
     );
   }
+  await db.exec("UPDATE budgets SET count=1 WHERE key='host'");
   const pending = await send(
     "/manage/mutate",
     { ...opBody, revision: revisionAfter },

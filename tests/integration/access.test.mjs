@@ -70,7 +70,23 @@ test("owner idle and absolute deadlines, verifier rotation and MCP expiry reject
       "X-CSRF": (await res.json()).csrf,
     };
   }
-  const owner = await login(password);
+  // Invalid requests from one visitor must not exhaust the shared password budget.
+  for (let i = 0; i < 21; i++)
+    await send(
+      "/api/v1/login",
+      { password: "incorrect" },
+      { "CF-Connecting-IP": "192.0.2.1" },
+    );
+  const cleanLogin = await send(
+    "/api/v1/login",
+    { password },
+    { "CF-Connecting-IP": "192.0.2.2" },
+  );
+  assert.equal(cleanLogin.status, 200);
+  const owner = {
+    Cookie: cleanLogin.headers.get("set-cookie").split(";")[0],
+    "X-CSRF": (await cleanLogin.json()).csrf,
+  };
   const ownerState = await (
     await send("/api/v1/admin/state", undefined, owner)
   ).json();
@@ -96,6 +112,52 @@ test("owner idle and absolute deadlines, verifier rotation and MCP expiry reject
   );
   assert.equal(issued.status, 200);
   const grant = await issued.json();
+  // Exhausting the anonymous budget must not block an authenticated owner or MCP grant.
+  await db.exec(
+    "INSERT INTO budgets VALUES('host',?,600) ON CONFLICT(key) DO UPDATE SET until=excluded.until,count=excluded.count",
+    now + 60000,
+  );
+  assert.equal((await send("/api/v1/unknown")).status, 429);
+  assert.equal((await send("/api/v1/admin/state")).status, 429);
+  assert.equal(
+    (
+      await send(
+        "/api/v1/admin/logout",
+        {},
+        {
+          Cookie: owner.Cookie,
+          "X-CSRF": "invalid",
+        },
+      )
+    ).status,
+    429,
+  );
+  assert.equal(
+    (await send("/api/v1/admin/state", undefined, owner)).status,
+    200,
+  );
+  const listed = await send(
+    "/mcp",
+    { jsonrpc: "2.0", id: 1, method: "tools/list" },
+    { Authorization: "Bearer " + grant.secret },
+  );
+  assert.equal(listed.status, 200);
+  const mcpCount = (
+    await db.exec("SELECT count FROM budgets WHERE key='host:mcp'")
+  )[0].count;
+  await db.exec("UPDATE budgets SET count=60 WHERE key=?", "token:" + grant.id);
+  const overLimit = await send(
+    "/mcp",
+    { jsonrpc: "2.0", id: 2, method: "tools/list" },
+    { Authorization: "Bearer " + grant.secret },
+  );
+  assert.equal(overLimit.status, 429);
+  assert.equal(
+    (await db.exec("SELECT count FROM budgets WHERE key='host:mcp'"))[0].count,
+    mcpCount,
+  );
+  await db.exec("UPDATE budgets SET count=1 WHERE key=?", "token:" + grant.id);
+  await db.exec("DELETE FROM budgets WHERE key='host'");
   const state = () => db.exec("SELECT revision,body FROM config");
   // Exercise the real listing with an active grant older than a full legacy page.
   await db.exec(
