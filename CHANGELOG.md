@@ -1,5 +1,12 @@
 # overlap-scheduler
 
+## 0.5.1
+
+### Patch Changes
+
+- 03632e2: Improve service resilience for sign-in, booking management and statistics during high traffic.
+- e766563: Make dates without matching times easier for guests to distinguish in weekly and monthly booking calendars.
+
 ## 0.5.0
 
 ### Minor Changes
