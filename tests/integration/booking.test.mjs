@@ -173,6 +173,7 @@ const originalSession = HostObject.prototype.session;
         ...(session.csrf && { "X-CSRF": session.csrf }),
         ...(session.lookup && { "X-Test-Lookup": "1" }),
         ...(session.ip && { "CF-Connecting-IP": session.ip }),
+        ...(session.bot && { "User-Agent": "synthetic-bot" }),
         "Content-Type": "application/json",
       },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -272,12 +273,12 @@ const originalSession = HostObject.prototype.session;
     step: "visit",
     generation: 1,
   };
-  const absentKey = "a".repeat(43);
   for (let i = 0; i < 60; i++)
     assert.equal(
       (
-        await send(`/invites/${absentKey}/activity`, activityBody, {
+        await send(`/invites/${weeklyKey}/activity`, activityBody, {
           ip: "192.0.2.10",
+          bot: true,
         })
       ).status,
       204,
@@ -294,6 +295,7 @@ const originalSession = HostObject.prototype.session;
     (
       await send(`/invites/${weeklyKey}/activity`, activityBody, {
         ip: "192.0.2.11",
+        bot: true,
       })
     ).status,
     204,
@@ -301,8 +303,48 @@ const originalSession = HostObject.prototype.session;
   assert.equal(
     (await db.exec("SELECT count FROM budgets WHERE key='stat-ingestion'"))[0]
       .count,
-    1,
+    61,
   );
+  const visitorBudgetCount = async () =>
+    (
+      await db.exec(
+        "SELECT count(*) AS count FROM budgets WHERE key LIKE 'stat-visitor:%'",
+      )
+    )[0].count;
+  const beforeUnknown = await visitorBudgetCount();
+  const absentKey = "a".repeat(43);
+  for (let i = 0; i < 121; i++)
+    assert.equal(
+      (
+        await send(`/invites/${absentKey}/activity`, activityBody, {
+          ip: `198.51.100.${i}`,
+        })
+      ).status,
+      i < 120 ? 204 : 429,
+    );
+  assert.equal(await visitorBudgetCount(), beforeUnknown);
+  await db.exec("UPDATE budgets SET count=120 WHERE key='stat-ingestion'");
+  assert.equal(
+    (
+      await send(`/invites/${weeklyKey}/activity`, activityBody, {
+        ip: "203.0.113.1",
+      })
+    ).status,
+    429,
+  );
+  assert.equal(await visitorBudgetCount(), beforeUnknown);
+  await db.exec("UPDATE budgets SET until=? WHERE key='stat-ingestion'", now);
+  assert.equal(
+    (
+      await send(`/invites/${weeklyKey}/activity`, activityBody, {
+        ip: "203.0.113.1",
+        bot: true,
+      })
+    ).status,
+    204,
+  );
+  assert.equal(await visitorBudgetCount(), beforeUnknown + 1);
+  await db.exec("DELETE FROM budgets WHERE key='stat-ingestion'");
   const changedHost = structuredClone(weeklyBefore.host.schedule.weekly);
   changedHost[0] = [[550, 1020]];
   const changedLink = Array.from({ length: 7 }, () => []);

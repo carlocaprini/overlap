@@ -371,13 +371,16 @@ export class HostObject extends DurableObject<Env> {
         415,
       );
       // Separate capacity from guest mutations. Never persist headers or an address for metrics.
-      this.db.budget("stat-visitor:" + ip, 60, 60000);
       const link = this.db.one<{ id: string }>(
         "SELECT id FROM shares WHERE key=?",
         visit[1],
       );
-      if (!link)
+      if (!link) {
+        this.db.budget("stat-unknown", 120, 60000);
         return new Response(null, { status: 204, headers: baseHeaders });
+      }
+      this.db.budgetAvailable("stat-ingestion", 120);
+      this.db.budget("stat-visitor:" + ip, 60, 60000);
       this.db.budget("stat-ingestion", 120, 60000);
       if (
         !/bot|crawler|spider|preview|unfurl|facebookexternalhit|slackbot/i.test(
@@ -420,6 +423,7 @@ export class HostObject extends DurableObject<Env> {
     }
     const ingress = await this.ingressClass(req, p, !get);
     const suffix = ingress === "public" ? "" : ":" + ingress;
+    this.db.budgetAvailable("host" + suffix, 600);
     this.db.budget("visitor" + suffix + ":" + ip, 150, 60000);
     this.db.budget("host" + suffix, 600, 60000);
     if (get && p === "/readiness") {

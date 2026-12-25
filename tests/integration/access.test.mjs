@@ -117,7 +117,20 @@ test("owner idle and absolute deadlines, verifier rotation and MCP expiry reject
     "INSERT INTO budgets VALUES('host',?,600) ON CONFLICT(key) DO UPDATE SET until=excluded.until,count=excluded.count",
     now + 60000,
   );
-  assert.equal((await send("/api/v1/unknown")).status, 429);
+  const publicVisitors = () =>
+    db.exec(
+      "SELECT count(*) AS count FROM budgets WHERE key LIKE 'visitor:%' AND instr(substr(key,9),':')=0",
+    );
+  const countBefore = (await publicVisitors())[0].count;
+  assert.equal(
+    (
+      await send("/api/v1/unknown", undefined, {
+        "CF-Connecting-IP": "198.51.100.3",
+      })
+    ).status,
+    429,
+  );
+  assert.equal((await publicVisitors())[0].count, countBefore);
   assert.equal((await send("/api/v1/admin/state")).status, 429);
   assert.equal(
     (
