@@ -2425,6 +2425,65 @@ for (const demo of [false, true]) {
   );
 }
 
+test("localized homepage referral links match in server and hydrated HTML", async ({
+  page,
+}) => {
+  const links = {
+    en: [
+      "https://carlocaprini.com/work/?utm_source=overlap&utm_medium=referral&utm_campaign=public_pages&utm_content=home_en_contact",
+      "https://carlocaprini.com/?utm_source=overlap&utm_medium=referral&utm_campaign=public_pages&utm_content=home_en_creator",
+    ],
+    it: [
+      "https://carlocaprini.com/work/?utm_source=overlap&utm_medium=referral&utm_campaign=public_pages&utm_content=home_it_contact",
+      "https://carlocaprini.com/?utm_source=overlap&utm_medium=referral&utm_campaign=public_pages&utm_content=home_it_creator",
+    ],
+  };
+  for (const lang of ["en", "it"] as const) {
+    const path = lang === "en" ? "/" : "/it/";
+    const response = await page.request.get(
+      path + "?utm_source=synthetic&utm_content=unrelated",
+    );
+    const html = await response.text();
+    const serverLinks = await page.evaluate((source) => {
+      const document = new DOMParser().parseFromString(source, "text/html");
+      return [
+        document.querySelector("#business a")?.getAttribute("href"),
+        document.querySelector(".home-footer a[href^='https://carlocaprini.com/']")?.getAttribute("href"),
+      ];
+    }, html);
+    expect(serverLinks).toEqual(links[lang]);
+    await page.goto(path + "?utm_source=synthetic&utm_content=unrelated");
+    await expect(page.locator("#business a")).toHaveAttribute(
+      "href",
+      links[lang][0],
+    );
+    await expect(
+      page.locator(".home-footer").getByRole("link", { name: "Carlo Caprini" }),
+    ).toHaveAttribute("href", links[lang][1]);
+    await page
+      .locator(".home-footer select")
+      .first()
+      .selectOption(lang === "en" ? "it" : "en");
+    const other = lang === "en" ? "it" : "en";
+    await expect(page.locator("#business a")).toHaveAttribute(
+      "href",
+      links[other][0],
+    );
+    await expect(
+      page.locator(".home-footer").getByRole("link", { name: "Carlo Caprini" }),
+    ).toHaveAttribute("href", links[other][1]);
+  }
+  await page.goto("/?lang=it&utm_source=synthetic");
+  await expect(page).toHaveURL(/\/it\//);
+  await expect(page.locator("#business a")).toHaveAttribute(
+    "href",
+    links.it[0],
+  );
+  await expect(
+    page.locator(".home-footer").getByRole("link", { name: "Carlo Caprini" }),
+  ).toHaveAttribute("href", links.it[1]);
+});
+
 test("homepage navigation, preferences and static content work across viewports", async ({
   page,
 }) => {
@@ -2455,7 +2514,7 @@ test("homepage navigation, preferences and static content work across viewports"
   ).toBeInViewport();
   await expect(
     footer.getByRole("link", { name: "Carlo Caprini" }),
-  ).toHaveAttribute("href", "https://carlocaprini.com/");
+  ).toHaveAttribute("href", "https://carlocaprini.com/?utm_source=overlap&utm_medium=referral&utm_campaign=public_pages&utm_content=home_it_creator");
   await footer.getByRole("combobox", { name: "Tema" }).selectOption("dark");
   await expect(page.locator("html")).toHaveAttribute("data-mode", "dark");
   await footer.getByRole("combobox", { name: "Lingua" }).selectOption("en");

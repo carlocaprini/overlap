@@ -122,6 +122,20 @@ test("public metadata and sitemap share the configured origin and route manifest
           'rel="canonical" href="https://scheduler.example' + path + '"',
         ),
       );
+      if (path === "/" || path === "/it/") {
+        const lang = path === "/" ? "en" : "it";
+        for (const [destination, suffix] of [
+          ["work/", "contact"],
+          ["", "creator"],
+        ]) {
+          const href = `https://carlocaprini.com/${destination}?utm_source=overlap&utm_medium=referral&utm_campaign=public_pages&utm_content=home_${lang}_${suffix}`;
+          assert.equal(html.split(`href="${escaped(href)}"`).length - 1, 1);
+        }
+        assert.equal(
+          (html.match(/https:\/\/carlocaprini\.com\//g) ?? []).length,
+          2,
+        );
+      }
       if (path.includes("demo"))
         assert.match(html, /name="robots" content="noindex, follow"/);
       else assert.doesNotMatch(html, /name="robots" content="noindex/);
