@@ -29,15 +29,14 @@ A single public Worker is supported. The owner may request additional live valid
 ## Authorized publication
 
 Merge of the reviewed version PR is the ordinary authorization to publish. The
-**Publish reviewed version** workflow runs after that merge, builds and tests the
-candidate, deploys it, verifies the active Worker and creates the tag and GitHub
-Release. Functional PRs and tag pushes do not publish. The production environment
+**Publish reviewed version** workflow runs on a main-branch push, selects the exact
+owner-merged version PR, builds and tests its candidate, deploys it, verifies the
+active Worker and creates the tag and GitHub Release. Functional PRs and tag pushes do not publish. The production environment
 uses the existing Cloudflare credentials. During transition remove the extra
 required reviewer from that environment so the PR merge is the only ordinary
-approval. Do not remove domain, readiness, or deployment checks. If a version PR
-was already merged before this workflow was installed, its closed event will not
-replay: complete or reconcile the existing publisher before merging this workflow,
-and do not start a competing publication.
+approval. Do not remove domain, readiness, or deployment checks. For a failed publication, the owner can run the workflow manually on main to recover
+the latest owner-merged version. Recovery checks main ancestry and permits only
+specified release-control changes after the candidate; other changes prevent it.
 
 Configure the `production` environment to allow the trusted `main` branch. Set
 `PUBLIC_ORIGIN` and `WORKER_NAME` as environment variables and
