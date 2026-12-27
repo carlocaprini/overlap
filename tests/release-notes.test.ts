@@ -122,6 +122,7 @@ test("the generated public artifact contains only bounded installed release note
           stdio: "pipe",
           env: {
             ...process.env,
+            PUBLIC_ORIGIN: "",
             TSX_TSCONFIG_PATH: fileURLToPath(
               new URL("../tsconfig.json", import.meta.url),
             ),
