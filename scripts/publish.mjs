@@ -104,7 +104,7 @@ export async function checkInstallation(origin, token) {
     signal: AbortSignal.timeout(10000),
   });
   const status = readiness.ok && (await readiness.json());
-  if (status?.ready !== true || status.schema !== 3)
+  if (status?.ready !== true || status.schema !== 4)
     throw Error("Installation readiness failed");
   const home = await fetch(origin, { redirect: "error" }),
     privateState = await fetch(origin + "/api/v1/admin/state", {

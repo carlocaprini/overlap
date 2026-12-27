@@ -24,7 +24,11 @@ export async function mcp(
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: Object.entries(tools)
-      .filter(([, t]) => allowed.includes(t.scope))
+      .filter(([, t]) =>
+        [t.scope, ...(t.alternativeScopes ?? [])].some((scope) =>
+          allowed.includes(scope),
+        ),
+      )
       .map(([name, t]) => ({
         name,
         description: t.description,

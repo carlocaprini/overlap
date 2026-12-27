@@ -328,7 +328,7 @@ test("missing consent, later opt-in, disabled links, redaction and isolated rest
   )) as { envelope: string };
   const data = await unseal<{ snapshot: Record<string, unknown> }>(
     f.settings.CREDENTIAL_KEY,
-    "overlap-backup-v1",
+    "overlap-backup-v2",
     saved.envelope,
   );
   assert.equal(data.snapshot.gmail_grant, undefined);

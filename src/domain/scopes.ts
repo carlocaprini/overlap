@@ -11,5 +11,7 @@ export const scopes = [
   "calendars:write",
   "settings:read",
   "settings:write",
+  "focus:read",
+  "focus:write",
 ] as const;
 export type Scope = (typeof scopes)[number];

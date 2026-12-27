@@ -23,6 +23,10 @@ export async function backupOperation(
     "audit",
     "stat_windows",
     "stat_days",
+    "focus_blocks",
+    "focus_holds",
+    "focus_ops",
+    "focus_intents",
   ] as const;
   if (path === "/admin/backup") {
     const snapshot = Object.fromEntries(
@@ -34,7 +38,7 @@ export async function backupOperation(
       413,
     );
     const data = {
-      version: 1,
+      version: 2,
       origin: env.PUBLIC_ORIGIN,
       at: Date.now(),
       snapshot,
@@ -45,7 +49,7 @@ export async function backupOperation(
       413,
     );
     return {
-      envelope: await seal(env.CREDENTIAL_KEY, "overlap-backup-v1", data),
+      envelope: await seal(env.CREDENTIAL_KEY, "overlap-backup-v2", data),
     };
   }
   const input = z
@@ -54,13 +58,28 @@ export async function backupOperation(
       confirmIsolation: z.literal(true),
     })
     .parse(v);
-  const backup = await unseal<{
+  type Backup = {
     version: number;
     origin: string;
     at: number;
     snapshot: Record<string, Record<string, number | string | null>[]>;
-  }>(env.CREDENTIAL_KEY, "overlap-backup-v1", input.envelope);
-  check(backup.version === 1, "unsupported_backup");
+  };
+  let backup: Backup;
+  try {
+    backup = await unseal<Backup>(
+      env.CREDENTIAL_KEY,
+      "overlap-backup-v2",
+      input.envelope,
+    );
+    check(backup.version === 2, "unsupported_backup");
+  } catch {
+    backup = await unseal<Backup>(
+      env.CREDENTIAL_KEY,
+      "overlap-backup-v1",
+      input.envelope,
+    );
+    check(backup.version === 1, "unsupported_backup");
+  }
   validate();
   // Import into a new installation for investigation only. Never reactivate historical grants or capabilities.
   db.tx(() => {
@@ -69,6 +88,8 @@ export async function backupOperation(
       JSON.parse(String(backup.snapshot.config[0].body)),
     );
     file.host.paused = true;
+    file.host.focus.enabled = false;
+    file.host.focus.destination = null;
     file.host.calendars = { destination: null, google: [], icloud: [] };
     for (const row of file.links) row.config.enabled = false;
     db.save(file, 1, "owner", "restore");
@@ -82,6 +103,10 @@ export async function backupOperation(
       "audit",
       "stat_windows",
       "stat_days",
+      "focus_blocks",
+      "focus_holds",
+      "focus_ops",
+      "focus_intents",
     ] as const) {
       if (t === "audit" && backup.snapshot.audit) db.run("DELETE FROM audit");
       const cols = db
@@ -101,6 +126,9 @@ export async function backupOperation(
         );
       }
     }
+    db.run(
+      "UPDATE focus_blocks SET state='needs_review' WHERE id IN (SELECT block FROM focus_ops WHERE phase='review')",
+    );
     if (backup.snapshot.audit)
       db.audit(
         "owner",

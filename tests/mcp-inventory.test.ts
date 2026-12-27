@@ -57,7 +57,10 @@ test("documented delegated inventory matches scoped discovery for supported prot
       assert.deepEqual(
         discovered.map((t) => t.name).sort(),
         Object.entries(tools)
-          .filter(([, tool]) => tool.scope === scope)
+          .filter(
+            ([, tool]) =>
+              tool.scope === scope || tool.alternativeScopes?.includes(scope),
+          )
           .map(([name]) => name)
           .sort(),
       );

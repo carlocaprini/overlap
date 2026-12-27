@@ -60,6 +60,28 @@ Issue a grant with the listed permissions for each task. Use its secret in the c
 
 **Ask** “Which times does my consultation invitation offer this Thursday between 09:00 and 12:00 in Europe/Rome?” Grant `links:read` and `availability:read`. The agent finds the invitation ID with `list_booking_links`, resolves Thursday’s date in Europe/Rome and calls `get_availability` with that ID and the morning’s `from` and `to` instants in UTC milliseconds. It can display the eligible starts in Europe/Rome or report an empty slot list. Reading availability leaves those slots open for booking.
 
+### Reserve private focus time
+
+First configure and enable Focus time in the owner Control Center. Explicitly select a connected calendar for conflict coverage, verify that coverage and choose an eligible write destination. Grant `focus:read` to inspect availability and blocks and `focus:write` to create, move or cancel managed blocks. Neither scope grants calendar selection, guest access or settings changes. An existing grant does not acquire these permissions automatically.
+
+Ask “Find a 45-minute focus slot this week.” The agent calls `get_focus_availability` with UTC-millisecond `from` and `to` (at most eight elapsed days) and `duration: 45`, then shows the returned starts. After you select one, `create_focus_block` takes that exact `start`, `duration`, the returned `revision`, a fresh `request` UUID, and optional `title`, `objective` and `intentKey`. For example, the shape is:
+
+```json
+{
+  "start": 1799053200000,
+  "duration": 45,
+  "title": "Focus time",
+  "objective": "",
+  "intentKey": "synthetic-block-1",
+  "revision": 12,
+  "request": "00000000-0000-4000-8000-000000000001"
+}
+```
+
+The dates, revision and UUID above are synthetic; use a current returned slot and revision. Availability is not a reservation. The returned operation can be pending or require review; use `get_focus_operation_status` with its `operationId`, or replay the exact request with the same UUID and payload. The `intentKey` is an opaque stable identifier for one intended block, not a task description. A matching key and semantic payload returns the retained block across grants, including after cancellation; use a distinct key for another intended block. Deduplication is bounded by the host retention period for terminal records and persists while unresolved.
+
+Use `list_focus_blocks` and `get_focus_block` for managed blocks. `reschedule_focus_block` requires block ID, exact new start, version, revision and request UUID. `cancel_focus_block` requires the same identifiers and `confirmed:true`. These tools cannot address arbitrary provider events. Focus events have no attendees, guest link, invitation or conference; calendar sharing settings still govern event details. iCloud focus writing is experimental and has not been verified with a real account.
+
 ### Make a disabled 60-minute copy
 
 **Ask** “Duplicate this invitation, set it to 60 minutes and leave it disabled.” Grant `links:read` and `links:write`. Identify the source with `list_booking_links` and pass its ID and the current revision to `duplicate_booking_link`. The copy starts disabled. Pass the copy’s returned `data.id` and the returned revision to `update_booking_link` with `patch: {"duration": 60}`. Use a fresh request UUID for each operation. In **Control Center → Links**, open the copy marked **60 minutes · Disabled** to verify its settings before deciding whether to enable it.
@@ -72,6 +94,14 @@ Effects summarize MCP hints, not authorization. `write` includes operations that
 
 <!-- mcp-inventory:start -->
 
+- `get_focus_availability` (`focus:read`): Read private focus availability; calendar coverage is checked and no time is reserved. Hints: write; destructive; not inherently idempotent; external.
+- `list_focus_blocks` (`focus:read`): List managed private focus blocks with bounded pagination. Hints: read; non-destructive; idempotent; local.
+- `get_focus_block` (`focus:read`): Read a managed private focus block. Hints: read; non-destructive; idempotent; local.
+- `get_focus_operation_status` (`focus:read`): Read a managed focus operation and its current status. Hints: read; non-destructive; idempotent; local.
+- `get_focus_operation_status` (`focus:write`): Read a managed focus operation and its current status. Hints: read; non-destructive; idempotent; local.
+- `create_focus_block` (`focus:write`): Reserve a selected focus time; provider completion may remain pending. Hints: write; non-destructive; not inherently idempotent; external.
+- `reschedule_focus_block` (`focus:write`): Move a managed focus block; provider completion may remain pending. Hints: write; destructive; not inherently idempotent; external.
+- `cancel_focus_block` (`focus:write`): Cancel a managed focus block after explicit confirmation. Hints: write; destructive; not inherently idempotent; external.
 - `cancel_booking` (`bookings:cancel`): Request cancellation after explicit confirmation. Provider completion can be pending or uncertain; check the cancellation status using the same request UUID. Hints: write; destructive; not inherently idempotent; external.
 - `create_booking_link` (`links:write`): Create a link with explicit settings. Hints: write; non-destructive; not inherently idempotent; local.
 - `duplicate_booking_link` (`links:write`): Copy settings to a new disabled invitation. Hints: write; non-destructive; not inherently idempotent; local.
@@ -99,7 +129,6 @@ Effects summarize MCP hints, not authorization. `write` includes operations that
 
 <!-- mcp-inventory:end -->
 
-
 The local inventory test compares this inventory to scoped `tools/list` responses. Annotations are advisory and do not enforce permissions; the server checks the grant separately for discovery and every call.
 
 ## Permissions and token management
@@ -112,6 +141,8 @@ The local inventory test compares this inventory to scoped `tools/list` response
 | availability:write            | Change a host/link schedule or dated exception, pause or resume booking.                                             |
 | bookings:read                 | List Overlap appointments and read an individual appointment with contact details.                                   |
 | bookings:cancel               | Request a cancellation and query the initiating token's cancellation outcome.                                        |
+| focus:read                    | Read private focus availability, managed blocks and operation status.                                                |
+| focus:write                   | Create, move or cancel managed focus blocks and read operation status.                                               |
 | integrations:read             | Read sanitized health, or explicitly refresh selected calendars within the health budget.                            |
 | calendars:read                | Read calendar labels, opaque selection IDs and roles.                                                                |
 | calendars:write               | Change conflict selections and owned destination with confirmation.                                                  |

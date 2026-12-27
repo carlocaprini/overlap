@@ -14,6 +14,10 @@ const tables = [
   "audit",
   "stat_windows",
   "stat_days",
+  "focus_blocks",
+  "focus_holds",
+  "focus_ops",
+  "focus_intents",
 ] as const;
 const pageSize = 32;
 type Table = (typeof tables)[number];
@@ -44,11 +48,20 @@ export function quarantineRow(
     if (!["done", "failed"].includes(String(value.phase)))
       value.phase = "review";
   }
+  if (table === "focus_blocks") {
+    value.title = null;
+    value.objective = null;
+  }
+  if (
+    table === "focus_ops" &&
+    !["done", "failed"].includes(String(value.phase))
+  )
+    value.phase = "review";
   if (table === "audit") value.error ??= "";
 }
 
 const manifestSchema = z.strictObject({
-  version: z.literal(2),
+  version: z.union([z.literal(2), z.literal(3)]),
   id: z.uuid(),
   rows: z.number().int().positive(),
   at: z.number().int().positive(),
@@ -180,7 +193,7 @@ export function emptyInstallation(db: Store) {
   db.writable();
   check(
     !db.one(
-      "SELECT 1 FROM shares UNION ALL SELECT 1 FROM bookings UNION ALL SELECT 1 FROM connections UNION ALL SELECT 1 FROM tokens LIMIT 1",
+      "SELECT 1 FROM shares UNION ALL SELECT 1 FROM bookings UNION ALL SELECT 1 FROM focus_blocks UNION ALL SELECT 1 FROM focus_authorizations UNION ALL SELECT 1 FROM connections UNION ALL SELECT 1 FROM tokens LIMIT 1",
     ) && db.config().revision === 1,
     "restore_requires_empty",
     409,
@@ -210,7 +223,7 @@ export async function archivePart(
       clearStage(db);
       beginSnapshot(db);
       const m: Manifest = {
-        version: 2,
+        version: 3,
         id: crypto.randomUUID(),
         at: Date.now(),
         rows: db.one<{ n: number }>("SELECT sum(total) n FROM archive_counts")!
@@ -225,7 +238,7 @@ export async function archivePart(
       return m;
     });
     return {
-      manifest: await seal(key, "archive-manifest-v2", m),
+      manifest: await seal(key, "archive-manifest-v3", m),
       pages: pageCount(m),
     };
   }
@@ -240,9 +253,21 @@ export async function archivePart(
       confirmIsolation: z.literal(true).optional(),
     })
     .parse(raw);
-  const m = manifestSchema.parse(
-    await unseal(key, "archive-manifest-v2", input.manifest),
-  );
+  let manifest: unknown;
+  try {
+    manifest = await unseal(key, "archive-manifest-v3", input.manifest);
+    check(
+      (manifest as { version?: number }).version === 3,
+      "unsupported_backup",
+    );
+  } catch {
+    manifest = await unseal(key, "archive-manifest-v2", input.manifest);
+    check(
+      (manifest as { version?: number }).version === 2,
+      "unsupported_backup",
+    );
+  }
+  const m = manifestSchema.parse(manifest);
   authorize();
   const mode = action.startsWith("export") ? "export" : "import";
   if (action === "import-start") {
@@ -263,7 +288,10 @@ export async function archivePart(
         db.run(
           ddl
             .replace(/^CREATE TABLE "?\w+"?/i, "CREATE TABLE incoming_" + t)
-            .replace(/REFERENCES bookings/gi, "REFERENCES incoming_bookings"),
+            .replace(
+              /REFERENCES (bookings|focus_blocks|focus_ops)/gi,
+              "REFERENCES incoming_$1",
+            ),
         );
         for (const index of db.rows<{ sql: string }>(
           "SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL",
@@ -315,6 +343,8 @@ export async function archivePart(
       )!;
       const file = fileSchema.parse(JSON.parse(config.body));
       file.host.paused = true;
+      file.host.focus.enabled = false;
+      file.host.focus.destination = null;
       file.host.calendars = { destination: null, google: [], icloud: [] };
       for (const l of file.links) l.config.enabled = false;
       db.save(file, 1, "owner", "restore");
@@ -322,6 +352,10 @@ export async function archivePart(
       for (const t of [...restored].reverse()) db.run("DROP TABLE " + t);
       for (const t of restored)
         db.run("ALTER TABLE incoming_" + t + " RENAME TO " + t);
+      db.installFocusRevisionTriggers();
+      db.run(
+        "UPDATE focus_blocks SET state='needs_review' WHERE id IN (SELECT block FROM focus_ops WHERE phase='review')",
+      );
       db.closeMeasurement(m.at);
       db.run("DELETE FROM grants");
       db.run("UPDATE tokens SET revoked=1");
@@ -343,7 +377,7 @@ export async function archivePart(
   const page = input.page;
   check(page !== undefined && page < pageCount(m), "invalid_page");
   const count = Math.min(pageSize, m.rows - page * pageSize);
-  const context = "archive-v2:" + m.id + ":" + page;
+  const context = "archive-v" + m.version + ":" + m.id + ":" + page;
   if (action === "export-page") {
     const rows = db.tx(() => snapshotPage(db, page, count));
     return { envelope: await seal(key, context, rows) };
@@ -362,7 +396,9 @@ export async function archivePart(
     check(page === received, "archive_order", 409);
     for (const row of rows) {
       check(
-        tables.includes(row.category) && typeof row.body === "string",
+        tables.includes(row.category) &&
+          (m.version === 3 || !row.category.startsWith("focus_")) &&
+          typeof row.body === "string",
         "invalid_archive",
       );
       const t = row.category,

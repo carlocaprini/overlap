@@ -82,6 +82,58 @@ export const schedule = z.strictObject({
   overrides,
   limits,
 });
+// A focus policy is private to the single host and does not inherit guest hours.
+export const focusPolicySchema = z
+  .strictObject({
+    enabled: z.boolean(),
+    destination: z
+      .strictObject({
+        provider: z.enum(["google", "icloud"]),
+        id: z.string().min(1).max(500),
+      })
+      .nullable(),
+    weekly: week,
+    overrides: schedule.shape.overrides,
+    dayCount: z.number().int().min(1).max(48),
+    horizon: z.number().int().min(1).max(90),
+    notice: z.number().int().min(0).max(129600),
+    before: z.number().int().min(0).max(240),
+    after: z.number().int().min(0).max(240),
+  })
+  .superRefine((policy, context) => {
+    if (!policy.enabled) return;
+    if (!policy.destination)
+      context.addIssue({
+        code: "custom",
+        path: ["destination"],
+        message: "Select a destination before enabling focus time.",
+      });
+    if (
+      !policy.weekly.some((day) => day.length) &&
+      !policy.overrides.some((row) => row.windows.length)
+    )
+      context.addIssue({
+        code: "custom",
+        path: ["weekly"],
+        message: "Configure focus hours before enabling focus time.",
+      });
+  });
+export function defaultFocusPolicy(): FocusPolicy {
+  return {
+    enabled: false,
+    destination: null,
+    weekly: Array.from({ length: 7 }, () => []),
+    overrides: [],
+    dayCount: 1,
+    horizon: 30,
+    notice: 0,
+    before: 0,
+    after: 0,
+  };
+}
+
+export type FocusPolicy = z.infer<typeof focusPolicySchema>;
+
 const short = z.string().trim().max(100);
 const copy = z.strictObject({
   title: short,
@@ -171,7 +223,7 @@ export const hostSchema = z.strictObject({
   schedule: schedule.extend({ weekly: week }),
   calendars,
 });
-export const fileSchema = z
+export const legacyFileSchema = z
   .strictObject({
     schemaVersion: z.literal(1),
     host: hostSchema,
@@ -204,8 +256,49 @@ export const fileSchema = z
     );
     return new TextEncoder().encode(compact).length <= 96000;
   }, "Configuration exceeds 96 KB");
+export const focusFileSchema = z
+  .strictObject({
+    schemaVersion: z.literal(2),
+    host: hostSchema.extend({ focus: focusPolicySchema }),
+    links: legacyFileSchema.shape.links,
+  })
+  .refine((file) => {
+    const { focus, ...host } = file.host;
+    const destination = focus.destination;
+    return (
+      legacyFileSchema.safeParse({ schemaVersion: 1, host, links: file.links })
+        .success &&
+      (!destination ||
+        host.calendars[destination.provider].includes(destination.id))
+    );
+  }, "Invalid legacy settings or focus destination not selected")
+  .refine((file) => {
+    const compact = JSON.stringify(file, (key, value) =>
+      key === "statistics" ||
+      (key === "meeting" &&
+        value.method === "google_meet" &&
+        !value.allowGuestOverride)
+        ? undefined
+        : value,
+    );
+    return new TextEncoder().encode(compact).length <= 128000;
+  }, "Configuration exceeds 128 KB");
+export const fileSchema = z
+  .union([legacyFileSchema, focusFileSchema])
+  .transform((value) =>
+    value.schemaVersion === 2
+      ? value
+      : {
+          ...value,
+          schemaVersion: 2 as const,
+          host: { ...value.host, focus: defaultFocusPolicy() },
+        },
+  );
+export function upgradeFocusConfig(input: unknown) {
+  return fileSchema.parse(input);
+}
 export type Config = z.infer<typeof fileSchema>;
-export type Host = z.infer<typeof hostSchema>;
+export type Host = Config["host"];
 export type Link = z.infer<typeof linkSchema>;
 export type Schedule = z.infer<typeof schedule>;
 export type Locale = z.infer<typeof locale>;
@@ -242,8 +335,9 @@ export function defaultLink(): Link {
 }
 export function emptyConfig(): Config {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     host: {
+      focus: defaultFocusPolicy(),
       profile: { name: "Host", zone: "UTC", locale: "en", retentionDays: 90 },
       paused: true,
       schedule: {

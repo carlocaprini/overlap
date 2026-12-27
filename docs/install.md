@@ -55,6 +55,8 @@ For a personal installation, check Google's personal-use verification exception 
 
 Create an app-specific password using an Apple Account with two-factor authentication. Enter it only in the authenticated **Calendars** form. Discovery follows authenticated CalDAV principal and calendar-home-set responses on allowed Apple HTTPS hosts. Select the calendars to check, including shared calendars as needed. Verify access after sharing changes. Revoke the app-specific password with Apple to invalidate external access. [Apple app-specific passwords](https://support.apple.com/en-us/102654)
 
+To use iCloud as the optional focus destination, first select the calendar for conflict coverage, then use **Focus time** to explicitly verify focus-write access and choose it. Overlap checks current CalDAV privileges and strong conditional-write evidence for managed focus events. This is separate from guest booking writes, which remain on Google. iCloud focus writing is experimental and has not been verified with a real account; synthetic protocol tests do not establish provider compatibility or notification behavior.
+
 ## Troubleshooting
 
 A missing verifier disables login. A missing destination or incomplete selected calendar read closes booking. Owner login and cancellation of an existing appointment are independent of unrelated calendar availability. Check timestamped health, grant identity and calendar selection before retrying. Changing a destination affects new appointments only. Keep the original account available for appointments and unresolved operations.

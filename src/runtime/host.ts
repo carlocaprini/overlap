@@ -5,7 +5,6 @@ import { DurableObject } from "cloudflare:workers";
 import { Temporal } from "@js-temporal/polyfill";
 import { z } from "zod";
 import {
-  fileSchema,
   invitationPath,
   localDate,
   translate,
@@ -35,6 +34,7 @@ import { archivePart, purgeArchive } from "./archive";
 import { backupOperation } from "./backup";
 import { Connections } from "./connections";
 import { Ledger, mutation, type Booking, type Op } from "./bookings";
+import { FocusLedger } from "./focus";
 import type { Env } from "./worker";
 type Session = {
   hash: string;
@@ -101,6 +101,7 @@ export class HostObject extends DurableObject<Env> {
   db: Store;
   connections: Connections;
   ledger: Ledger;
+  focus: FocusLedger;
   notifications: Notifications;
   private pendingCreates = new Map<
     string,
@@ -123,6 +124,12 @@ export class HostObject extends DurableObject<Env> {
       env.PUBLIC_ORIGIN,
       (d) => this.connections.provider(d),
       (due) => this.arm(due),
+    );
+    this.focus = new FocusLedger(
+      this.db,
+      this.ledger,
+      (due) => this.arm(due),
+      this.connections,
     );
     this.notifications = new Notifications(
       this.db,
@@ -156,6 +163,11 @@ export class HostObject extends DurableObject<Env> {
       now,
     ))
       await this.ledger.execute(row.id);
+    for (const row of this.db.rows<{ id: string }>(
+      "SELECT id FROM focus_ops WHERE phase IN ('prepared','intent') AND due<=? ORDER BY due LIMIT 5",
+      now,
+    ))
+      await this.focus.execute(row.id);
     for (const c of this.ledger.dueConferences(now))
       await this.ledger.pollConference(c.booking);
     // Retain every charged current week and all unresolved allocations.
@@ -172,6 +184,7 @@ export class HostObject extends DurableObject<Env> {
       "SELECT min(expires) deadline FROM stat_visits",
     )?.deadline;
     const retentionDue = this.ledger.sweepRetention(now);
+    const focusRetentionDue = this.focus.sweepRetention(now);
     await this.notifications.drain();
     const next = this.ledger.nextWork();
     const proofExpiry = this.db.one<{ deadline: number | null }>(
@@ -188,11 +201,13 @@ export class HostObject extends DurableObject<Env> {
         Date.now() + 1000,
         Math.min(
           next || Infinity,
+          this.focus.nextWork() ?? Infinity,
           this.notifications.next() ?? Infinity,
           expires || Infinity,
           proofExpiry ?? Infinity,
           nextVisitExpiry ?? Infinity,
           retentionDue,
+          focusRetentionDue,
         ),
       ),
     );
@@ -439,7 +454,7 @@ export class HostObject extends DurableObject<Env> {
       const schema = this.db.one<{ version: number }>(
         "SELECT max(version) version FROM migrations",
       )?.version;
-      check(validSetup(this.env) && schema === 3, "setup_required", 503);
+      check(validSetup(this.env) && schema === 4, "setup_required", 503);
       this.db.writable();
       return json({ ready: true, schema });
     }
@@ -462,6 +477,7 @@ export class HostObject extends DurableObject<Env> {
       const current = token();
       const actor: Actor = {
         id: current.id,
+        has: (scope) => JSON.parse(token().scopes).includes(scope),
         canReadLinks: () => JSON.parse(token().scopes).includes("links:read"),
         allow: (s) => {
           if (!JSON.parse(token().scopes).includes(s)) {
@@ -477,7 +493,14 @@ export class HostObject extends DurableObject<Env> {
       );
       const result = await mcp(
         req,
-        catalog(this.db, this.connections, this.ledger, actor, url.origin),
+        catalog(
+          this.db,
+          this.connections,
+          this.ledger,
+          actor,
+          url.origin,
+          this.focus,
+        ),
         JSON.parse(current.scopes),
         this.env.RELEASE_VERSION || "0.0.0-local",
       );
@@ -562,8 +585,14 @@ export class HostObject extends DurableObject<Env> {
         this.db,
         this.connections,
         this.ledger,
-        { id: "owner", allow: validate, canReadLinks: () => true },
+        {
+          id: "owner",
+          allow: validate,
+          has: () => true,
+          canReadLinks: () => true,
+        },
         url.origin,
+        this.focus,
       );
       if (get && p === "/admin/state") {
         const health = this.connections.list(),
@@ -600,6 +629,7 @@ export class HostObject extends DurableObject<Env> {
             ),
           ),
           revision,
+          focusRevision: this.db.focusRevision(),
           host: file.host,
           links,
           health,
@@ -710,6 +740,15 @@ export class HostObject extends DurableObject<Env> {
           ),
         );
       }
+      if (p === "/admin/focus/upcoming") {
+        const q = z
+          .strictObject({
+            limit: z.number().int().min(1).max(50).default(20),
+            offset: z.number().int().min(0).max(100000).default(0),
+          })
+          .parse(v);
+        return json(this.focus.upcoming(q.limit, q.offset));
+      }
       if (p.startsWith("/admin/tools/")) {
         const t = tools[p.slice("/admin/tools/".length)];
         check(t, "not_found", 404);
@@ -730,7 +769,7 @@ export class HostObject extends DurableObject<Env> {
           .strictObject({
             revision: z.number().int(),
             dry: z.boolean(),
-            file: fileSchema,
+            file: z.unknown(),
           })
           .parse(v);
         return json(
@@ -916,6 +955,92 @@ export class HostObject extends DurableObject<Env> {
         await this.connections.addApple(q.login, q.password, validate);
         return json({ ok: true });
       }
+      if (p === "/admin/focus/coverage") {
+        const q = z
+          .strictObject({ revision: z.number().int().positive() })
+          .parse(v);
+        return json(
+          await this.connections.verifyFocusCoverage(q.revision, validate),
+        );
+      }
+      if (p === "/admin/focus/inspect-moved") {
+        const q = z
+          .strictObject({
+            operationId: z.uuid(),
+            version: z.number().int().positive(),
+            revision: z.number().int().positive(),
+          })
+          .parse(v);
+        return json(
+          await this.focus.inspectMoved(
+            q.operationId,
+            q.version,
+            q.revision,
+            validate,
+          ),
+        );
+      }
+      if (p === "/admin/focus/reconcile-moved") {
+        const q = z
+          .strictObject({
+            operationId: z.uuid(),
+            version: z.number().int().positive(),
+            revision: z.number().int().positive(),
+            start: z.number().int().nonnegative(),
+            request: z.uuid(),
+            confirmed: z.literal(true),
+          })
+          .parse(v);
+        return json(
+          await this.focus.reconcileMoved(
+            q.operationId,
+            q.version,
+            q.revision,
+            q.start,
+            q.request,
+            validate,
+          ),
+        );
+      }
+      if (p === "/admin/focus/reconcile-deleted") {
+        const q = z
+          .strictObject({
+            operationId: z.uuid(),
+            version: z.number().int().positive(),
+            revision: z.number().int().positive(),
+            request: z.uuid(),
+            confirmed: z.literal(true),
+          })
+          .parse(v);
+        return json(
+          await this.focus.reconcileDeleted(
+            q.operationId,
+            q.version,
+            q.revision,
+            q.request,
+            validate,
+          ),
+        );
+      }
+      if (p === "/admin/focus/icloud") {
+        const q = z
+          .strictObject({
+            id: z.string().min(1).max(500),
+            revision: z.number().int().positive(),
+            request: z.uuid(),
+            confirmed: z.literal(true),
+          })
+          .parse(v);
+        this.db.budget("focus-authorization", 3, 60000);
+        return json(
+          await this.connections.authorizeIcloudFocus(
+            q.id,
+            q.revision,
+            q.request,
+            validate,
+          ),
+        );
+      }
       if (p === "/admin/discover") {
         this.db.budget("discovery", 3, 60000);
         await this.connections.discover(
@@ -961,6 +1086,31 @@ export class HostObject extends DurableObject<Env> {
       }
       if (p === "/admin/backup" || p === "/admin/restore")
         return json(await backupOperation(this.db, this.env, p, v, validate));
+      if (p === "/admin/fixture/focus-move" && this.connections.synthetic) {
+        const q = z
+          .strictObject({ id: z.uuid(), start: z.number().int().nonnegative() })
+          .parse(v);
+        this.db.writable();
+        const block = this.focus.block(q.id);
+        check(block?.state === "confirmed", "unknown_focus", 404);
+        const stored = this.db.one<{ id: string; body: string }>(
+          "SELECT id,body FROM fixture_focus_events WHERE json_extract(body,'$.block')=?",
+          q.id,
+        );
+        check(stored, "unknown_focus", 404);
+        const body = JSON.parse(stored.body) as { start: number; etag: string };
+        body.start = q.start;
+        body.etag = '"' + crypto.randomUUID() + '"';
+        this.db.tx(() => {
+          validate();
+          this.db.run(
+            "UPDATE fixture_focus_events SET body=? WHERE id=?",
+            JSON.stringify(body),
+            stored.id,
+          );
+        });
+        return json({ ok: true });
+      }
       if (p === "/admin/fixture" && this.connections.synthetic) {
         const provider = z
           .enum(["google", "icloud"])

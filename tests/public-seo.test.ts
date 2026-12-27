@@ -25,12 +25,12 @@ const routes = [
 ];
 const expected = [
   [
-    "Overlap | Open-source self-hosted scheduling with Google & iCloud",
-    "Create booking links for one host, check Google and optional iCloud calendars for conflicts, and manage availability in the Control Center or through MCP.",
+    "Overlap — booking links and focus time",
+    "A self-hosted scheduler for guest bookings and private focus time, with scoped access for MCP agents.",
   ],
   [
-    "Overlap | Prenotazioni online open source con Google Calendar e iCloud",
-    "Crea link di prenotazione per un solo organizzatore, controlla gli impegni su Google Calendar e iCloud facoltativo e gestisci la disponibilità anche tramite MCP.",
+    "Overlap — prenotazioni e tempo di concentrazione",
+    "Uno strumento self-hosted per prenotazioni e tempo di concentrazione privato, con accesso MCP a permessi limitati.",
   ],
   [
     "Try Overlap | Interactive appointment booking demo",

@@ -10,12 +10,14 @@ Checked 13 December 2026. Workers Free lists 100,000 dynamic requests per day, 1
 
 Run `npm run benchmark` on the pinned Node version. A synthetic local run measured these elapsed times. Hardware, runtime and cache temperature affect the results.
 
-| Operation | Samples | Median | Maximum | Output |
-| --- | ---: | ---: | ---: | --- |
-| Seven-day page spanning a DST change | 10 | 5.17 ms | 22.01 ms | 186 starts |
-| 600 × 315 localized social PNG | 10 | 5.61 ms | 37.16 ms | 4,246 bytes |
-| Bounded CalDAV daily recurrence | 10 | 0.50 ms | 5.74 ms | 7 intervals |
-| Owner scrypt verification parameters | 3 | 261.46 ms | 300.46 ms | 32 bytes |
+| Operation                            | Samples |    Median |   Maximum | Output      |
+| ------------------------------------ | ------: | --------: | --------: | ----------- |
+| Seven-day page spanning a DST change |      10 |   5.17 ms |  22.01 ms | 186 starts  |
+| 600 × 315 localized social PNG       |      10 |   5.61 ms |  37.16 ms | 4,246 bytes |
+| Bounded CalDAV daily recurrence      |      10 |   0.50 ms |   5.74 ms | 7 intervals |
+| Owner scrypt verification parameters |       3 | 261.46 ms | 300.46 ms | 32 bytes    |
+
+A separate synthetic focus run on the pinned local Node version generated 641 starts across eight elapsed days spanning a DST change with eight windows per day: 10 samples, 5.74 ms median and 7.41 ms maximum. A synthetic maximum-source coverage test with 12 selected Google and 12 selected iCloud calendars and three historical guest destinations performed one batched Google FreeBusy read and 12 CalDAV REPORTs. This excludes authentication, recovery, retries and provider latency; an external-move reconciliation can add bounded event-list and verification reads. These local measurements do not establish deployed Worker CPU or provider quotas.
 
 KDF, recurrence and card generation run inside the host object. The thin Worker handles routing and public HTML metadata. Deployed Free CPU, memory, wall time, database rows and provider latency require measurement on the target account. CI uses standard public GitHub-hosted runners and keeps test artifacts ephemeral. [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
 
@@ -31,12 +33,12 @@ Measure actual SQLite rows and index writes per route, alarm wakeups, authentica
 
 Budget a peak day at twice average traffic, including 670 invitation views, 670 card reads, 34 creates, seven management operations, 200 admin/MCP calls and 67 alarm runs. Assume five selected sources, 300 relevant holds per availability page and a 10% retry allowance. The following conservative estimates include index maintenance and request budgets.
 
-| Route or task | Daily calls | Estimated reads per call | Estimated writes per call |
-| --- | ---: | ---: | ---: |
-| Invitation metadata, projection and card | 2,010 | 12 | 4 |
-| Availability page | 670 | 350 | 20 |
-| Create, move or cancellation with status reads | 41 | 700 | 96 |
-| Admin and MCP | 200 | 400 | 30 |
-| Alarm processing and retention | 67 | 2,000 | 120 |
+| Route or task                                  | Daily calls | Estimated reads per call | Estimated writes per call |
+| ---------------------------------------------- | ----------: | -----------------------: | ------------------------: |
+| Invitation metadata, projection and card       |       2,010 |                       12 |                         4 |
+| Availability page                              |         670 |                      350 |                        20 |
+| Create, move or cancellation with status reads |          41 |                      700 |                        96 |
+| Admin and MCP                                  |         200 |                      400 |                        30 |
+| Alarm processing and retention                 |          67 |                    2,000 |                       120 |
 
 The model totals about 552,000 reads and 44,000 writes including retries. A 10,000-row export uses 313 pages of 32 records. Each page persists a cursor. Mutations during export retain the first pre-change image of each affected row. Import writes each page into indexed staging tables and switches tables on completion. A 2 KiB retained booking plus index and operation overhead budgeted at 6 KiB per booking amounts to about 35 MiB for 6,000 bookings, excluding temporary backup copies and audit. Reserve at least twice the live ledger size during backup. Full scans, longer retention, large configuration documents and other installations can materially change these figures. Validate route-level rows, total database size, alarm time and peak-day account usage in the operator dashboard before release.

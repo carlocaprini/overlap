@@ -101,6 +101,7 @@ export function Policy({
   invalidPaths = [],
   zone,
   errorId,
+  hideLimits = false,
 }: {
   value: Schedule;
   set: (s: Schedule) => void;
@@ -108,6 +109,7 @@ export function Policy({
   invalidPaths?: string[];
   zone: string;
   errorId?: string;
+  hideLimits?: boolean;
 }) {
   const copyTitleId = useId();
   const [copySource, setCopySource] = useState<number | null>(null);
@@ -347,41 +349,45 @@ export function Policy({
       >
         Add date exception
       </button>
-      <h3>Booking limits</h3>
-      <div className="controls">
-        {(Object.keys(value.limits) as (keyof Schedule["limits"])[]).map(
-          (k) => (
-            <Field
-              key={k}
-              label={
-                {
-                  dayCount: "Meetings per day",
-                  weekCount: "Meetings per week",
-                  dayMinutes: "Minutes per day",
-                  weekMinutes: "Minutes per week",
-                }[k]
-              }
-            >
-              <input
-                type="number"
-                min={1}
-                {...attributes(`limits.${k}`)}
-                placeholder="Unlimited"
-                value={value.limits[k] ?? ""}
-                onChange={(e) =>
-                  set({
-                    ...value,
-                    limits: {
-                      ...value.limits,
-                      [k]: e.target.value ? Number(e.target.value) : null,
-                    },
-                  })
-                }
-              />
-            </Field>
-          ),
-        )}
-      </div>
+      {!hideLimits && (
+        <>
+          <h3>Booking limits</h3>
+          <div className="controls">
+            {(Object.keys(value.limits) as (keyof Schedule["limits"])[]).map(
+              (k) => (
+                <Field
+                  key={k}
+                  label={
+                    {
+                      dayCount: "Meetings per day",
+                      weekCount: "Meetings per week",
+                      dayMinutes: "Minutes per day",
+                      weekMinutes: "Minutes per week",
+                    }[k]
+                  }
+                >
+                  <input
+                    type="number"
+                    min={1}
+                    {...attributes(`limits.${k}`)}
+                    placeholder="Unlimited"
+                    value={value.limits[k] ?? ""}
+                    onChange={(e) =>
+                      set({
+                        ...value,
+                        limits: {
+                          ...value.limits,
+                          [k]: e.target.value ? Number(e.target.value) : null,
+                        },
+                      })
+                    }
+                  />
+                </Field>
+              ),
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 }

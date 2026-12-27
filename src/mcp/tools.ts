@@ -21,16 +21,24 @@ import type { Store } from "../runtime/db";
 import type { Connections } from "../runtime/connections";
 import { period, statistics } from "../runtime/statistics";
 import { bookingContact, type Booking, type Ledger } from "../runtime/bookings";
+import {
+  FocusLedger,
+  focusCreate,
+  focusMove,
+  focusCancel,
+} from "../runtime/focus";
 import { type Scope } from "../domain/scopes";
 export { scopes, type Scope } from "../domain/scopes";
 
 export interface Actor {
   id: string;
   allow: (scope: Scope) => void;
+  has?: (scope: Scope) => boolean;
   canReadLinks: () => boolean;
 }
 interface Tool {
   scope: Scope;
+  alternativeScopes?: Scope[];
   description: string;
   schema: z.ZodType;
   annotations: ToolAnnotations;
@@ -100,6 +108,7 @@ export function catalog(
   ledger: Ledger,
   actor: Actor,
   origin: string,
+  focus = new FocusLedger(db, ledger, async () => {}, connections),
 ) {
   const tools: Record<string, Tool> = Object.create(null);
   function add<S extends z.ZodRawShape>(
@@ -109,15 +118,21 @@ export function catalog(
     annotations: ToolAnnotations,
     shape: S,
     fn: (v: z.output<z.ZodObject<S>>) => unknown,
+    alternativeScopes: Scope[] = [],
   ) {
     const schema = z.strictObject(shape);
     tools[name] = {
       scope,
+      alternativeScopes,
       description,
       annotations,
       schema,
       call: async (raw) => {
-        actor.allow(scope);
+        const selected =
+          [scope, ...alternativeScopes].find((candidate) =>
+            actor.has?.(candidate),
+          ) ?? scope;
+        actor.allow(selected);
         return fn(schema.parse(raw));
       },
     };
@@ -666,6 +681,68 @@ export function catalog(
       );
       return { operation: op.id, phase: op.phase };
     },
+  );
+  add(
+    "get_focus_availability",
+    "focus:read",
+    "Read private focus availability; calendar coverage is checked and no time is reserved.",
+    providerRead,
+    {
+      from: z.number().int().nonnegative(),
+      to: z.number().int().nonnegative(),
+      duration: z.union([z.literal(30), z.literal(45), z.literal(60)]),
+    },
+    (v) => focus.available(v.from, v.to, v.duration),
+  );
+  add(
+    "list_focus_blocks",
+    "focus:read",
+    "List managed private focus blocks with bounded pagination.",
+    readOnly,
+    page,
+    (v) => focus.list(v.limit, v.offset),
+  );
+  add(
+    "get_focus_block",
+    "focus:read",
+    "Read a managed private focus block.",
+    readOnly,
+    id,
+    (v) => focus.get(v.id),
+  );
+  add(
+    "get_focus_operation_status",
+    "focus:read",
+    "Read a managed focus operation and its current status.",
+    readOnly,
+    { operationId: uuid },
+    (v) => focus.viewOperation(v.operationId),
+    ["focus:write"],
+  );
+  add(
+    "create_focus_block",
+    "focus:write",
+    "Reserve a selected focus time; provider completion may remain pending.",
+    { ...create, openWorldHint: true },
+    focusCreate.shape,
+    (v) => focus.create(v, actor.id, () => actor.allow("focus:write")),
+  );
+  add(
+    "reschedule_focus_block",
+    "focus:write",
+    "Move a managed focus block; provider completion may remain pending.",
+    cancellation,
+    focusMove.shape,
+    (v) => focus.change("move", v, actor.id, () => actor.allow("focus:write")),
+  );
+  add(
+    "cancel_focus_block",
+    "focus:write",
+    "Cancel a managed focus block after explicit confirmation.",
+    cancellation,
+    focusCancel.shape,
+    (v) =>
+      focus.change("cancel", v, actor.id, () => actor.allow("focus:write")),
   );
   return tools;
 }
