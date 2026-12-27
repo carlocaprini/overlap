@@ -240,6 +240,9 @@ test("publication resumes only the exact tested upload and refuses inherited rel
     readFileSync,
     existsSync,
     statSync,
+    copyFileSync,
+    appendFileSync,
+    symlinkSync,
     rmSync,
   } = await import("node:fs");
   const { tmpdir } = await import("node:os"),
@@ -248,6 +251,23 @@ test("publication resumes only the exact tested upload and refuses inherited rel
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, ".build"));
   mkdirSync(join(root, "dist"));
+  // The publisher is imported from the control checkout, while notes and their
+  // pinned dependencies must resolve from the separate candidate checkout.
+  mkdirSync(join(root, "scripts"));
+  copyFileSync(
+    "scripts/release-notes.mjs",
+    join(root, "scripts/release-notes.mjs"),
+  );
+  appendFileSync(
+    join(root, "scripts/release-notes.mjs"),
+    "\nglobalThis.__candidateNotesFixture = true;\n",
+  );
+  t.after(() => Reflect.deleteProperty(globalThis, "__candidateNotesFixture"));
+  symlinkSync(
+    join(process.cwd(), "node_modules"),
+    join(root, "node_modules"),
+    "dir",
+  );
   writeFileSync(join(root, ".build/worker.js"), "tested worker");
   writeFileSync(join(root, "dist/index.html"), "Overlap");
   writeFileSync(join(root, "package.json"), JSON.stringify({ version }));
@@ -563,6 +583,8 @@ test("publication resumes only the exact tested upload and refuses inherited rel
     EVIDENCE: "7",
   };
   await publish({ env: authorityEnv, mode: "verify-authority", root, run });
+  await publish({ env: authorityEnv, mode: "verify", root, run });
+  assert.equal(Reflect.get(globalThis, "__candidateNotesFixture"), true);
   await assert.rejects(
     publish({
       env: { ...authorityEnv, VERSION_PR: "invalid" },

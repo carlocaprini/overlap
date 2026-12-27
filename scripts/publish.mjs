@@ -270,7 +270,9 @@ export async function publish({
     throw Error("Existing draft release needs owner review");
   // Validate notes before upload or deployment for new releases. Existing releases
   // remain untouched during historical recovery.
-  const { extractReleaseNotes } = await import("./release-notes.mjs");
+  const { extractReleaseNotes } = await import(
+    pathToFileURL(resolve(root, "scripts/release-notes.mjs")).href
+  );
   const notes = existingRelease
     ? null
     : extractReleaseNotes(
