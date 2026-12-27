@@ -1,5 +1,13 @@
 # overlap-scheduler
 
+## 0.5.2
+
+### Patch Changes
+
+- 42b8e30: <!-- novita -->See a concise description of product updates in your dashboard.<!-- /novita -->
+
+  Prepare releases through GitHub version pull requests and simplify recovery.
+
 ## 0.5.1
 
 ### Patch Changes
