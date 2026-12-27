@@ -9,6 +9,12 @@ const themeStorage = optionalStorage("localStorage");
 import type { Locale } from "../domain/config";
 export const repo = "https://github.com/carlocaprini/overlap";
 export const language = (): Locale => {
+  if (
+    ["/", "/it/", "/demo", "/demo/", "/it/demo", "/it/demo/"].includes(
+      location.pathname,
+    )
+  )
+    return location.pathname.startsWith("/it/") ? "it" : "en";
   const value = new URLSearchParams(location.search).get("lang");
   return value === "it" ||
     (!value &&
@@ -32,7 +38,44 @@ export function useLanguage(syncDocument = true) {
           (next === "it" ? "/it" : "") +
           (u.pathname.includes("demo") ? "/demo" : "") +
           "/";
-        u.searchParams.set("lang", next);
+        u.searchParams.delete("lang");
+        history.replaceState(history.state, "", u);
+        void fetch(u.pathname)
+          .then((response) => {
+            if (!response.ok) throw new Error("Localized page unavailable");
+            return response.text();
+          })
+          .then((html) => {
+            if (location.pathname !== u.pathname) return;
+            const parsed = new DOMParser().parseFromString(html, "text/html");
+            const canonical = parsed
+              .querySelector('link[rel="canonical"]')
+              ?.getAttribute("href");
+            if (
+              !parsed.title ||
+              !canonical ||
+              new URL(canonical, location.origin).pathname !== u.pathname
+            )
+              throw new Error("Invalid localized metadata");
+            document.title = parsed.title;
+            const selector =
+              'meta[name="description"], meta[name="robots"], meta[property^="og:"], meta[name^="twitter:"], link[rel="canonical"], link[rel="alternate"][hreflang]';
+            document.head
+              .querySelectorAll(selector)
+              .forEach((element) => element.remove());
+            parsed.head
+              .querySelectorAll(selector)
+              .forEach((element) =>
+                document.head.insertAdjacentHTML(
+                  "beforeend",
+                  element.outerHTML,
+                ),
+              );
+          })
+          .catch(() => {
+            if (location.pathname === u.pathname) location.assign(u.href);
+          });
+        return;
       } else u.searchParams.set("lang", next);
       history.replaceState(history.state, "", u);
     },

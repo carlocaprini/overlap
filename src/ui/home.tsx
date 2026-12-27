@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import { ReleaseLinks, useInstalledVersion } from "./release";
 import type { Locale } from "../domain/config";
 import { Brand, LocalePicker, Theme, repo, tr, useLanguage } from "./common";
@@ -6,7 +6,7 @@ import { Brand, LocalePicker, Theme, repo, tr, useLanguage } from "./common";
 export function ProjectHeader({ lang }: { lang: Locale }) {
   return (
     <header className="mast">
-      <Brand href={lang === "it" ? "/it/" : "/?lang=en"} />
+      <Brand href={lang === "it" ? "/it/" : "/"} />
       <nav aria-label={tr(lang, "Project", "Progetto")}>
         <a className="github-link" href={repo}>
           <span aria-hidden="true" />
@@ -26,7 +26,7 @@ export function HomePage({
 }) {
   const version = useInstalledVersion();
   const t = (en: string, it: string) => tr(lang, en, it);
-  const demo = lang === "it" ? "/it/demo/" : "/demo/?lang=en";
+  const demo = lang === "it" ? "/it/demo/" : "/demo/";
   const nav = (
     <>
       <a href="#how-it-works">{t("How it works", "Come funziona")}</a>
@@ -65,7 +65,7 @@ export function HomePage({
     <div className="homepage">
       <div className="home-dark home-top">
         <header className="home-header">
-          <Brand href={lang === "it" ? "/it/" : "/?lang=en"} />
+          <Brand href={lang === "it" ? "/it/" : "/"} />
           <nav
             className="home-desktop-nav"
             aria-label={t("Main navigation", "Navigazione principale")}
@@ -98,8 +98,8 @@ export function HomePage({
               </h2>
               <p>
                 {t(
-                  "Create booking invitations for different conversations. Connect your calendars and choose the rules that protect your time.",
-                  "Crea inviti per incontri diversi. Collega i tuoi calendari e scegli le regole che proteggono il tuo tempo.",
+                  "Create personalized booking links, check availability across Google and optional iCloud calendars, and manage scheduling from a single Control Center or through MCP.",
+                  "Crea link di prenotazione personalizzati, verifica la disponibilità su Google Calendar e iCloud (facoltativo) e gestisci le prenotazioni dal Control Center o tramite MCP.",
                 )}
               </p>
               <div className="home-actions">
@@ -451,7 +451,7 @@ export function HomePage({
         </section>
       </main>
       <footer className="home-footer">
-        <Brand href={lang === "it" ? "/it/" : "/?lang=en"} />
+        <Brand href={lang === "it" ? "/it/" : "/"} />
         <div className="footer-links">
           <a href={repo}>GitHub</a>
           <a href="/license.txt">{t("MIT license", "Licenza MIT")}</a>
@@ -462,10 +462,15 @@ export function HomePage({
           <a href={repo + "/issues"}>{t("Feedback", "Segnalazioni")}</a>
           <ReleaseLinks version={version} lang={lang} />
         </div>
+        <nav className="footer-links" aria-label={t("Guides", "Guide")}>
+          <a href="/guides/" hrefLang="en">
+            {t("All guides", "Tutte le guide")}
+          </a>
+        </nav>
         <div className="preferences">
           {preferences ?? (
             <>
-              <a lang="en" href="/?lang=en">
+              <a lang="en" href="/">
                 English
               </a>
               <a lang="it" href="/it/">
@@ -481,11 +486,6 @@ export function HomePage({
 
 export function Home() {
   const [lang, setLang] = useLanguage();
-  useEffect(() => {
-    document.title =
-      tr(lang, "Where our time meets", "Dove il nostro tempo si incontra") +
-      " · Overlap";
-  }, [lang]);
   return (
     <HomePage
       lang={lang}

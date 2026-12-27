@@ -47,9 +47,7 @@ test("publication requires the exact owner-verified version merge, branch tip an
     assert.throws(() =>
       verifyAuthority(env, { ...pr, ...changed }, sha, sha, version),
     );
-  assert.throws(() =>
-    verifyAuthority(env, pr, sha, "b".repeat(40), version),
-  );
+  assert.throws(() => verifyAuthority(env, pr, sha, "b".repeat(40), version));
 });
 test("publication rejects mixed or incomplete active deployment evidence", async () => {
   // @ts-expect-error The guard runs with Node before dependency installation.
@@ -433,6 +431,7 @@ test("publication resumes only the exact tested upload and refuses inherited rel
     workflowSha = sha,
     firstBindings = secrets,
     zone = "example.invalid",
+    previousVersion = "first",
   ) =>
     publish({
       env: {
@@ -443,7 +442,7 @@ test("publication resumes only the exact tested upload and refuses inherited rel
         PUBLIC_ORIGIN: origin,
         WORKER_NAME: worker,
         CUSTOM_DOMAIN_ZONE: zone,
-        PREVIOUS_VERSION: "first",
+        PREVIOUS_VERSION: previousVersion,
         FIRST_INSTALL_BINDINGS: firstBindings,
         CLOUDFLARE_ACCOUNT_ID: "f".repeat(32),
         READINESS_TOKEN: "sample",
@@ -513,6 +512,15 @@ test("publication resumes only the exact tested upload and refuses inherited rel
   assert.ok(missingCodes.has(10007) && missingCodes.has(10090));
   assert.equal(comments.length, 1);
   assert.equal(uploads, 1);
+  // Automatic predecessor discovery must not adopt a changed deployment after
+  // an upload intent was recorded but its outcome remains uncertain.
+  active = crypto.randomUUID();
+  await assert.rejects(
+    attempt(sha, secrets, "example.invalid", ""),
+    /Uncertain previous upload/,
+  );
+  assert.equal(uploads, 1);
+  active = upload;
   main = "b".repeat(40);
   failReceipt = false;
   active = crypto.randomUUID();
@@ -533,10 +541,10 @@ test("publication resumes only the exact tested upload and refuses inherited rel
   assert.equal(tags, 0);
   extraRoute = false;
   active = crypto.randomUUID();
-  await assert.rejects(attempt(), /Previous deployment changed/);
+  await assert.rejects(attempt(), /Uncertain previous upload/);
   active = upload;
   writeFileSync(join(root, "dist/index.html"), "different build");
-  await assert.rejects(attempt(), /Previous deployment changed/);
+  await assert.rejects(attempt(), /Uncertain previous upload/);
   assert.equal(uploads, 1);
   assert.equal(releases, 0);
   assert.equal(tags, 0);

@@ -454,6 +454,13 @@ export async function publish({
   }
   if (completionOnly && !recovered)
     throw Error("Historical release requires the proven active upload");
+  if (
+    !recovered &&
+    recorded.some((row) => row.startsWith("Prepared Worker upload "))
+  )
+    throw Error(
+      "Uncertain previous upload; reconcile deployment before retrying",
+    );
   if (!recovered && (before || "first") !== env.PREVIOUS_VERSION)
     throw Error("Previous deployment changed");
   if (!env.READINESS_TOKEN)

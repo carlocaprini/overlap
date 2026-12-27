@@ -272,6 +272,45 @@ export class HostObject extends DurableObject<Env> {
       return !(e instanceof Fault && e.status === 401);
     }
   }
+  private async ingressClass(req: Request, path: string, unsafe: boolean) {
+    const kind =
+      path.startsWith("/admin/") || path === "/google/callback"
+        ? "owner"
+        : path.startsWith("/manage/") && path !== "/manage/exchange"
+          ? "manage"
+          : null;
+    if (kind) {
+      try {
+        await this.session(req, kind, unsafe, false);
+        return kind;
+      } catch (e) {
+        if (!(e instanceof Fault) || ![401, 403].includes(e.status)) throw e;
+      }
+    }
+    if (path === "/mcp") {
+      const authorization = req.headers.get("Authorization") ?? "";
+      if (/^Bearer [\w-]{43}$/.test(authorization)) {
+        const hash = await digest(authorization.slice(7));
+        const token = this.db.one<Token>(
+          "SELECT id,scopes,expires,revoked FROM tokens WHERE hash=?",
+          hash,
+        );
+        if (token && !token.revoked && token.expires > Date.now()) {
+          this.db.budget("token:" + token.id, 60, 60000);
+          return "mcp";
+        }
+      }
+    }
+    if (path === "/login") return "login";
+    if (path === "/manage/exchange") return "exchange";
+    if (
+      path === "/draft" ||
+      path === "/status" ||
+      /^\/invites\/[\w-]{43}\/book$/.test(path)
+    )
+      return "guest";
+    return "public";
+  }
   async fetch(req: Request) {
     try {
       return await this.route(req);
@@ -318,6 +357,11 @@ export class HostObject extends DurableObject<Env> {
       const origin = req.headers.get("Origin");
       check((isMcp && !origin) || origin === url.origin, "forbidden", 403);
     }
+    const ip = await digest(
+      (req.headers.get("CF-Connecting-IP") || "local") +
+        ":" +
+        new Date().toISOString().slice(0, 10),
+    );
     const visit = /^\/invites\/([\w-]{43})\/activity$/.exec(p);
     if (visit) {
       check(req.method === "POST", "method_not_allowed", 405);
@@ -327,6 +371,16 @@ export class HostObject extends DurableObject<Env> {
         415,
       );
       // Separate capacity from guest mutations. Never persist headers or an address for metrics.
+      const link = this.db.one<{ id: string }>(
+        "SELECT id FROM shares WHERE key=?",
+        visit[1],
+      );
+      if (!link) {
+        this.db.budget("stat-unknown", 120, 60000);
+        return new Response(null, { status: 204, headers: baseHeaders });
+      }
+      this.db.budgetAvailable("stat-ingestion", 120);
+      this.db.budget("stat-visitor:" + ip, 60, 60000);
       this.db.budget("stat-ingestion", 120, 60000);
       if (
         !/bot|crawler|spider|preview|unfurl|facebookexternalhit|slackbot/i.test(
@@ -349,12 +403,7 @@ export class HostObject extends DurableObject<Env> {
           })
           .parse(parsed);
         const { file } = this.db.config();
-        const link = this.db.one<{ id: string }>(
-          "SELECT id FROM shares WHERE key=?",
-          visit[1],
-        );
         if (
-          link &&
           input.generation === this.db.measurementGeneration(link.id) &&
           file.links.some((l) => l.id === link.id && l.config.enabled)
         ) {
@@ -372,13 +421,11 @@ export class HostObject extends DurableObject<Env> {
       }
       return new Response(null, { status: 204, headers: baseHeaders });
     }
-    const ip = await digest(
-      (req.headers.get("CF-Connecting-IP") || "local") +
-        ":" +
-        new Date().toISOString().slice(0, 10),
-    );
-    this.db.budget("host", 600, 60000);
-    this.db.budget("visitor:" + ip, 150, 60000);
+    const ingress = await this.ingressClass(req, p, !get);
+    const suffix = ingress === "public" ? "" : ":" + ingress;
+    this.db.budgetAvailable("host" + suffix, 600);
+    this.db.budget("visitor" + suffix + ":" + ip, 150, 60000);
+    this.db.budget("host" + suffix, 600, 60000);
     if (get && p === "/readiness") {
       const provided = req.headers.get("Authorization");
       check(
@@ -413,7 +460,6 @@ export class HostObject extends DurableObject<Env> {
         return t;
       };
       const current = token();
-      this.db.budget("token:" + current.id, 60, 60000);
       const actor: Actor = {
         id: current.id,
         canReadLinks: () => JSON.parse(token().scopes).includes("links:read"),
@@ -470,11 +516,11 @@ export class HostObject extends DurableObject<Env> {
       }
     };
     if (p === "/login" && !get) {
-      this.db.budget("login-host", 20, 60000);
       this.db.budget("login-" + ip, 5, 60000);
       const { password } = z
         .strictObject({ password: z.string().max(256) })
         .parse(await body());
+      this.db.budget("login-host", 20, 60000);
       check(
         await this.passwordGate.verify(() =>
           verifyPassword(this.env.OWNER_VERIFIER, password),

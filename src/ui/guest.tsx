@@ -623,8 +623,8 @@ export function Guest({
       : invite;
   const title = copy?.title || t("Your appointment", "Il tuo appuntamento");
   useEffect(() => {
-    if (!preview) document.title = title + " · Overlap";
-  }, [title, preview]);
+    if (!preview && !demo) document.title = title + " · Overlap";
+  }, [title, preview, demo]);
   useEffect(() => {
     let live = true;
     function failedAttempt(r: Receipt) {

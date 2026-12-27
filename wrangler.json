@@ -6,17 +6,8 @@
   "assets": {
     "directory": "dist",
     "binding": "ASSETS",
-    "not_found_handling": "single-page-application",
-    "run_worker_first": [
-      "/b/*",
-      "/card/*",
-      "/api/*",
-      "/mcp",
-      "/admin",
-      "/admin/*",
-      "/manage",
-      "/status"
-    ]
+    "not_found_handling": "none",
+    "run_worker_first": true
   },
   "durable_objects": {
     "bindings": [{ "name": "HOST", "class_name": "HostObject" }]
