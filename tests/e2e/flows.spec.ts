@@ -12,7 +12,8 @@ test("localized public demo works without API traffic and supports reduced motio
   await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
   const calls: string[] = [];
   page.on("request", (r) => {
-    if (r.url().includes("/api/") && !r.url().endsWith("/api/v1/version")) calls.push(r.url());
+    if (r.url().includes("/api/") && !r.url().endsWith("/api/v1/version"))
+      calls.push(r.url());
   });
   await page.goto("/?lang=it");
   await expect(page.getByRole("link", { name: /Prova la demo/ })).toBeVisible();
@@ -1085,12 +1086,22 @@ test("owner can preview both email languages, including an unavailable join link
 }) => {
   // The preview uses a synthetic owner state so other scenarios cannot exhaust
   // the real sign-in budget; recipient validation is exercised by the Worker test.
-  await page.route("**/api/v1/admin/state*", (route) => route.fulfill({ json: {
-    revision: 1, host: emptyConfig().host, links: [], health: [], csrf: "test",
-    mail: { health: "disconnected", actionable: 0 }, synthetic: false,
-    usage: { day: null, week: null }, recoveryCount: 0,
-    agenda: { today: [], next: null, review: 0 },
-  } }));
+  await page.route("**/api/v1/admin/state*", (route) =>
+    route.fulfill({
+      json: {
+        revision: 1,
+        host: emptyConfig().host,
+        links: [],
+        health: [],
+        csrf: "test",
+        mail: { health: "disconnected", actionable: 0 },
+        synthetic: false,
+        usage: { day: null, week: null },
+        recoveryCount: 0,
+        agenda: { today: [], next: null, review: 0 },
+      },
+    }),
+  );
   await page.goto("/admin?tab=Notifications");
   await expect(
     page.getByRole("heading", { name: "Notifications", exact: true }),
@@ -1272,4 +1283,70 @@ test("email conflicts preserve other owner drafts and consent preserves saved te
     page.getByText("Reconnect Gmail in Notifications before resending."),
   ).toBeVisible();
   await expect(button("Resend confirmation")).toHaveCount(0);
+});
+
+test("public paths keep locale and metadata coherent and reject unknown routes", async ({
+  browser,
+  request,
+}) => {
+  for (const locale of ["en-US", "it-IT"]) {
+    const context = await browser.newContext({ locale });
+    const page = await context.newPage();
+    for (const [path, lang, heading] of [
+      ["/", "en", "Where our time meets."],
+      ["/it/", "it", "Dove il nostro tempo si incontra."],
+      ["/demo/", "en", "A little time to talk"],
+      ["/it/demo/", "it", "Un po’ di tempo per parlare"],
+    ]) {
+      const response = await page.goto(path + "?utm_source=synthetic");
+      expect(response?.status()).toBe(200);
+      await expect(page.locator("html")).toHaveAttribute("lang", lang);
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText(heading);
+      await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
+        "href",
+        path,
+      );
+      await expect(page.locator('meta[name="description"]')).toHaveCount(1);
+      expect(await page.title()).not.toContain(" · Overlap");
+    }
+    await page.goto("/?lang=it&utm_source=synthetic");
+    await expect(page).toHaveURL(/\/it\/\?utm_source=synthetic$/);
+    await page.getByLabel("Lingua").selectOption("en");
+    await expect(page).toHaveURL(/\/\?utm_source=synthetic$/);
+    await expect(page.locator("html")).toHaveAttribute("lang", "en");
+    await context.close();
+  }
+  for (const path of [
+    "/",
+    "/it/",
+    "/demo/",
+    "/it/demo/",
+    "/guides/install/",
+    "/guides/limits/",
+    "/guides/mcp/",
+    "/guides/statistics/",
+  ]) {
+    for (const method of ["GET", "HEAD"]) {
+      const response = await request.fetch(path + "?utm_source=synthetic", {
+        method,
+      });
+      expect(response.status()).toBe(200);
+      if (method === "GET")
+        expect(await response.text()).toContain(
+          'rel="canonical" href="' + path + '"',
+        );
+    }
+  }
+  const index = await request.get("/guides/");
+  const indexHtml = await index.text();
+  for (const slug of ["install", "limits", "mcp", "statistics"])
+    expect(indexHtml).toContain('href="/guides/' + slug + '/"');
+  for (const path of ["/missing-route", "/it/admin", "/it/unknown/"]) {
+    const response = await request.get(path);
+    expect(response.status()).toBe(404);
+  }
+  for (const path of ["/admin", "/manage", "/status", "/b/unavailable"]) {
+    const response = await request.get(path);
+    expect(response.headers()["x-robots-tag"]).toContain("noindex");
+  }
 });

@@ -1396,6 +1396,8 @@ test.describe("guest-local dates and language preference", () => {
   }) => {
     await page.goto("/it/");
     await page.getByLabel("Lingua").selectOption("en");
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.locator("html")).toHaveAttribute("lang", "en");
     await page.reload();
     await page.locator(".home-hero").getByRole("link", { name: /Try the demo/ }).click();
     await expect(
@@ -2462,8 +2464,8 @@ test("homepage navigation, preferences and static content work across viewports"
   ).toBeVisible();
   await expect(
     page.locator(".home-hero").getByRole("link", { name: "Try the demo" }),
-  ).toHaveAttribute("href", "/demo/?lang=en");
-  await expect(page).toHaveTitle("Where our time meets · Overlap");
+  ).toHaveAttribute("href", "/demo/");
+  await expect(page).toHaveTitle("Overlap | Open-source self-hosted scheduling with Google & iCloud");
   await expect(
     page.getByRole("link", { name: "Read the installation guide" }),
   ).toHaveAttribute("href", "/guides/install/");

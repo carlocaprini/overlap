@@ -1,41 +1,201 @@
 import { marked } from "marked";
+import { isIP } from "node:net";
 import { extractReleaseNotes } from "./release-notes.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { HomePage, ProjectHeader } from "../src/ui/home.tsx";
-import { copyFileSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import {
+  copyFileSync,
+  readFileSync,
+  writeFileSync,
+  mkdirSync,
+  rmSync,
+  existsSync,
+} from "node:fs";
 copyFileSync("LICENSE", "dist/license.txt");
 const version = JSON.parse(readFileSync("package.json", "utf8")).version;
 let releaseNotes = null;
 try {
-  const section = extractReleaseNotes(readFileSync("CHANGELOG.md", "utf8"), version);
-  const inlineText = (tokens) => tokens.map((token) => {
-    if (token.type === "html") return "";
-    if (token.tokens) return inlineText(token.tokens);
-    return token.text ?? "";
-  }).join("");
-  const blocks = (tokens) => tokens.flatMap((token) => {
-    if (token.type === "list") return token.items.flatMap((item) => blocks(item.tokens));
-    if (token.type === "paragraph" || token.type === "text")
-      return [token.tokens ? inlineText(token.tokens) : token.text];
-    if (token.type === "blockquote") return blocks(token.tokens);
-    return [];
-  });
+  const section = extractReleaseNotes(
+    readFileSync("CHANGELOG.md", "utf8"),
+    version,
+  );
+  const inlineText = (tokens) =>
+    tokens
+      .map((token) => {
+        if (token.type === "html") return "";
+        if (token.tokens) return inlineText(token.tokens);
+        return token.text ?? "";
+      })
+      .join("");
+  const blocks = (tokens) =>
+    tokens.flatMap((token) => {
+      if (token.type === "list")
+        return token.items.flatMap((item) => blocks(item.tokens));
+      if (token.type === "paragraph" || token.type === "text")
+        return [token.tokens ? inlineText(token.tokens) : token.text];
+      if (token.type === "blockquote") return blocks(token.tokens);
+      return [];
+    });
   const items = blocks(marked.lexer(section));
   const text = items.join("\n\n").trim();
-  if (text) releaseNotes = { version, excerpt: text.slice(0, 900), truncated: text.length > 900 };
+  if (text)
+    releaseNotes = {
+      version,
+      excerpt: text.slice(0, 900),
+      truncated: text.length > 900,
+    };
 } catch {
   // Local and unreleased builds need not have an exact changelog section.
 }
 writeFileSync("dist/release-notes.json", JSON.stringify(releaseNotes));
 
+const configured = process.env.PUBLIC_ORIGIN;
+const parsedOrigin = configured ? new URL(configured) : null;
+const origin =
+  parsedOrigin &&
+  parsedOrigin.origin === configured &&
+  parsedOrigin.protocol === "https:" &&
+  parsedOrigin.hostname !== "localhost" &&
+  !parsedOrigin.hostname.endsWith(".localhost") &&
+  !isIP(parsedOrigin.hostname.replace(/^\[|\]$/g, ""))
+    ? configured
+    : "";
+const routes = [
+  [
+    "/",
+    "en",
+    "Overlap | Open-source self-hosted scheduling with Google & iCloud",
+    "Create booking links for one host, check Google and optional iCloud calendars for conflicts, and manage availability in the Control Center or through MCP.",
+  ],
+  [
+    "/it/",
+    "it",
+    "Overlap | Prenotazioni online open source con Google Calendar e iCloud",
+    "Crea link di prenotazione per un solo organizzatore, controlla gli impegni su Google Calendar e iCloud facoltativo e gestisci la disponibilità anche tramite MCP.",
+  ],
+  [
+    "/demo/",
+    "en",
+    "Try Overlap | Interactive appointment booking demo",
+    "Try a simulated booking in Overlap. Choose a time in your own time zone without an account. No calendar event is created and no email is sent.",
+  ],
+  [
+    "/it/demo/",
+    "it",
+    "Prova Overlap | Demo di prenotazione appuntamenti",
+    "Prova una prenotazione simulata con Overlap, scegliendo un orario nel tuo fuso e senza account. Nessun evento o email viene generato.",
+  ],
+  [
+    "/guides/install/",
+    "en",
+    "Self-host Overlap on Cloudflare | Installation guide",
+    "Install Overlap on your own Cloudflare infrastructure. Configure Google and optional iCloud calendars, scheduling and owner access.",
+  ],
+  [
+    "/guides/limits/",
+    "en",
+    "Overlap capacity and Cloudflare Free plan limits",
+    "Understand the capacity assumptions, published limits and synthetic measurements for a self-hosted Overlap installation.",
+  ],
+  [
+    "/guides/mcp/",
+    "en",
+    "Overlap MCP server | Delegate scheduling to AI agents",
+    "Connect an AI agent to Overlap, grant scoped access to invitations and scheduling, and revoke permissions when needed.",
+  ],
+  [
+    "/guides/statistics/",
+    "en",
+    "Overlap booking link analytics | Visits and confirmed bookings",
+    "Measure visits, progress through the booking flow and verified bookings for each link with first-party statistics stored in your installation.",
+  ],
+];
+const escape = (s) =>
+  s
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+function metadata(path) {
+  const [, lang, title, description] = routes.find((r) => r[0] === path);
+  const demo = path.includes("demo"),
+    it = lang === "it";
+  const image = origin + (demo ? "/demo-card.png" : "/project.png");
+  const alt = demo
+    ? it
+      ? "Demo di prenotazione Overlap"
+      : "Overlap booking demo"
+    : it
+      ? "Overlap, prenotazioni open source"
+      : "Overlap, open-source scheduling";
+  let head = "<title>" + escape(title) + "</title>";
+  if (!origin) head += '<meta name="robots" content="noindex, nofollow">';
+  for (const [name, value] of Object.entries({
+    description,
+    "og:type": "website",
+    "og:title": title,
+    "og:description": description,
+    "og:url": origin + path,
+    "og:site_name": "Overlap",
+    "og:image": image,
+    "og:image:width": "1200",
+    "og:image:height": "630",
+    "og:image:alt": alt,
+    "twitter:card": "summary_large_image",
+    "twitter:title": title,
+    "twitter:description": description,
+    "twitter:image": image,
+    "twitter:image:alt": alt,
+  }))
+    head +=
+      "<meta " +
+      (name.startsWith("og:") ? "property" : "name") +
+      '="' +
+      name +
+      '" content="' +
+      escape(value) +
+      '">';
+  head += '<link rel="canonical" href="' + escape(origin + path) + '">';
+  if (!path.startsWith("/guides/")) {
+    const en = demo ? "/demo/" : "/",
+      italian = demo ? "/it/demo/" : "/it/";
+    for (const [language, route] of [
+      ["en", en],
+      ["it", italian],
+      ["x-default", en],
+    ])
+      head +=
+        '<link rel="alternate" hreflang="' +
+        language +
+        '" href="' +
+        escape(origin + route) +
+        '">';
+  }
+  return head;
+}
+rmSync("dist/sitemap.xml", { force: true });
+if (existsSync("public/robots.txt"))
+  copyFileSync("public/robots.txt", "dist/robots.txt");
+if (origin) {
+  writeFileSync(
+    "dist/sitemap.xml",
+    '<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' +
+      routes
+        .map(([path]) => "<url><loc>" + escape(origin + path) + "</loc></url>")
+        .join("") +
+      "</urlset>",
+  );
+  writeFileSync(
+    "dist/robots.txt",
+    readFileSync("public/robots.txt", "utf8") +
+      "\nSitemap: " +
+      origin +
+      "/sitemap.xml\n",
+  );
+}
 const shell = readFileSync("dist/index.html", "utf8");
-for (const [slug, title] of [
-  ["install", "Installation"],
-  ["limits", "Capacity and cost assumptions"],
-  ["mcp", "Delegated MCP access"],
-  ["statistics", "Booking link statistics"],
-]) {
+for (const slug of ["install", "limits", "mcp", "statistics"]) {
   const otherGuide =
     slug === "install"
       ? '<a href="/guides/limits/">Capacity and Free-plan limits</a>'
@@ -62,12 +222,42 @@ for (const [slug, title] of [
     directory + "/index.html",
     shell
       .replace(
-        /<title>[^<]*<\/title>/,
-        "<title>" + title + " · Overlap</title>",
+        /<!--overlap-meta-->[\s\S]*?<\/title>/,
+        "<!--overlap-meta-->" +
+          metadata("/guides/" + slug + "/") +
+          "<!--end-meta-->",
       )
       .replace('<div id="root"></div>', () => content),
   );
 }
+// The guide index is discoverable in navigation but is not part of the sitemap.
+mkdirSync("dist/guides", { recursive: true });
+writeFileSync(
+  "dist/guides/index.html",
+  shell
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, "")
+    .replace(
+      /<!--overlap-meta-->[\s\S]*?<\/title>/,
+      '<!--overlap-meta--><title>Guides · Overlap</title><meta name="robots" content="noindex, follow"><!--end-meta-->',
+    )
+    .replace(
+      '<div id="root"></div>',
+      renderToStaticMarkup(createElement(ProjectHeader, { lang: "en" })) +
+        '<main class="project-guide"><h1>Guides</h1><nav aria-label="Guides"><ul>' +
+        [
+          ["install", "Installation"],
+          ["limits", "Capacity and limits"],
+          ["mcp", "MCP"],
+          ["statistics", "Statistics"],
+        ]
+          .map(
+            ([slug, label]) =>
+              '<li><a href="/guides/' + slug + '/">' + label + "</a></li>",
+          )
+          .join("") +
+        "</ul></nav></main>",
+    ),
+);
 // A plain HTML destination also works when guest scripts or browser storage are blocked.
 for (const lang of ["en", "it"]) {
   const it = lang === "it";
@@ -108,80 +298,36 @@ for (const lang of ["en", "it"]) {
       ),
   );
 }
-const configured = process.env.PUBLIC_ORIGIN;
-const origin =
-  configured && new URL(configured).origin === configured ? configured : "";
-for (const lang of ["en", "it"])
-  for (const demo of [false, true]) {
-    const it = lang === "it",
-      path = (it ? "/it" : "") + (demo ? "/demo" : "") + "/";
-    const title = demo
-      ? it
-        ? "Demo di prenotazione"
-        : "Booking demo"
-      : it
-        ? "Dove il nostro tempo si incontra"
-        : "Where our time meets";
-    const description = demo
-      ? it
-        ? "Prova un invito con disponibilità simulata."
-        : "Try a booking invitation with synthetic availability."
-      : it
-        ? "Crea inviti di prenotazione con Overlap, uno strumento open source e self-hosted per una persona."
-        : "Create booking invitations with Overlap, an open-source, self-hosted scheduler for one host.";
-    const escape = (s) =>
-      s
-        .replaceAll("&", "&amp;")
-        .replaceAll('"', "&quot;")
-        .replaceAll("<", "&lt;");
-    const asset = escape(origin + (demo ? "/demo-card.png" : "/project.png"));
-    const head =
-      "<title>" +
-      title +
-      ' · Overlap</title><meta name="description" content="' +
-      description +
-      '"><meta property="og:type" content="website"><meta property="og:title" content="' +
-      title +
-      '"><meta property="og:description" content="' +
-      description +
-      '"><meta property="og:image" content="' +
-      asset +
-      '"><meta property="og:locale" content="' +
-      (it ? "it_IT" : "en_US") +
-      '"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="' +
-      title +
-      '"><meta name="twitter:description" content="' +
-      description +
-      '"><meta name="twitter:image" content="' +
-      asset +
+for (const [path, lang] of routes.slice(0, 4)) {
+  const it = lang === "it",
+    demo = path.includes("demo");
+  const displayTitle = it
+    ? "Un po’ di tempo per parlare"
+    : "A little time to talk";
+  const displayDescription = it
+    ? "Prova un invito con disponibilità simulata."
+    : "Try a booking invitation with synthetic availability.";
+  const content = !demo
+    ? renderToStaticMarkup(createElement(HomePage, { lang }))
+    : "<main><h1>" +
+      displayTitle +
+      "</h1><p>" +
+      displayDescription +
+      '</p><a href="' +
+      path +
       '">' +
-      '<link rel="canonical" href="' + escape(origin + path) + '">' +
-      '<link rel="alternate" hreflang="en" href="' +
-      escape(origin + (demo ? "/demo/" : "/")) +
-      '"><link rel="alternate" hreflang="it" href="' +
-      escape(origin + (demo ? "/it/demo/" : "/it/")) +
-      '">';
-    const content = !demo
-      ? renderToStaticMarkup(createElement(HomePage, { lang }))
-      : "<main><h1>" +
-        title +
-        "</h1><p>" +
-        description +
-        '</p><a href="' +
-        (it ? "/it/demo/" : "/demo/") +
-        '">' +
-        (it ? "Prova la demo" : "Try the demo") +
-        "</a></main>";
-    const html = shell
-      .replace(
-        /<!--overlap-meta-->[\s\S]*?<\/title>/,
-        "<!--overlap-meta-->" + head + "<!--end-meta-->",
-      )
-      .replace('<html lang="en">', '<html lang="' + lang + '">')
-      .replace(
-        '<div id="root"></div>',
-        '<div id="root">' + content + "</div><!--end-overlap-root-->",
-      );
-    mkdirSync("dist" + path, { recursive: true });
-    writeFileSync("dist" + path + "index.html", html);
-  }
+      (it ? "Prova la demo" : "Try the demo") +
+      "</a></main>";
+  const html = shell
+    .replace(
+      /<!--overlap-meta-->[\s\S]*?<\/title>/,
+      "<!--overlap-meta-->" + metadata(path) + "<!--end-meta-->",
+    )
+    .replace('<html lang="en">', '<html lang="' + lang + '">')
+    .replace(
+      '<div id="root"></div>',
+      '<div id="root">' + content + "</div><!--end-overlap-root-->",
+    );
+  mkdirSync("dist" + path, { recursive: true });
+  writeFileSync("dist" + path + "index.html", html);
+}

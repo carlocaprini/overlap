@@ -29,6 +29,20 @@ export default {
       path = url.pathname;
     if (url.origin !== env.PUBLIC_ORIGIN)
       return new Response("Unknown origin", { status: 421 });
+    if (
+      ["/", "/it/", "/demo", "/demo/", "/it/demo", "/it/demo/"].includes(path)
+    ) {
+      const legacy = url.searchParams.get("lang");
+      if (legacy === "en" || legacy === "it") {
+        url.pathname =
+          (legacy === "it" ? "/it" : "") +
+          (path.includes("demo") ? "/demo" : "") +
+          "/";
+        url.searchParams.delete("lang");
+        return Response.redirect(url, 302);
+      }
+      return env.ASSETS.fetch(req);
+    }
     if (path === "/api/v1/version" && req.method === "GET")
       return Response.json(
         {
@@ -38,6 +52,17 @@ export default {
         },
         { headers: securityHeaders },
       );
+    if (
+      !path.startsWith("/api/") &&
+      path !== "/mcp" &&
+      !path.startsWith("/card/") &&
+      !path.startsWith("/b/") &&
+      path !== "/admin" &&
+      !path.startsWith("/admin/") &&
+      path !== "/manage" &&
+      path !== "/status"
+    )
+      return env.ASSETS.fetch(req);
     const host = env.HOST.get(env.HOST.idFromName("installation"));
     if (
       path.startsWith("/api/") ||

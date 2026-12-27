@@ -8,7 +8,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4338CA" alt="License: MIT"></a>
     <a href="https://m8ven.ai/mcp/carlocaprini-overlap-97q3x4?s=readme"><img src="https://m8ven.ai/badge/mcp/carlocaprini-overlap-97q3x4?v=8a01863bc8b6bb6e7f4478e84d451291" alt="M8ven Score"></a>
   </p>
-  <p><a href="https://overlap.carlocaprini.com/demo/">Try the demo</a> · <a href="#features">Features</a> · <a href="#self-host-overlap">Self-host</a> · <a href="#documentation">Documentation</a></p>
+  <p><a href="https://overlap.carlocaprini.com/">Homepage</a> · <a href="https://overlap.carlocaprini.com/demo/">Try the demo</a> · <a href="#features">Features</a> · <a href="#self-host-overlap">Self-host</a> · <a href="#documentation">Documentation</a></p>
 </div>
 
 Overlap lets you create booking links with their own availability and rules. Guests choose a time that works for them, without creating an account.
