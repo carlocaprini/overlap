@@ -3,6 +3,11 @@ import { ReleaseLinks, useInstalledVersion } from "./release";
 import type { Locale } from "../domain/config";
 import { Brand, LocalePicker, Theme, repo, tr, useLanguage } from "./common";
 
+function authorLink(lang: Locale, destination: "contact" | "creator") {
+  const path = destination === "contact" ? "work/" : "";
+  return `https://carlocaprini.com/${path}?utm_source=overlap&utm_medium=referral&utm_campaign=public_pages&utm_content=home_${lang}_${destination}`;
+}
+
 export function ProjectHeader({ lang }: { lang: Locale }) {
   return (
     <header className="mast">
@@ -444,7 +449,7 @@ export function HomePage({
                 "Parla con Carlo, il creatore di Overlap, per valutare come adottarlo o realizzare una soluzione per la tua azienda.",
               )}
             </p>
-            <a className="button primary" href="https://carlocaprini.com/">
+            <a className="button primary" href={authorLink(lang, "contact")}>
               {t("Contact Carlo", "Contatta Carlo")}
             </a>
           </div>
@@ -457,7 +462,7 @@ export function HomePage({
           <a href="/license.txt">{t("MIT license", "Licenza MIT")}</a>
           <span>
             {t("Created by", "Creato da")}{" "}
-            <a href="https://carlocaprini.com/">Carlo Caprini</a>
+            <a href={authorLink(lang, "creator")}>Carlo Caprini</a>
           </span>
           <a href={repo + "/issues"}>{t("Feedback", "Segnalazioni")}</a>
           <ReleaseLinks version={version} lang={lang} />
