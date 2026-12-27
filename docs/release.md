@@ -60,10 +60,8 @@ approve workflow runs if GitHub asks, check the notes and CI, then merge. For
 publication errors inspect the run. A retry can complete a verified upload without
 uploading again; ambiguous deployment state stops for investigation.
 
-The publisher automatically maintains one bot-owned evidence issue per version PR
-and candidate. It reads legacy bot receipts on the version PR as well as the
-evidence issue, and stops if evidence is ambiguous or an earlier upload is
-uncertain. No manual evidence issue, SHA, PR number or Worker UUID is needed.
+The publisher stores recovery receipts as bot comments on the merged version PR.
+No separate release-record issue or manual SHA, PR number or Worker UUID is needed.
 Existing domain and binding setup remains as described in the installation guide.
 
 The installed version is supplied by the release deployment as `RELEASE_VERSION` and exposed through the local version endpoint. Self-hosters deploying a verified tag may configure that value to the exact tag version. Leave it unset for untagged builds. Public pages and the authenticated Control Center link to the matching release when the installation reports a valid version; otherwise they retain the generic releases link.

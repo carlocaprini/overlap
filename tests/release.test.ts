@@ -311,16 +311,6 @@ test("publication resumes only the exact tested upload and refuses inherited rel
   let privatePath = "",
     installedToken = "";
   const comments: { user: { id: number; type: string }; body: string }[] = [];
-  const legacyComments: typeof comments = [];
-  type ReceiptIssue = {
-    number: number;
-    title: string;
-    body: string;
-    user: { id: number; type: string };
-  };
-  const evidenceIssues: ReceiptIssue[] = [];
-  let denyIssue = false,
-    denyIntent = false;
   t.mock.method(
     globalThis,
     "fetch",
@@ -520,27 +510,8 @@ test("publication resumes only the exact tested upload and refuses inherited rel
           ? [{ ref: "refs/tags/v" + version, object: { type: "commit", sha } }]
           : [],
       );
-    if (path.endsWith("issues?state=all&per_page=100"))
-      return JSON.stringify([evidenceIssues]);
-    if (path.endsWith("/issues") && args.includes("POST")) {
-      if (denyIssue) throw Error("Issue creation forbidden");
-      const created = {
-        number: 9,
-        title: args.find((v) => v.startsWith("title="))!.slice(6),
-        body: args.find((v) => v.startsWith("body="))!.slice(5),
-        user: { id: 41898282, type: "Bot" },
-      };
-      evidenceIssues.push(created);
-      return JSON.stringify(created);
-    }
-    if (path.endsWith("/issues/9")) return JSON.stringify(evidenceIssues[0]);
-    if (path.includes("/issues/7/comments?"))
-      return JSON.stringify([legacyComments]);
-    if (path.includes("/issues/9/comments?")) return JSON.stringify([comments]);
+    if (path.includes("/comments?")) return JSON.stringify([comments]);
     if (path.endsWith("/comments")) {
-      assert.ok(path.endsWith("/issues/9/comments"));
-      if (denyIntent && args.at(-1)?.startsWith("body=Prepared Worker upload "))
-        throw Error("Issue comment forbidden");
       if (
         failReceipt &&
         args.at(-1)?.startsWith("body=Verified Worker upload ")
@@ -651,10 +622,6 @@ test("publication resumes only the exact tested upload and refuses inherited rel
     "# Changelog\n\n## " + version + "\n\n### Changes\n\n- Example change.\n",
   );
   await assert.rejects(attempt(sha, secrets, ""), /Set CUSTOM_DOMAIN_ZONE/);
-  denyIssue = true;
-  await assert.rejects(attempt(), /Issue creation forbidden/);
-  assert.deepEqual([uploads, tags, releases], [0, 0, 0]);
-  denyIssue = false;
   for (const [status, code] of [
     [404, 12345],
     [403, 10090],
@@ -677,29 +644,6 @@ test("publication resumes only the exact tested upload and refuses inherited rel
     await assert.rejects(attempt(sha, invalid), /first-install bindings/);
   assert.equal(uploads, 0);
   assert.equal(comments.length, 0);
-  assert.equal(evidenceIssues.length, 1);
-  const evidence = evidenceIssues[0];
-  evidenceIssues.push({ ...evidence, number: 10 });
-  await assert.rejects(attempt(), /Ambiguous release evidence issue/);
-  evidenceIssues.pop();
-  evidenceIssues[0] = { ...evidence, user: { id: 123, type: "User" } };
-  await assert.rejects(attempt(), /Ambiguous release evidence issue/);
-  evidenceIssues[0] = {
-    ...evidence,
-    body: evidence.body.replace(sha, "f".repeat(40)),
-  };
-  await assert.rejects(attempt(), /Ambiguous release evidence issue/);
-  evidenceIssues[0] = evidence;
-  denyIntent = true;
-  await assert.rejects(attempt(), /Issue comment forbidden/);
-  assert.deepEqual([uploads, tags, releases], [0, 0, 0]);
-  denyIntent = false;
-  legacyComments.push({
-    user: { id: 41898282, type: "Bot" },
-    body: "Prepared Worker upload legacy",
-  });
-  await assert.rejects(attempt(), /Uncertain previous upload/);
-  legacyComments.pop();
   occupiedHostname = true;
   await assert.rejects(attempt(), /unused custom hostname/);
   assert.equal(uploads, 0);
@@ -730,7 +674,6 @@ test("publication resumes only the exact tested upload and refuses inherited rel
   await assert.rejects(attempt(main), /readiness/);
   assert.equal(uploads, 1);
   assert.equal(comments.length, 2);
-  legacyComments.push(comments.pop()!);
   main = sha;
   assert.equal(tags, 0);
   ready = true;
