@@ -1,4 +1,5 @@
 import { test, expect, type Route } from "@playwright/test";
+import { isIP } from "node:net";
 import AxeBuilder from "@axe-core/playwright";
 import { Temporal } from "@js-temporal/polyfill";
 import { midnight, slots } from "../../src/domain/availability";
@@ -1289,6 +1290,17 @@ test("public paths keep locale and metadata coherent and reject unknown routes",
   browser,
   request,
 }) => {
+  const configuredOrigin = process.env.PUBLIC_ORIGIN;
+  const parsedOrigin = configuredOrigin ? new URL(configuredOrigin) : null;
+  const staticOrigin =
+    parsedOrigin &&
+    parsedOrigin.origin === configuredOrigin &&
+    parsedOrigin.protocol === "https:" &&
+    parsedOrigin.hostname !== "localhost" &&
+    !parsedOrigin.hostname.endsWith(".localhost") &&
+    !isIP(parsedOrigin.hostname.replace(/^\[|\]$/g, ""))
+      ? configuredOrigin
+      : "";
   for (const locale of ["en-US", "it-IT"]) {
     const context = await browser.newContext({ locale });
     const page = await context.newPage();
@@ -1304,7 +1316,7 @@ test("public paths keep locale and metadata coherent and reject unknown routes",
       await expect(page.getByRole("heading", { level: 1 })).toHaveText(heading);
       await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
         "href",
-        path,
+        staticOrigin + path,
       );
       await expect(page.locator('meta[name="description"]')).toHaveCount(1);
       expect(await page.title()).not.toContain(" · Overlap");
@@ -1335,7 +1347,7 @@ test("public paths keep locale and metadata coherent and reject unknown routes",
     );
     await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
       "href",
-      "/demo/",
+      staticOrigin + "/demo/",
     );
     await context.close();
   }
@@ -1362,7 +1374,7 @@ test("public paths keep locale and metadata coherent and reject unknown routes",
         );
       if (method === "GET")
         expect(await response.text()).toContain(
-          'rel="canonical" href="' + path + '"',
+          'rel="canonical" href="' + staticOrigin + path + '"',
         );
     }
   }

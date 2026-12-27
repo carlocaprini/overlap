@@ -105,7 +105,9 @@ test("the generated public artifact contains only bounded installed release note
       writeFileSync(join(root, "docs", guide + ".md"), "# Synthetic guide\n");
     const changelog = (text: string) =>
       "# Changelog\n\n## Unreleased\n- pending-sentinel\n\n## 9.9.0\n- newer-sentinel\n\n## 9.8.7\n\n### Changes\n\n<!-- private-comment-sentinel -->\n\n- " +
+      "<!-- novita -->" +
       text +
+      "<!-- /novita -->" +
       "\n\n## 9.8.6\n- older-sentinel\n";
     writeFileSync(join(root, "CHANGELOG.md"), changelog("Public improvement"));
     const script = fileURLToPath(
@@ -120,6 +122,7 @@ test("the generated public artifact contains only bounded installed release note
           stdio: "pipe",
           env: {
             ...process.env,
+            PUBLIC_ORIGIN: "",
             TSX_TSCONFIG_PATH: fileURLToPath(
               new URL("../tsconfig.json", import.meta.url),
             ),
@@ -150,6 +153,15 @@ test("the generated public artifact contains only bounded installed release note
     assert.equal(bounded.version, "9.8.7");
     assert.equal(bounded.truncated, true);
     assert.equal(bounded.excerpt.length, 900);
+    writeFileSync(
+      join(root, "CHANGELOG.md"),
+      "# Changelog\n\n## 9.8.7\n- Technical-only change.\n",
+    );
+    generate();
+    assert.equal(
+      JSON.parse(readFileSync(join(root, "dist/release-notes.json"), "utf8")),
+      null,
+    );
     writeFileSync(
       join(root, "CHANGELOG.md"),
       "# Changelog\n\n## 9.8.6\n- Older\n",

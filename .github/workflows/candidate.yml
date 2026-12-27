@@ -13,6 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 18
     env:
+      PUBLIC_ORIGIN: https://scheduler.example.invalid
       WRANGLER_SEND_METRICS: 'false'
       WRANGLER_LOG_PATH: .wrangler/logs
       WRANGLER_HIDE_BANNER: 'true'
