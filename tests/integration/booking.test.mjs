@@ -160,6 +160,11 @@ const originalSession = HostObject.prototype.session;
     }),
   );
   t.after(() => mf.dispose());
+  // Even static assets pass the origin gate before reaching the asset binding.
+  const foreignAsset = await mf.dispatchFetch("https://preview.example.invalid/assets/synthetic.js");
+  assert.equal(foreignAsset.status, 421);
+  const allowedAsset = await mf.dispatchFetch(origin + "/assets/synthetic.js");
+  assert.equal(allowedAsset.status, 200);
   const db = await mf.unsafeGetDurableObjectStorage("booking", "HostObject", {
     name: "installation",
   });
