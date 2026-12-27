@@ -119,6 +119,17 @@ test("public metadata and sitemap share the configured origin and route manifest
       assert.equal((html.match(/<title>/g) ?? []).length, 1);
       assert.equal((html.match(/name="description"/g) ?? []).length, 1);
       assert.match(html, /property="og:image:width" content="1200"/);
+      assert.ok(
+        html.includes(
+          'property="og:locale" content="' +
+            (path.startsWith("/it/") ? "it_IT" : "en_US") +
+            '"',
+        ),
+      );
+      if (path.startsWith("/guides/")) {
+        assert.ok(html.includes('href="/">English homepage'));
+        assert.ok(!html.includes("/?lang=en"));
+      }
       assert.match(html, /name="twitter:image:alt"/);
       const [title, description] = expected[index];
       assert.ok(html.includes("<title>" + escaped(title) + "</title>"));

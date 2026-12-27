@@ -134,6 +134,7 @@ function metadata(path) {
   for (const [name, value] of Object.entries({
     description,
     "og:type": "website",
+    "og:locale": it ? "it_IT" : "en_US",
     "og:title": title,
     "og:description": description,
     "og:url": origin + path,
@@ -215,7 +216,7 @@ for (const slug of ["install", "limits", "mcp", "statistics"]) {
     }) +
     '<nav aria-label="Related guides">' +
     otherGuide +
-    '</nav></main><footer class="home-footer"><nav class="footer-links" aria-label="Homepage language"><a lang="en" href="/?lang=en">English homepage</a><a lang="it" href="/it/">Home italiana</a></nav><div id="guide-release"><a href="https://github.com/carlocaprini/overlap/releases">Changelog</a></div><div class="preferences" id="guide-theme"></div></footer>';
+    '</nav></main><footer class="home-footer"><nav class="footer-links" aria-label="Homepage language"><a lang="en" href="/">English homepage</a><a lang="it" href="/it/">Home italiana</a></nav><div id="guide-release"><a href="https://github.com/carlocaprini/overlap/releases">Changelog</a></div><div class="preferences" id="guide-theme"></div></footer>';
   const directory = "dist/guides/" + slug;
   mkdirSync(directory, { recursive: true });
   writeFileSync(
