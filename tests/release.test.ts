@@ -126,6 +126,14 @@ test("release history checks every first-parent merge against allowed files", as
     () => verifyReleaseHistory(runner, candidate, git("rev-parse", "HEAD")),
     /Unexpected change/,
   );
+  git("reset", "--hard", "HEAD^1");
+  mkdirSync(join(root, "docs"));
+  git("mv", "product", "docs/release.md");
+  git("commit", "-m", "move product into allowed path");
+  assert.throws(
+    () => verifyReleaseHistory(runner, candidate, git("rev-parse", "HEAD")),
+    /Unexpected change/,
+  );
 });
 test("publication rejects mixed or incomplete active deployment evidence", async () => {
   // @ts-expect-error The guard runs with Node before dependency installation.

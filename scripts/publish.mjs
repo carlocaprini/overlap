@@ -71,7 +71,13 @@ export function verifyReleaseHistory(run, sha, main) {
       .filter(Boolean);
     if (!commits.length) throw Error("Candidate is not a main ancestor");
     for (const commit of commits) {
-      const files = run("git", ["diff", "--name-only", commit + "^1", commit])
+      const files = run("git", [
+        "diff",
+        "--no-renames",
+        "--name-only",
+        commit + "^1",
+        commit,
+      ])
         .split("\n")
         .filter(Boolean);
       if (!files.length || files.some((file) => !allowed.has(file)))
