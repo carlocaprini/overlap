@@ -429,7 +429,66 @@ export async function publish({
     createHash("sha256")
       .update(JSON.stringify([target, sha, artifact, number, marker]))
       .digest("hex");
-  const receipts = () =>
+  // One bot-owned issue per exact version PR and candidate. Legacy PR receipts
+  // are always read too, so migrating stores cannot hide an uncertain upload.
+  const evidenceTitle = "Release evidence " + tag;
+  const evidenceBody =
+    "Automated release evidence for " +
+    env.GITHUB_REPOSITORY +
+    " version PR #" +
+    env.VERSION_PR +
+    " and candidate " +
+    sha +
+    ".";
+  const validIssue = (issue) =>
+    issue &&
+    !issue.pull_request &&
+    Number.isSafeInteger(issue.number) &&
+    issue.title === evidenceTitle &&
+    issue.body === evidenceBody &&
+    issue.user?.id === 41898282 &&
+    issue.user?.type === "Bot";
+  const evidenceIssues = () =>
+    JSON.parse(
+      gh(
+        "api",
+        "--paginate",
+        "--slurp",
+        "repos/" + env.GITHUB_REPOSITORY + "/issues?state=all&per_page=100",
+      ),
+    )
+      .flat()
+      .filter((issue) => issue.title === evidenceTitle);
+  let matchingIssues = evidenceIssues();
+  if (
+    matchingIssues.length > 1 ||
+    (matchingIssues.length && !validIssue(matchingIssues[0]))
+  )
+    throw Error("Ambiguous release evidence issue");
+  if (!matchingIssues.length) {
+    const created = JSON.parse(
+      gh(
+        "api",
+        "--method",
+        "POST",
+        "repos/" + env.GITHUB_REPOSITORY + "/issues",
+        "-f",
+        "title=" + evidenceTitle,
+        "-f",
+        "body=" + evidenceBody,
+      ),
+    );
+    if (!validIssue(created)) throw Error("Invalid release evidence issue");
+    matchingIssues = evidenceIssues();
+    if (
+      matchingIssues.length !== 1 ||
+      matchingIssues[0].number !== created.number ||
+      !validIssue(matchingIssues[0])
+    )
+      throw Error("Cannot verify unique release evidence issue");
+  }
+  const issueNumber = matchingIssues[0].number;
+  const commentsFor = (number) =>
     JSON.parse(
       gh(
         "api",
@@ -438,13 +497,25 @@ export async function publish({
         "repos/" +
           env.GITHUB_REPOSITORY +
           "/issues/" +
-          env.EVIDENCE +
+          number +
           "/comments?per_page=100",
       ),
     )
       .flat()
       .filter((row) => row.user?.id === 41898282 && row.user?.type === "Bot")
       .map((row) => row.body);
+  const receipts = () => {
+    if (!validIssue(rest("issues/" + issueNumber)))
+      throw Error("Release evidence issue changed");
+    const current = evidenceIssues();
+    if (
+      current.length !== 1 ||
+      current[0].number !== issueNumber ||
+      !validIssue(current[0])
+    )
+      throw Error("Ambiguous release evidence issue");
+    return [...commentsFor(env.VERSION_PR), ...commentsFor(issueNumber)];
+  };
   const record = (body) => {
     if (!receipts().includes(body))
       gh(
@@ -454,7 +525,7 @@ export async function publish({
         "repos/" +
           env.GITHUB_REPOSITORY +
           "/issues/" +
-          env.EVIDENCE +
+          issueNumber +
           "/comments",
         "-f",
         "body=" + body,
@@ -526,7 +597,13 @@ export async function publish({
     );
     const marker = randomUUID();
     if (!before && env.CUSTOM_DOMAIN_ZONE) await requireUnusedHostname();
-    record(intentFor(await nextVersionNumber(), marker));
+    const intent = intentFor(await nextVersionNumber(), marker);
+    record(intent);
+    const intents = new Set(
+      receipts().filter((row) => row.startsWith("Prepared Worker upload ")),
+    );
+    if (intents.size !== 1 || !intents.has(intent))
+      throw Error("Conflicting upload intents; reconcile before uploading");
     if (verify()) throw Error("Main advanced before upload");
     if ((await deployed()) !== before)
       throw Error("Previous deployment changed");
