@@ -45,6 +45,40 @@ export function verifyAuthority(
   )
     throw Error("Expected owner-merged version PR");
 }
+export function verifyReleaseHistory(run, sha, main) {
+  if (main !== sha) {
+    run("git", ["merge-base", "--is-ancestor", sha, main]);
+    if (
+      !run("git", ["rev-list", "--first-parent", main])
+        .split("\n")
+        .includes(sha)
+    )
+      throw Error("Candidate is not on first-parent main history");
+    const allowed = new Set([
+      ".github/workflows/release.yml",
+      "scripts/publish.mjs",
+      "scripts/select-release.mjs",
+      "tests/release.test.ts",
+      "docs/release.md",
+    ]);
+    const commits = run("git", [
+      "rev-list",
+      "--first-parent",
+      "--reverse",
+      sha + ".." + main,
+    ])
+      .split("\n")
+      .filter(Boolean);
+    if (!commits.length) throw Error("Candidate is not a main ancestor");
+    for (const commit of commits) {
+      const files = run("git", ["diff", "--name-only", commit + "^1", commit])
+        .split("\n")
+        .filter(Boolean);
+      if (!files.length || files.some((file) => !allowed.has(file)))
+        throw Error("Unexpected change after release candidate");
+    }
+  }
+}
 export function activeVersion(deployments) {
   if (!Array.isArray(deployments)) throw Error("Unknown deployment response");
   if (deployments.length === 0) return null;
@@ -203,44 +237,7 @@ export async function publish({
       run("git", ["-C", "../control", "rev-parse", "HEAD"]) !== env.GITHUB_SHA
     )
       throw Error("Unverified release control checkout");
-    if (main !== sha) {
-      run("git", ["merge-base", "--is-ancestor", sha, main]);
-      if (
-        !run("git", ["rev-list", "--first-parent", main])
-          .split("\n")
-          .includes(sha)
-      )
-        throw Error("Candidate is not on first-parent main history");
-      const allowed = new Set([
-        ".github/workflows/release.yml",
-        "scripts/publish.mjs",
-        "scripts/select-release.mjs",
-        "tests/release.test.ts",
-        "docs/release.md",
-      ]);
-      const commits = run("git", [
-        "rev-list",
-        "--first-parent",
-        "--reverse",
-        sha + ".." + main,
-      ])
-        .split("\n")
-        .filter(Boolean);
-      if (!commits.length) throw Error("Candidate is not a main ancestor");
-      for (const commit of commits) {
-        const files = run("git", [
-          "diff-tree",
-          "--no-commit-id",
-          "--name-only",
-          "-r",
-          commit,
-        ])
-          .split("\n")
-          .filter(Boolean);
-        if (!files.length || files.some((file) => !allowed.has(file)))
-          throw Error("Unexpected change after release candidate");
-      }
-    }
+    verifyReleaseHistory(run, sha, main);
     verifyAuthority(
       env,
       rest("pulls/" + env.VERSION_PR),

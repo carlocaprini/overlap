@@ -84,6 +84,49 @@ test("release selection uses exact version pushes and latest manual recovery", a
   assert.match(workflow, /environment: production/);
   assert.match(workflow, /node \.\.\/control\/scripts\/publish\.mjs publish/);
 });
+test("release history checks every first-parent merge against allowed files", async (t) => {
+  // @ts-expect-error Standalone guard runs in Node.
+  const { verifyReleaseHistory } = await import("../scripts/publish.mjs");
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } =
+    await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const root = mkdtempSync(join(tmpdir(), "release-history-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  git("init", "-b", "main");
+  git("config", "user.name", "Fixture");
+  git("config", "user.email", "fixture@example.invalid");
+  writeFileSync(join(root, "product"), "initial");
+  git("add", ".");
+  git("commit", "-m", "version");
+  const candidate = git("rev-parse", "HEAD");
+  git("switch", "-c", "recovery");
+  mkdirSync(join(root, "scripts"));
+  writeFileSync(join(root, "scripts/publish.mjs"), "control");
+  git("add", ".");
+  git("commit", "-m", "control");
+  git("switch", "main");
+  git("merge", "--no-ff", "recovery", "-m", "merge recovery");
+  const runner = (bin: string, args: string[]) => {
+    assert.equal(bin, "git");
+    return git(...args);
+  };
+  verifyReleaseHistory(runner, candidate, git("rev-parse", "HEAD"));
+  writeFileSync(join(root, "product"), "changed");
+  git("add", ".");
+  git("commit", "-m", "product");
+  assert.throws(
+    () => verifyReleaseHistory(runner, candidate, git("rev-parse", "HEAD")),
+    /Unexpected change/,
+  );
+});
 test("publication rejects mixed or incomplete active deployment evidence", async () => {
   // @ts-expect-error The guard runs with Node before dependency installation.
   const { activeVersion } = await import("../scripts/publish.mjs");
@@ -392,7 +435,7 @@ test("publication resumes only the exact tested upload and refuses inherited rel
       )
         return main + "\n" + sha;
       if (args[0] === "rev-list") return main === sha ? "" : main;
-      if (args[0] === "diff-tree") return historyFile;
+      if (args[0] === "diff") return historyFile;
       return sha;
     }
     if (bin.endsWith("/wrangler")) {
@@ -576,7 +619,10 @@ test("publication resumes only the exact tested upload and refuses inherited rel
   assert.equal(uploads, 0);
   assert.equal(comments.length, 0);
   occupiedHostname = false;
-  await assert.rejects(attempt(), /receipt unavailable/);
+  // Manual recovery may perform the first upload when only approved control changes follow the candidate.
+  main = "b".repeat(40);
+  await assert.rejects(attempt(main), /receipt unavailable/);
+  main = sha;
   assert.equal(existsSync(privatePath), false);
   assert.ok(missingCodes.has(10007) && missingCodes.has(10090));
   assert.equal(comments.length, 1);
