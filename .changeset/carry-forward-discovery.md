@@ -2,4 +2,4 @@
 "overlap-scheduler": patch
 ---
 
-<!-- novita -->Improve discovery of public home and guide pages with localized metadata and an installation-specific sitemap. The public demo remains available but is excluded from search indexing.<!-- /novita -->
+<!-- novita -->Make public home and guide pages easier to find through search.<!-- /novita --> Localized metadata and an installation-specific sitemap help search engines find them. The public demo remains available but is excluded from search indexing.
