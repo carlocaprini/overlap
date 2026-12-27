@@ -1,5 +1,16 @@
 # overlap-scheduler
 
+## 0.5.2
+
+### Patch Changes
+
+- 3cf0313: <!-- novita -->Make dates without matching times easier for guests to distinguish in weekly and monthly booking calendars.<!-- /novita -->
+- 3cf0313: <!-- novita -->Help search engines discover public home and guide pages.<!-- /novita --> Localized metadata and an installation-specific sitemap help search engines find them. The public demo remains available but is excluded from search indexing.
+- 3cf0313: <!-- novita -->Improve service resilience for sign-in, booking management and statistics during high traffic.<!-- /novita -->
+- 42b8e30: <!-- novita -->See a concise description of product updates in your dashboard.<!-- /novita -->
+
+  Prepare releases through GitHub version pull requests and simplify recovery.
+
 ## 0.5.1
 
 ### Patch Changes
