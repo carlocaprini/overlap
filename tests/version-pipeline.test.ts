@@ -82,11 +82,25 @@ process.exit(2);`,
     run(process.execPath, ["scripts/prepare-version.mjs"], {
       GITHUB_REF: "refs/heads/main",
       GITHUB_SHA: git("rev-parse", "HEAD"),
+      GITHUB_EVENT_NAME: "workflow_dispatch",
       TEST_CALLS: calls,
       FAIL_CREATE: fail ? "yes" : "no",
       GIT_AUTHOR_NAME: "Overlap release automation",
       GIT_AUTHOR_EMAIL: "release@overlap.invalid",
     });
+  // Manual preparation only accepts the current integrated main commit.
+  for (const extra of [
+    { GITHUB_REF: "refs/heads/feature", GITHUB_SHA: git("rev-parse", "HEAD") },
+    { GITHUB_REF: "refs/heads/main", GITHUB_SHA: "f".repeat(40) },
+  ]) {
+    assert.throws(() =>
+      run(process.execPath, ["scripts/prepare-version.mjs"], {
+        ...extra,
+        GITHUB_EVENT_NAME: "workflow_dispatch",
+        TEST_CALLS: calls,
+      }),
+    );
+  }
   const fresh = () => {
     git("restore", "--source=HEAD", "--staged", "--worktree", ".");
   };

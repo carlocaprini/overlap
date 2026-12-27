@@ -34,7 +34,26 @@ candidate, deploys it, verifies the active Worker and creates the tag and GitHub
 Release. Functional PRs and tag pushes do not publish. The production environment
 uses the existing Cloudflare credentials. During transition remove the extra
 required reviewer from that environment so the PR merge is the only ordinary
-approval. Do not remove domain, readiness, or deployment checks.
+approval. Do not remove domain, readiness, or deployment checks. If a version PR
+was already merged before this workflow was installed, its closed event will not
+replay: complete or reconcile the existing publisher before merging this workflow,
+and do not start a competing publication.
+
+Configure the `production` environment to allow the trusted `main` branch. Set
+`PUBLIC_ORIGIN` and `WORKER_NAME` as environment variables and
+`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and `READINESS_TOKEN` as
+environment secrets. For a custom domain, set `CUSTOM_DOMAIN_ZONE` to its existing
+zone. Scope the deploy token to the intended Worker and zone with Worker editing
+and Workers Routes write access; the first custom-domain installation also needs
+zone and DNS read access to verify the hostname is unused. The publisher checks
+domain ownership and rejects extra Worker routes on upgrades.
+
+For a first installation, also set the environment secret `FIRST_INSTALL_BINDINGS`
+to a JSON object with the seven string bindings `OWNER_VERIFIER`, `CREDENTIAL_KEY`,
+`CAPABILITY_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `TURNSTILE_SITE_KEY`
+and `TURNSTILE_SECRET` from the installation guide. The publisher validates these
+and supplies them with `READINESS_TOKEN` only on the first upload; upgrades retain
+the existing Worker bindings. [Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
 
 If a version PR is missing or stale, open **Actions → Prepare version → Run
 workflow** on `main`; this only prepares the PR. Mark the resulting PR Ready,

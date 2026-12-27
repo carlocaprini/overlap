@@ -28,10 +28,11 @@ const issue = {
   state: "closed",
   body: "Verified release candidate " + sha,
 };
-test("publication requires the exact owner-verified version merge, branch tip and evidence", () => {
+test("publication requires the exact owner-merged version and branch tip", () => {
   verifyAuthority(env, pr, sha, sha, version);
   for (const changed of [
     { GITHUB_EVENT_NAME: "push" },
+    { GITHUB_ACTOR: "another" },
     { GITHUB_REF: "refs/heads/feature" },
     { GITHUB_SHA: "b".repeat(40) },
   ])
@@ -48,6 +49,22 @@ test("publication requires the exact owner-verified version merge, branch tip an
       verifyAuthority(env, { ...pr, ...changed }, sha, sha, version),
     );
   assert.throws(() => verifyAuthority(env, pr, sha, "b".repeat(40), version));
+});
+test("workflow triggers publish only for a merged same-repository version PR", async () => {
+  const { readFileSync } = await import("node:fs");
+  const workflow = readFileSync(".github/workflows/release.yml", "utf8");
+  assert.match(
+    workflow,
+    /on:\s*\n  pull_request:\s*\n    types: \[closed\]\s*\n    branches: \[main\]/,
+  );
+  assert.doesNotMatch(workflow, /workflow_dispatch:|^  push:/m);
+  assert.match(
+    workflow,
+    /if: github\.event\.pull_request\.merged == true && github\.event\.pull_request\.head\.ref == 'changeset-release\/main' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository/,
+  );
+  const preparation = readFileSync(".github/workflows/version.yml", "utf8");
+  assert.match(preparation, /workflow_dispatch:/);
+  assert.match(preparation, /node scripts\/prepare-version\.mjs/);
 });
 test("publication rejects mixed or incomplete active deployment evidence", async () => {
   // @ts-expect-error The guard runs with Node before dependency installation.
