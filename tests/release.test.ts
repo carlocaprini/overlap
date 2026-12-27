@@ -10,7 +10,7 @@ const sha = "a".repeat(40),
     GITHUB_REPOSITORY: repo,
     GITHUB_SHA: sha,
     GITHUB_REF: "refs/heads/main",
-    GITHUB_EVENT_NAME: "pull_request",
+    GITHUB_EVENT_NAME: "push",
     GITHUB_ACTOR: "owner",
     GITHUB_REPOSITORY_OWNER: "owner",
     GITHUB_TRIGGERING_ACTOR: "owner",
@@ -31,7 +31,7 @@ const issue = {
 test("publication requires the exact owner-merged version and branch tip", () => {
   verifyAuthority(env, pr, sha, sha, version);
   for (const changed of [
-    { GITHUB_EVENT_NAME: "push" },
+    { GITHUB_EVENT_NAME: "pull_request" },
     { GITHUB_ACTOR: "another" },
     { GITHUB_REF: "refs/heads/feature" },
     { GITHUB_SHA: "b".repeat(40) },
@@ -50,21 +50,90 @@ test("publication requires the exact owner-merged version and branch tip", () =>
     );
   assert.throws(() => verifyAuthority(env, pr, sha, "b".repeat(40), version));
 });
-test("workflow triggers publish only for a merged same-repository version PR", async () => {
+test("release selection uses exact version pushes and latest manual recovery", async () => {
+  // @ts-expect-error Standalone selector runs before dependency installation.
+  const { selectRelease } = await import("../scripts/select-release.mjs");
+  const selected = { ...pr, number: 7, merged_at: "2026-01-01T00:00:00Z" };
+  assert.equal(selectRelease(env, [selected]), selected);
+  assert.equal(
+    selectRelease(env, [{ ...selected, merge_commit_sha: "b".repeat(40) }]),
+    null,
+  );
+  assert.equal(
+    selectRelease(env, [
+      { ...selected, head: { ...pr.head, repo: { full_name: "fork/repo" } } },
+    ]),
+    null,
+  );
+  assert.equal(
+    selectRelease({ ...env, GITHUB_EVENT_NAME: "workflow_dispatch" }, [
+      selected,
+    ]),
+    selected,
+  );
+  assert.throws(() =>
+    selectRelease({ ...env, GITHUB_REF: "refs/heads/feature" }, [selected]),
+  );
+  assert.throws(() =>
+    selectRelease({ ...env, GITHUB_EVENT_NAME: "workflow_dispatch" }, []),
+  );
   const { readFileSync } = await import("node:fs");
   const workflow = readFileSync(".github/workflows/release.yml", "utf8");
-  assert.match(
-    workflow,
-    /on:\s*\n  pull_request:\s*\n    types: \[closed\]\s*\n    branches: \[main\]/,
+  assert.match(workflow, /push:\s*\n    branches: \[main\]/);
+  assert.match(workflow, /workflow_dispatch:/);
+  assert.match(workflow, /environment: production/);
+  assert.match(workflow, /node \.\.\/control\/scripts\/publish\.mjs publish/);
+});
+test("release history checks every first-parent merge against allowed files", async (t) => {
+  // @ts-expect-error Standalone guard runs in Node.
+  const { verifyReleaseHistory } = await import("../scripts/publish.mjs");
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } =
+    await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const root = mkdtempSync(join(tmpdir(), "release-history-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  git("init", "-b", "main");
+  git("config", "user.name", "Fixture");
+  git("config", "user.email", "fixture@example.invalid");
+  writeFileSync(join(root, "product"), "initial");
+  git("add", ".");
+  git("commit", "-m", "version");
+  const candidate = git("rev-parse", "HEAD");
+  git("switch", "-c", "recovery");
+  mkdirSync(join(root, "scripts"));
+  writeFileSync(join(root, "scripts/publish.mjs"), "control");
+  git("add", ".");
+  git("commit", "-m", "control");
+  git("switch", "main");
+  git("merge", "--no-ff", "recovery", "-m", "merge recovery");
+  const runner = (bin: string, args: string[]) => {
+    assert.equal(bin, "git");
+    return git(...args);
+  };
+  verifyReleaseHistory(runner, candidate, git("rev-parse", "HEAD"));
+  writeFileSync(join(root, "product"), "changed");
+  git("add", ".");
+  git("commit", "-m", "product");
+  assert.throws(
+    () => verifyReleaseHistory(runner, candidate, git("rev-parse", "HEAD")),
+    /Unexpected change/,
   );
-  assert.doesNotMatch(workflow, /workflow_dispatch:|^  push:/m);
-  assert.match(
-    workflow,
-    /if: github\.event\.pull_request\.merged == true && github\.event\.pull_request\.head\.ref == 'changeset-release\/main' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository/,
+  git("reset", "--hard", "HEAD^1");
+  mkdirSync(join(root, "docs"));
+  git("mv", "product", "docs/release.md");
+  git("commit", "-m", "move product into allowed path");
+  assert.throws(
+    () => verifyReleaseHistory(runner, candidate, git("rev-parse", "HEAD")),
+    /Unexpected change/,
   );
-  const preparation = readFileSync(".github/workflows/version.yml", "utf8");
-  assert.match(preparation, /workflow_dispatch:/);
-  assert.match(preparation, /node scripts\/prepare-version\.mjs/);
 });
 test("publication rejects mixed or incomplete active deployment evidence", async () => {
   // @ts-expect-error The guard runs with Node before dependency installation.
@@ -192,6 +261,8 @@ test("publication resumes only the exact tested upload and refuses inherited rel
     upload = crypto.randomUUID();
   let active: string | null = null,
     main = sha,
+    workflowHead = sha,
+    historyFile = "scripts/publish.mjs",
     compare = "ahead",
     interruptRelease = true,
     failReceipt = true,
@@ -361,7 +432,20 @@ test("publication resumes only the exact tested upload and refuses inherited rel
     args: string[],
     extra: Record<string, string> = {},
   ) => {
-    if (bin === "git") return sha;
+    if (bin === "git") {
+      if (args[0] === "-C") return workflowHead;
+      if (args[0] === "merge-base" && compare !== "ahead")
+        throw Error("Candidate is not a reachable main ancestor");
+      if (
+        args[0] === "rev-list" &&
+        args[1] === "--first-parent" &&
+        args.length === 3
+      )
+        return main + "\n" + sha;
+      if (args[0] === "rev-list") return main === sha ? "" : main;
+      if (args[0] === "diff") return historyFile;
+      return sha;
+    }
     if (bin.endsWith("/wrangler")) {
       const config = JSON.parse(
         readFileSync(join(root, ".build/publish.json"), "utf8"),
@@ -449,13 +533,15 @@ test("publication resumes only the exact tested upload and refuses inherited rel
     firstBindings = secrets,
     zone = "example.invalid",
     previousVersion = "first",
-  ) =>
-    publish({
+  ) => {
+    workflowHead = workflowSha;
+    return publish({
       env: {
         ...env,
         GITHUB_SHA: workflowSha,
+        GITHUB_EVENT_NAME: workflowSha === sha ? "push" : "workflow_dispatch",
         VERSION_PR: "7",
-        EVIDENCE: "8",
+        EVIDENCE: "7",
         PUBLIC_ORIGIN: origin,
         WORKER_NAME: worker,
         CUSTOM_DOMAIN_ZONE: zone,
@@ -468,12 +554,13 @@ test("publication resumes only the exact tested upload and refuses inherited rel
       root,
       run,
     });
+  };
   // Authority is checked before installing dependencies or inspecting release notes.
   const authorityEnv = {
     ...env,
     GITHUB_SHA: sha,
     VERSION_PR: "7",
-    EVIDENCE: "8",
+    EVIDENCE: "7",
   };
   await publish({ env: authorityEnv, mode: "verify-authority", root, run });
   await assert.rejects(
@@ -486,6 +573,22 @@ test("publication resumes only the exact tested upload and refuses inherited rel
     /Expected numeric evidence IDs/,
   );
   assert.deepEqual([uploads, tags, releases], [0, 0, 0]);
+  main = "b".repeat(40);
+  workflowHead = main;
+  const recoveryEnv = {
+    ...authorityEnv,
+    GITHUB_SHA: main,
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+  };
+  await publish({ env: recoveryEnv, mode: "verify-authority", root, run });
+  historyFile = "src/ui/home.tsx";
+  await assert.rejects(
+    publish({ env: recoveryEnv, mode: "verify-authority", root, run }),
+    /Unexpected change/,
+  );
+  historyFile = "scripts/publish.mjs";
+  main = sha;
+  workflowHead = sha;
   writeFileSync(
     join(root, "CHANGELOG.md"),
     "# Changelog\n\n## 0.0.1\n\n- Old release.\n",
@@ -524,7 +627,10 @@ test("publication resumes only the exact tested upload and refuses inherited rel
   assert.equal(uploads, 0);
   assert.equal(comments.length, 0);
   occupiedHostname = false;
-  await assert.rejects(attempt(), /receipt unavailable/);
+  // Manual recovery may perform the first upload when only approved control changes follow the candidate.
+  main = "b".repeat(40);
+  await assert.rejects(attempt(main), /receipt unavailable/);
+  main = sha;
   assert.equal(existsSync(privatePath), false);
   assert.ok(missingCodes.has(10007) && missingCodes.has(10090));
   assert.equal(comments.length, 1);
@@ -541,7 +647,7 @@ test("publication resumes only the exact tested upload and refuses inherited rel
   main = "b".repeat(40);
   failReceipt = false;
   active = crypto.randomUUID();
-  await assert.rejects(attempt(main), /proven active upload/);
+  await assert.rejects(attempt(main), /Uncertain previous upload/);
   active = upload;
   await assert.rejects(attempt(main), /readiness/);
   assert.equal(uploads, 1);

@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { createRequire } from "node:module";
 import { installationConfig } from "./install-config.mjs";
 export function verifyAuthority(
   env,
@@ -24,10 +25,12 @@ export function verifyAuthority(
   if (
     !/^[a-f0-9]{40}$/.test(sha) ||
     checked !== sha ||
-    (!completingTag && (main !== sha || env.GITHUB_SHA !== sha)) ||
+    (!completingTag && main !== env.GITHUB_SHA) ||
+    (env.GITHUB_EVENT_NAME === "push" && env.GITHUB_SHA !== sha) ||
     env.GITHUB_REF !== "refs/heads/main" ||
-    env.GITHUB_EVENT_NAME !== "pull_request" ||
-    env.GITHUB_ACTOR !== env.GITHUB_REPOSITORY_OWNER
+    !["push", "workflow_dispatch"].includes(env.GITHUB_EVENT_NAME) ||
+    env.GITHUB_ACTOR !== env.GITHUB_REPOSITORY_OWNER ||
+    env.GITHUB_TRIGGERING_ACTOR !== env.GITHUB_ACTOR
   )
     throw Error("Unverified release authority");
   if (
@@ -41,6 +44,46 @@ export function verifyAuthority(
     pr.title !== "Release v" + version
   )
     throw Error("Expected owner-merged version PR");
+}
+export function verifyReleaseHistory(run, sha, main) {
+  if (main !== sha) {
+    run("git", ["merge-base", "--is-ancestor", sha, main]);
+    if (
+      !run("git", ["rev-list", "--first-parent", main])
+        .split("\n")
+        .includes(sha)
+    )
+      throw Error("Candidate is not on first-parent main history");
+    const allowed = new Set([
+      ".github/workflows/release.yml",
+      "scripts/publish.mjs",
+      "scripts/select-release.mjs",
+      "tests/release.test.ts",
+      "docs/release.md",
+    ]);
+    const commits = run("git", [
+      "rev-list",
+      "--first-parent",
+      "--reverse",
+      sha + ".." + main,
+    ])
+      .split("\n")
+      .filter(Boolean);
+    if (!commits.length) throw Error("Candidate is not a main ancestor");
+    for (const commit of commits) {
+      const files = run("git", [
+        "diff",
+        "--no-renames",
+        "--name-only",
+        commit + "^1",
+        commit,
+      ])
+        .split("\n")
+        .filter(Boolean);
+      if (!files.length || files.some((file) => !allowed.has(file)))
+        throw Error("Unexpected change after release candidate");
+    }
+  }
 }
 export function activeVersion(deployments) {
   if (!Array.isArray(deployments)) throw Error("Unknown deployment response");
@@ -146,9 +189,12 @@ async function initialBindings(env) {
     )
   )
     throw Error("Invalid first-install bindings");
-  const { tsImport } = await import("tsx/esm/api");
+  const require = createRequire(resolve(process.cwd(), "package.json"));
+  const { tsImport } = await import(
+    pathToFileURL(require.resolve("tsx/esm/api"))
+  );
   const { validSetup } = await tsImport(
-    "../src/runtime/security.ts",
+    pathToFileURL(resolve(process.cwd(), "src/runtime/security.ts")).href,
     import.meta.url,
   );
   if (!validSetup(settings)) throw Error("Invalid first-install bindings");
@@ -170,7 +216,7 @@ export async function publish({
   const gh = (...args) => run("gh", args),
     rest = (p) =>
       JSON.parse(gh("api", "repos/" + env.GITHUB_REPOSITORY + "/" + p));
-  if (!/^\d+$/.test(env.VERSION_PR) || !/^\d+$/.test(env.EVIDENCE))
+  if (!/^\d+$/.test(env.VERSION_PR) || env.EVIDENCE !== env.VERSION_PR)
     throw Error("Expected numeric evidence IDs");
   const pkg = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")),
     tag = "v" + pkg.version,
@@ -192,17 +238,12 @@ export async function publish({
   const verify = () => {
     const main = rest("branches/main").commit.sha;
     const existingTag = tagRefs().length > 0;
-    const historical = main !== sha || env.GITHUB_SHA !== sha;
-    const completionOnly = historical || existingTag;
-    if (historical) {
-      for (const tip of new Set([main, env.GITHUB_SHA])) {
-        if (
-          tip !== sha &&
-          rest("compare/" + sha + "..." + tip).status !== "ahead"
-        )
-          throw Error("Candidate is not a reachable main ancestor");
-      }
-    }
+    const completionOnly = main !== env.GITHUB_SHA || existingTag;
+    if (
+      run("git", ["-C", "../control", "rev-parse", "HEAD"]) !== env.GITHUB_SHA
+    )
+      throw Error("Unverified release control checkout");
+    verifyReleaseHistory(run, sha, main);
     verifyAuthority(
       env,
       rest("pulls/" + env.VERSION_PR),
