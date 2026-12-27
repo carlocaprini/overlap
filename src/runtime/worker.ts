@@ -32,6 +32,7 @@ export default {
     if (
       ["/", "/it/", "/demo", "/demo/", "/it/demo", "/it/demo/"].includes(path)
     ) {
+      const demo = path.includes("demo");
       const legacy = url.searchParams.get("lang");
       if (legacy === "en" || legacy === "it") {
         url.pathname =
@@ -39,9 +40,23 @@ export default {
           (path.includes("demo") ? "/demo" : "") +
           "/";
         url.searchParams.delete("lang");
-        return Response.redirect(url, 302);
+        return new Response(null, {
+          status: 302,
+          headers: {
+            Location: url.toString(),
+            ...(demo ? { "X-Robots-Tag": "noindex" } : {}),
+          },
+        });
       }
-      return env.ASSETS.fetch(req);
+      const response = await env.ASSETS.fetch(req);
+      if (!demo) return response;
+      const headers = new Headers(response.headers);
+      headers.set("X-Robots-Tag", "noindex");
+      return new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      });
     }
     if (path === "/api/v1/version" && req.method === "GET")
       return Response.json(

@@ -67,48 +67,56 @@ const routes = [
     "en",
     "Overlap | Open-source self-hosted scheduling with Google & iCloud",
     "Create booking links for one host, check Google and optional iCloud calendars for conflicts, and manage availability in the Control Center or through MCP.",
+    true,
   ],
   [
     "/it/",
     "it",
     "Overlap | Prenotazioni online open source con Google Calendar e iCloud",
     "Crea link di prenotazione per un solo organizzatore, controlla gli impegni su Google Calendar e iCloud facoltativo e gestisci la disponibilità anche tramite MCP.",
+    true,
   ],
   [
     "/demo/",
     "en",
     "Try Overlap | Interactive appointment booking demo",
     "Try a simulated booking in Overlap. Choose a time in your own time zone without an account. No calendar event is created and no email is sent.",
+    false,
   ],
   [
     "/it/demo/",
     "it",
     "Prova Overlap | Demo di prenotazione appuntamenti",
     "Prova una prenotazione simulata con Overlap, scegliendo un orario nel tuo fuso e senza account. Nessun evento o email viene generato.",
+    false,
   ],
   [
     "/guides/install/",
     "en",
     "Self-host Overlap on Cloudflare | Installation guide",
     "Install Overlap on your own Cloudflare infrastructure. Configure Google and optional iCloud calendars, scheduling and owner access.",
+    true,
   ],
   [
     "/guides/limits/",
     "en",
     "Overlap capacity and Cloudflare Free plan limits",
     "Understand the capacity assumptions, published limits and synthetic measurements for a self-hosted Overlap installation.",
+    true,
   ],
   [
     "/guides/mcp/",
     "en",
     "Overlap MCP server | Delegate scheduling to AI agents",
     "Connect an AI agent to Overlap, grant scoped access to invitations and scheduling, and revoke permissions when needed.",
+    true,
   ],
   [
     "/guides/statistics/",
     "en",
     "Overlap booking link analytics | Visits and confirmed bookings",
     "Measure visits, progress through the booking flow and verified bookings for each link with first-party statistics stored in your installation.",
+    true,
   ],
 ];
 const escape = (s) =>
@@ -118,7 +126,9 @@ const escape = (s) =>
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;");
 function metadata(path) {
-  const [, lang, title, description] = routes.find((r) => r[0] === path);
+  const [, lang, title, description, indexable] = routes.find(
+    (r) => r[0] === path,
+  );
   const demo = path.includes("demo"),
     it = lang === "it";
   const image = origin + (demo ? "/demo-card.png" : "/project.png");
@@ -131,6 +141,7 @@ function metadata(path) {
       : "Overlap, open-source scheduling";
   let head = "<title>" + escape(title) + "</title>";
   if (!origin) head += '<meta name="robots" content="noindex, nofollow">';
+  else if (!indexable) head += '<meta name="robots" content="noindex, follow">';
   for (const [name, value] of Object.entries({
     description,
     "og:type": "website",
@@ -183,6 +194,7 @@ if (origin) {
     "dist/sitemap.xml",
     '<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' +
       routes
+        .filter(([, , , , indexable]) => indexable)
         .map(([path]) => "<url><loc>" + escape(origin + path) + "</loc></url>")
         .join("") +
       "</urlset>",

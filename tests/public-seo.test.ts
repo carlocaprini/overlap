@@ -99,11 +99,17 @@ test("public metadata and sitemap share the configured origin and route manifest
     );
     assert.deepEqual(
       xml.urlset.url.map((x: { loc: string }) => x.loc),
-      routes.map((path) => "https://scheduler.example" + path),
+      routes
+        .filter((path) => !path.includes("demo"))
+        .map((path) => "https://scheduler.example" + path),
     );
     assert.match(
       readFileSync(join(root, "dist/robots.txt"), "utf8"),
       /Sitemap: https:\/\/scheduler\.example\/sitemap\.xml/,
+    );
+    assert.doesNotMatch(
+      readFileSync(join(root, "dist/robots.txt"), "utf8"),
+      /Disallow: \/(?:it\/)?demo/,
     );
     const titles = new Set<string>();
     for (const [index, path] of routes.entries()) {
@@ -116,6 +122,9 @@ test("public metadata and sitemap share the configured origin and route manifest
           'rel="canonical" href="https://scheduler.example' + path + '"',
         ),
       );
+      if (path.includes("demo"))
+        assert.match(html, /name="robots" content="noindex, follow"/);
+      else assert.doesNotMatch(html, /name="robots" content="noindex/);
       assert.equal((html.match(/<title>/g) ?? []).length, 1);
       assert.equal((html.match(/name="description"/g) ?? []).length, 1);
       assert.match(html, /property="og:image:width" content="1200"/);

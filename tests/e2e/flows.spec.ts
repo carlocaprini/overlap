@@ -1308,12 +1308,35 @@ test("public paths keep locale and metadata coherent and reject unknown routes",
       );
       await expect(page.locator('meta[name="description"]')).toHaveCount(1);
       expect(await page.title()).not.toContain(" · Overlap");
+      if (path.includes("demo")) {
+        expect(response?.headers()["x-robots-tag"]).toContain("noindex");
+        await expect(page.locator('meta[name="robots"]')).toHaveAttribute(
+          "content",
+          /noindex/,
+        );
+      }
     }
     await page.goto("/?lang=it&utm_source=synthetic");
     await expect(page).toHaveURL(/\/it\/\?utm_source=synthetic$/);
     await page.getByLabel("Lingua").selectOption("en");
     await expect(page).toHaveURL(/\/\?utm_source=synthetic$/);
     await expect(page.locator("html")).toHaveAttribute("lang", "en");
+    await page.goto("/demo/?lang=it&utm_source=synthetic");
+    await expect(page).toHaveURL(/\/it\/demo\/\?utm_source=synthetic$/);
+    await expect(page.locator('meta[name="robots"]')).toHaveAttribute(
+      "content",
+      /noindex/,
+    );
+    await page.getByLabel("Lingua").selectOption("en");
+    await expect(page).toHaveURL(/\/demo\/\?utm_source=synthetic$/);
+    await expect(page.locator('meta[name="robots"]')).toHaveAttribute(
+      "content",
+      /noindex/,
+    );
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
+      "href",
+      "/demo/",
+    );
     await context.close();
   }
   for (const path of [
@@ -1331,6 +1354,12 @@ test("public paths keep locale and metadata coherent and reject unknown routes",
         method,
       });
       expect(response.status()).toBe(200);
+      if (path.includes("demo"))
+        expect(response.headers()["x-robots-tag"]).toContain("noindex");
+      else
+        expect(response.headers()["x-robots-tag"] ?? "").not.toContain(
+          "noindex",
+        );
       if (method === "GET")
         expect(await response.text()).toContain(
           'rel="canonical" href="' + path + '"',
