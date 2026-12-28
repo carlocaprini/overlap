@@ -1,5 +1,5 @@
 ---
-"overlap-scheduler": minor
+"overlap-scheduler": patch
 ---
 
 <!-- novita -->

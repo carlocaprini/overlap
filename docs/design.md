@@ -10,6 +10,14 @@ Share-specific copy falls back to the invitation copy in the requested language 
 
 Use the semantic primary fill for a selected appointment time. Keep the time-of-day filter in one segmented control. Place week navigation beside the date range, above the available days. Mark the active day with an underline and show its times in a separate grid. Secondary buttons and inputs share a control border and radius. Destructive controls retain explicit action labels and a danger outline. Field errors and validation summaries use the same danger color. Warning and informational notices use a leading rule with explanatory text. The overlapping discs on a receipt indicate a confirmed booking.
 
+## Public homepage content
+
+The homepage communicates Overlap’s value and how it works. Present the core guest booking and authorized MCP focus-time journeys prominently, with clear, complete English and Italian copy. Describe material limitations in context and make no unsupported claims about customers, usage or capabilities. Keep copy and metadata aligned with released behavior.
+
+Choose a few deliberate, legible, high-quality visuals of representative product journeys. Avoid redundant examples and unpolished administration views. Marketing captions, image descriptions and calls to action should describe the product rather than label content as synthetic, simulated or test data. Continue using synthetic data for screenshots and tests. Identify the demo as a demo and explain its functional limitations in the demo itself.
+
+Preserve the visual system, accessible interaction and responsive layouts. After relevant feature releases, review homepage editorial content, visual selection and both localized versions for accuracy and clarity.
+
 ## Guest date discovery
 
 The week is the default view. Each date shows the number of eligible start times for the selected time of day. A checked zero is muted and cannot be selected; it refers to the current filter. Dates outside the booking window are also muted and marked ×. The month distinguishes unchecked dates (?) and checks in progress (…). Selecting an unchecked date reads one seven-day interval. Opening or paging through months does not initiate a calendar scan. A guest can change time from the details screen and keep their contact fields in memory.
