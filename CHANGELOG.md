@@ -1,5 +1,14 @@
 # overlap-scheduler
 
+## 0.6.1
+
+### Patch Changes
+
+- 4291f26: <!-- novita -->
+
+  The homepage now highlights guest booking links and agent-assisted focus time, with clearer calendar coverage and streamlined visuals in English and Italian.
+  <!-- /novita -->
+
 ## 0.6.0
 
 ### Minor Changes
