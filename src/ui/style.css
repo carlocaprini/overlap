@@ -1199,9 +1199,10 @@ fieldset {
 }
 .home-phones {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 1rem;
-  align-items: start;
+  justify-items: center;
+}
+.home-phones figure {
+  width: min(100%, 390px);
 }
 .home-agent {
   padding-block: clamp(5rem, 9vw, 9rem);
@@ -1229,7 +1230,7 @@ fieldset {
 .homepage .home-footer {
   max-width: 1360px;
 }
-@media (max-width: 900px) {
+@media (max-width: 1100px) {
   .home-desktop-nav {
     display: none;
   }
@@ -1253,6 +1254,8 @@ fieldset {
     flex-direction: column;
     padding: 1rem 0;
   }
+}
+@media (max-width: 900px) {
   .home-hero,
   .home-split {
     grid-template-columns: 1fr;

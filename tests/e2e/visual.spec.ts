@@ -2525,7 +2525,7 @@ test("homepage navigation, preferences and static content work across viewports"
 }) => {
   await page.goto("/it/");
   const footer = page.getByRole("contentinfo");
-  for (const width of [320, 390, 768, 1280]) {
+  for (const width of [320, 390, 768, 900, 1024, 1280]) {
     await page.setViewportSize({ width, height: 840 });
     await page.evaluate(() => document.fonts.ready);
     expect(
@@ -2583,6 +2583,19 @@ test("homepage navigation, preferences and static content work across viewports"
     const response = await page.request.get(url);
     const html = await response.text();
     expect(html).toContain(heading);
+    expect(html).not.toMatch(/simulat|synthe|sintetic|di test/i);
+    expect(html).not.toContain("/home-fixtures/availability.png");
+    expect(html).toContain('id="focus-time"');
+    expect(html).toContain(
+      url === "/"
+        ? "iCloud focus writing is experimental"
+        : "La scrittura del tempo di concentrazione su iCloud è sperimentale",
+    );
+    expect(html).toContain(
+      url === "/"
+        ? "calendars you explicitly selected"
+        : "calendari che hai selezionato esplicitamente",
+    );
     expect(html).toContain('name="description"');
     expect(html).toContain('property="og:title"');
     expect(html).toContain('name="twitter:description"');
@@ -2812,6 +2825,66 @@ test("owner can resolve a schedule conflict, protect a draft and share in the sa
   ).toHaveAttribute("href", "/guides/mcp/");
 });
 
+test("homepage presents focus and guest visuals in both languages", async ({
+  page,
+}) => {
+  for (const [url, locale, subtitle, heading, alt, phoneAlt, caption, demo] of [
+    [
+      "/",
+      "en",
+      "Booking links for guests. Focus time with your agent.",
+      "Focus time, with your agent",
+      "A consultation booking page showing 60-minute appointments and available times.",
+      "Guest booking page on a phone showing available times.",
+      "Choose a time on your phone.",
+      "Try the booking demo",
+    ],
+    [
+      "/it/",
+      "it",
+      "Link di prenotazione per gli ospiti. Tempo di concentrazione con il tuo agente.",
+      "Tempo di concentrazione, con il tuo agente",
+      "Pagina di prenotazione per una consulenza di 60 minuti con gli orari disponibili.",
+      "Pagina di prenotazione su telefono con gli orari disponibili.",
+      "Scegli un orario dal telefono.",
+      "Prova la demo di prenotazione",
+    ],
+  ]) {
+    await page.goto(url);
+    await expect(page.getByRole("heading", { name: subtitle })).toBeVisible();
+    await expect(
+      page.locator("#focus-time").getByRole("heading", { name: heading }),
+    ).toBeVisible();
+    await expect(page.locator(".home-hero img")).toHaveAttribute(
+      "src",
+      `/home-fixtures/consultation-${locale}.png`,
+    );
+    await expect(page.locator(".home-hero img")).toHaveAttribute("alt", alt);
+    await expect(page.locator(".home-phones img")).toHaveAttribute(
+      "src",
+      `/home-fixtures/mobile-${locale}.png`,
+    );
+    await expect(page.locator(".home-phones img")).toHaveAttribute(
+      "alt",
+      phoneAlt,
+    );
+    await expect(page.locator(".home-phones figcaption")).toHaveText(caption);
+    await expect(page.getByRole("link", { name: demo })).toHaveAttribute(
+      "href",
+      locale === "it" ? "/it/demo/" : "/demo/",
+    );
+    await expect(page.locator('a[href^="/home-fixtures/"]')).toHaveCount(0);
+    await expect(
+      page.locator(
+        'img[src*="availability.png"], img[src*="intro-"], img[src*="receipt-"]',
+      ),
+    ).toHaveCount(0);
+    await expect(page.locator(".homepage")).not.toContainText(
+      /simulat|synthe|sintetic|di test/i,
+    );
+  }
+});
+
 test("homepage mobile navigation and demo work without animation", async ({
   page,
   browser,
@@ -2820,21 +2893,26 @@ test("homepage mobile navigation and demo work without animation", async ({
     await page.emulateMedia({ colorScheme: mode, reducedMotion: "reduce" });
     await page.setViewportSize({ width: 320, height: 700 });
     await page.goto("/it/");
-    const phones = page.locator(".home-phones figure");
-    const first = await phones.nth(0).boundingBox();
-    const second = await phones.nth(1).boundingBox();
-    expect(second!.y).toBeGreaterThan(first!.y + first!.height);
-    await expect(
-      page.getByRole("link", {
-        name: "Apri la consulenza a dimensione intera",
-      }),
-    ).toHaveAttribute("href", "/home-fixtures/consultation-it.png");
+    await expect(page.locator(".home-phones figure")).toHaveCount(1);
+    await expect(page.locator('a[href^="/home-fixtures/"]')).toHaveCount(0);
+    await expect(page.locator(".home-hero img")).toHaveAttribute(
+      "src",
+      "/home-fixtures/consultation-it.png",
+    );
+    await expect(page.locator(".home-phones img")).toHaveAttribute(
+      "src",
+      "/home-fixtures/mobile-it.png",
+    );
     await page.getByText("Menu", { exact: true }).focus();
     await page.keyboard.press("Enter");
     await page
       .getByRole("link", { name: "Disponibilità", exact: true })
       .click();
     await expect(page.locator("#availability")).toBeInViewport();
+    await page
+      .getByRole("link", { name: "Tempo di concentrazione", exact: true })
+      .click();
+    await expect(page.locator("#focus-time")).toBeInViewport();
     expect(
       (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
     ).toEqual([]);
