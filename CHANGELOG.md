@@ -1,5 +1,11 @@
 # overlap-scheduler
 
+## 0.6.0
+
+### Minor Changes
+
+- 3bb6c44: <!-- novita -->Reserve private focus time from the Control Center or an authorized MCP client with separate focus hours and a selected calendar. Focus time is optional; iCloud focus writing is experimental and has not been verified with a real account.<!-- /novita -->
+
 ## 0.5.2
 
 ### Patch Changes
