@@ -1,5 +1,11 @@
 import { Temporal } from "@js-temporal/polyfill";
-import { localDate, type Host, type Link, type Schedule } from "./config";
+import {
+  localDate,
+  type FocusPolicy,
+  type Host,
+  type Link,
+  type Schedule,
+} from "./config";
 export const MIN = 60000;
 export type Interval = [number, number];
 export type Hold = {
@@ -141,25 +147,29 @@ export type Exclusion =
 export function horizonEnd(now: number, zone: string, days: number) {
   return midnight(localDate(now, zone).add({ days }), zone);
 }
-export function slots(
-  host: Host,
-  link: Link,
-  id: string,
+interface GridPolicy {
+  zone: string;
+  schedules: [Schedule, Schedule];
+  duration: number;
+  before: number;
+  after: number;
+  step: number;
+  notice: number;
+  horizon: number;
+}
+function slotGrid(
+  policy: GridPolicy,
   now: number,
   range: Interval,
   busy: Interval[],
   holds: Hold[],
-  moving?: string,
+  capacity: (date: Temporal.PlainDate) => boolean,
   excluded?: (reason: Exclusion) => void,
 ): number[] {
-  if (host.paused || !link.enabled) {
-    excluded?.(host.paused ? "paused" : "disabled");
+  if (!Number.isInteger(policy.step) || policy.step < 1 || range[0] >= range[1])
     return [];
-  }
-  if (!Number.isInteger(link.step) || link.step < 1 || range[0] >= range[1])
-    return [];
-  const zone = host.profile.zone;
-  const horizon = horizonEnd(now, zone, link.horizon),
+  const zone = policy.zone;
+  const horizon = horizonEnd(now, zone, policy.horizon),
     stop = Math.min(range[1], horizon);
   if (range[0] >= horizon) {
     excluded?.("horizon");
@@ -173,13 +183,13 @@ export function slots(
     midnight(d, zone) < stop;
     d = d.add({ days: 1 })
   ) {
-    if (!withinCapacity(host, link, id, d, holds, moving)) {
+    if (!capacity(d)) {
       excluded?.("capacity");
       continue;
     }
-    const restricted = windows(link.schedule, d),
+    const restricted = windows(policy.schedules[1], d),
       segments = offsets(d, zone);
-    for (const h of windows(host.schedule, d))
+    for (const h of windows(policy.schedules[0], d))
       for (const l of restricted) {
         const first = Math.max(h[0], l[0]),
           last = Math.min(h[1], l[1]);
@@ -199,20 +209,20 @@ export function slots(
           const floor = Math.max(from, range[0], wallZero + first * MIN);
           const firstStep = Math.max(
             0,
-            Math.ceil((floor - wallZero - first * MIN) / (link.step * MIN)),
+            Math.ceil((floor - wallZero - first * MIN) / (policy.step * MIN)),
           );
           for (
-            let m = first + firstStep * link.step;
+            let m = first + firstStep * policy.step;
             m < last;
-            m += link.step
+            m += policy.step
           ) {
             const start = wallZero + m * MIN;
             if (start >= to || start >= stop) break;
-            if (start < now + link.notice * MIN) {
+            if (start < now + policy.notice * MIN) {
               excluded?.("notice");
               continue;
             }
-            const span = envelope({ ...link, start });
+            const span = envelope({ ...policy, start });
             if (!allowed.some(([a, b]) => a <= span[0] && span[1] <= b)) {
               excluded?.("window");
               continue;
@@ -231,4 +241,94 @@ export function slots(
       }
   }
   return [...result].sort((a, b) => a - b);
+}
+
+// Physical reservations are shared, while capacity belongs to the scheduling policy.
+export function slots(
+  host: Host,
+  link: Link,
+  id: string,
+  now: number,
+  range: Interval,
+  busy: Interval[],
+  holds: Hold[],
+  moving?: string,
+  excluded?: (reason: Exclusion) => void,
+  capacityHolds: Hold[] = holds,
+): number[] {
+  if (host.paused || !link.enabled) {
+    excluded?.(host.paused ? "paused" : "disabled");
+    return [];
+  }
+  return slotGrid(
+    {
+      ...link,
+      zone: host.profile.zone,
+      schedules: [host.schedule, link.schedule],
+    },
+    now,
+    range,
+    busy,
+    holds,
+    (date) => withinCapacity(host, link, id, date, capacityHolds, moving),
+    excluded,
+  );
+}
+
+export type FocusSchedule = Omit<FocusPolicy, "destination">;
+
+// focusHolds charge focus capacity; every hold, including guest holds, blocks time.
+export function focusSlots(
+  zone: string,
+  policy: FocusSchedule,
+  duration: 30 | 45 | 60,
+  now: number,
+  range: Interval,
+  busy: Interval[],
+  allHolds: Hold[],
+  focusHolds: Hold[],
+  moving?: string,
+  excluded?: (reason: Exclusion) => void,
+): number[] {
+  if (!policy.enabled) {
+    excluded?.("disabled");
+    return [];
+  }
+  const schedule: Schedule = {
+    weekly: policy.weekly,
+    overrides: policy.overrides,
+    limits: {
+      dayCount: null,
+      dayMinutes: null,
+      weekCount: null,
+      weekMinutes: null,
+    },
+  };
+  const unrestricted: Schedule = { ...schedule, weekly: null, overrides: [] };
+  return slotGrid(
+    {
+      ...policy,
+      zone,
+      schedules: [schedule, unrestricted],
+      duration,
+      step: 15,
+    },
+    now,
+    range,
+    busy,
+    allHolds,
+    (date) => {
+      const day = date.toString();
+      const charged = new Set(
+        focusHolds
+          .filter((h) => localDate(h.start, zone).toString() === day)
+          .map((h) => h.booking),
+      );
+      return (
+        (moving !== undefined && charged.has(moving)) ||
+        charged.size < policy.dayCount
+      );
+    },
+    excluded,
+  );
 }

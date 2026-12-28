@@ -288,6 +288,13 @@ test("display reads coalesce and cap simultaneous distinct ranges", async () => 
 test("ledger constraints reject invalid persisted relationships, states and periods across upgrade", async () => {
   const { db, input, ledger } = fixture(),
     created = await ledger.submit(input(), "guest", "status", ok);
+  for (const table of [
+    "focus_intents",
+    "focus_ops",
+    "focus_holds",
+    "focus_blocks",
+  ])
+    db.run("DROP TABLE " + table);
   db.run("DELETE FROM migrations WHERE version>=2");
   db.migrate();
   assert.equal(ledger.booking(created.id)?.state, "confirmed");

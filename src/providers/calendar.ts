@@ -18,7 +18,7 @@ export class DestinationDenied extends RejectedWrite {
     super("destination_permission_lost", 409);
   }
 }
-function timestamp(value: unknown) {
+export function timestamp(value: unknown) {
   if (
     typeof value !== "string" ||
     !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i.test(
@@ -124,7 +124,7 @@ export async function payload<T>(response: Response): Promise<T> {
   check(response.ok, "provider_unavailable", 503);
   return JSON.parse(await bounded(response, 512000));
 }
-async function googleDenial(response: Response) {
+export async function googleDenial(response: Response) {
   let reasons: string[] = [];
   try {
     const data = JSON.parse(await bounded(response, 8192));
@@ -149,7 +149,7 @@ async function googleDenial(response: Response) {
   );
   return { retryAt, permission };
 }
-async function googleRead<T>(response: Response) {
+export async function googleRead<T>(response: Response) {
   if (response.status === 403) {
     const { retryAt } = await googleDenial(response);
     if (retryAt) throw new ProviderThrottle(retryAt);
@@ -442,11 +442,57 @@ function davNode(
   const pos = qualified.indexOf(":");
   const prefix = pos < 0 ? "" : qualified.slice(0, pos);
   const name = qualified.slice(pos + 1);
-  const calendar = ["calendar", "calendar-home-set", "calendar-data"].includes(
-    name,
-  );
+  const calendar = [
+    "calendar",
+    "calendar-home-set",
+    "calendar-data",
+    "supported-calendar-component-set",
+    "comp",
+  ].includes(name);
   if (ns[prefix] !== (calendar ? "urn:ietf:params:xml:ns:caldav" : "DAV:"))
     return null;
+  if (name === "comp") {
+    const component = children.find(([key]) => key === "@_name")?.[1];
+    check(typeof component === "string", "invalid_calendar", 503);
+    return { name, value: component };
+  }
+  if (["current-user-privilege-set", "privilege"].includes(name))
+    check(
+      children.every(
+        ([key, value]) =>
+          !key.startsWith("@_") ||
+          key === "@_xmlns" ||
+          key.startsWith("@_xmlns:") ||
+          (key === "#text" && !String(value).trim()),
+      ),
+      "incomplete_directory",
+      503,
+    );
+  if (
+    [
+      "all",
+      "read",
+      "write",
+      "write-content",
+      "write-properties",
+      "bind",
+      "unbind",
+      "read-acl",
+      "read-current-user-privilege-set",
+      "write-acl",
+      "unlock",
+    ].includes(name)
+  )
+    check(
+      children.every(
+        ([key, value]) =>
+          key === "@_xmlns" ||
+          key.startsWith("@_xmlns:") ||
+          (key === "#text" && !String(value).trim()),
+      ),
+      "incomplete_directory",
+      503,
+    );
   if (!children.length) return { name, value };
   const normalized: Record<string, unknown> = Object.create(null);
   for (const [key, raw] of children) {
@@ -468,8 +514,15 @@ function davNode(
           "incomplete_busy",
           503,
         );
+      if (name === "privilege") check(field, "incomplete_directory", 503);
+      if (name === "current-user-privilege-set")
+        check(field?.name === "privilege", "incomplete_directory", 503);
       if (!field) continue;
-      if (["response", "propstat", "calendar-data"].includes(field.name)) {
+      if (
+        ["response", "propstat", "calendar-data", "privilege", "comp"].includes(
+          field.name,
+        )
+      ) {
         const list = (normalized[field.name] ??= []) as unknown[];
         list.push(field.value);
       } else {
@@ -528,6 +581,19 @@ function props(row: DavRow, optional: string[] = []): Props {
       .filter((p) => /\s2\d\d\b/.test(p.status))
       .map((p) => p.prop),
   );
+}
+function uniqueFocusProps(row: DavRow, required: string[]) {
+  const details = props(row);
+  for (const name of required)
+    check(
+      row.propstat?.filter(
+        (part) =>
+          /\s2\d\d\b/.test(part.status) && Object.hasOwn(part.prop, name),
+      ).length === 1,
+      "incomplete_directory",
+      503,
+    );
+  return details;
 }
 const stamp = (ms: number) =>
   new Date(ms)
@@ -795,6 +861,180 @@ export class Apple {
     }
     throw new Fault("redirect_limit", 503);
   }
+  private focusPrivileges(details: Props) {
+    const granted = details["current-user-privilege-set"] as
+      { privilege?: unknown[] } | undefined;
+    check(Array.isArray(granted?.privilege), "incomplete_directory", 503);
+    const known = new Set([
+      "all",
+      "read",
+      "write",
+      "write-content",
+      "write-properties",
+      "bind",
+      "unbind",
+      "read-acl",
+      "read-current-user-privilege-set",
+      "write-acl",
+      "unlock",
+    ]);
+    const privileges = new Set<string>();
+    for (const entry of granted.privilege) {
+      check(
+        entry && typeof entry === "object" && !Array.isArray(entry),
+        "incomplete_directory",
+        503,
+      );
+      const fields = Object.entries(entry);
+      check(
+        fields.length === 1 && known.has(fields[0][0]),
+        "incomplete_directory",
+        503,
+      );
+      const value = fields[0][1];
+      check(
+        value === "" ||
+          (value !== null &&
+            typeof value === "object" &&
+            !Array.isArray(value) &&
+            Object.keys(value).length === 0),
+        "incomplete_directory",
+        503,
+      );
+      privileges.add(fields[0][0]);
+    }
+    return privileges;
+  }
+  async focusResourceWritable(resource: string) {
+    const target = trustedApple(resource);
+    const result = await this.query(
+      target,
+      "PROPFIND",
+      '<d:propfind xmlns:d="DAV:"><d:prop><d:current-user-privilege-set/></d:prop></d:propfind>',
+      "0",
+    );
+    check(
+      result.url === target &&
+        result.rows.length === 1 &&
+        trustedApple(result.rows[0].href, result.url) === result.url,
+      "incomplete_directory",
+      503,
+    );
+    const privileges = this.focusPrivileges(
+      uniqueFocusProps(result.rows[0], ["current-user-privilege-set"]),
+    );
+    return (
+      (privileges.has("all") || privileges.has("read")) &&
+      (privileges.has("all") ||
+        privileges.has("write") ||
+        privileges.has("write-content"))
+    );
+  }
+  async focusEligible(calendar: string) {
+    const target = trustedApple(calendar);
+    const result = await this.query(
+      target,
+      "PROPFIND",
+      '<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:resourcetype/><d:current-user-privilege-set/><c:supported-calendar-component-set/></d:prop></d:propfind>',
+      "0",
+    );
+    check(
+      result.url === target && result.rows.length === 1,
+      "incomplete_directory",
+      503,
+    );
+    const row = result.rows[0];
+    check(
+      trustedApple(row.href, result.url) === result.url,
+      "unexpected_resource",
+      503,
+    );
+    const details = uniqueFocusProps(row, [
+      "resourcetype",
+      "current-user-privilege-set",
+      "supported-calendar-component-set",
+    ]);
+    const types = details["resourcetype"];
+    const components = details["supported-calendar-component-set"] as
+      { comp?: unknown[] } | undefined;
+    const granted = details["current-user-privilege-set"] as
+      { privilege?: unknown[] } | undefined;
+    check(
+      types &&
+        typeof types === "object" &&
+        Object.hasOwn(types, "calendar") &&
+        Array.isArray(components?.comp) &&
+        components.comp.includes("VEVENT") &&
+        Array.isArray(granted?.privilege),
+      "incomplete_directory",
+      503,
+    );
+    const privileges = this.focusPrivileges(details);
+    const all = privileges.has("all"),
+      write = all || privileges.has("write");
+    return (
+      (all || privileges.has("read")) &&
+      (write || privileges.has("bind")) &&
+      (write || privileges.has("unbind")) &&
+      (write || privileges.has("write-content"))
+    );
+  }
+  async focusObjectRequest(
+    calendar: string,
+    resource: string,
+    method: "GET" | "PUT" | "DELETE",
+    options: { create?: boolean; etag?: string; body?: string } = {},
+  ) {
+    check(
+      method === "GET"
+        ? !options.create && !options.etag && options.body === undefined
+        : method === "PUT"
+          ? typeof options.body === "string" &&
+            (options.create ? !options.etag : Boolean(options.etag))
+          : !options.create &&
+            Boolean(options.etag) &&
+            options.body === undefined,
+      "invalid_request",
+    );
+    const collection = trustedApple(calendar);
+    check(collection.endsWith("/"), "invalid_calendar_origin", 422);
+    check(/^[a-z0-9-]{16,80}$/.test(resource), "invalid_event_id");
+    const url = trustedApple(resource + ".ics", collection);
+    check(url.startsWith(collection), "unexpected_resource", 503);
+    if (method !== "GET") {
+      check(
+        await this.focusEligible(collection),
+        "destination_not_writable",
+        409,
+      );
+      if (!options.create)
+        check(
+          typeof options.etag === "string" &&
+            /^"[\x21\x23-\x7e\x80-\xff]+"$/.test(options.etag),
+          "revision_required",
+          409,
+        );
+      check(method === "PUT" || !options.create, "invalid_request");
+      if (!options.create)
+        check(
+          await this.focusResourceWritable(url),
+          "destination_not_writable",
+          409,
+        );
+    }
+    return remote(url, {
+      method,
+      headers: {
+        Authorization: "Basic " + btoa(this.login + ":" + this.password),
+        ...(method === "PUT"
+          ? { "Content-Type": "text/calendar; charset=utf-8" }
+          : {}),
+        ...(options.create ? { "If-None-Match": "*" } : {}),
+        ...(options.etag ? { "If-Match": options.etag } : {}),
+      },
+      body: method === "PUT" ? options.body : undefined,
+    });
+  }
   async discover() {
     const read = (url: string, fields: string, depth = "0") =>
       this.query(
@@ -836,14 +1076,30 @@ export class Apple {
         : [];
     });
   }
-  async busy(ids: string[], [a, b]: Interval, zone: string) {
+  async busy(
+    ids: string[],
+    [a, b]: Interval,
+    zone: string,
+    exclude?: { calendar: string; resource: string; etag: string },
+  ) {
+    if (exclude) {
+      check(/^[a-z0-9-]{16,80}$/.test(exclude.resource), "invalid_event_id");
+      check(
+        /^"[\x21\x23-\x7e\x80-\xff]+"$/.test(exclude.etag),
+        "revision_required",
+        409,
+      );
+    }
+    let excluded = false;
     const bounds = 'start="' + stamp(a) + '" end="' + stamp(b) + '"';
     const out: Interval[] = [];
     for (const id of ids) {
       const res = await this.query(
         id,
         "REPORT",
-        '<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-data><c:expand ' +
+        '<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop>' +
+          (exclude ? "<d:getetag/>" : "") +
+          "<c:calendar-data><c:expand " +
           bounds +
           '/></c:calendar-data></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range ' +
           bounds +
@@ -859,9 +1115,28 @@ export class Apple {
         );
         const data = props(row)["calendar-data"];
         check(data?.length === 1, "incomplete_busy", 503);
+        if (
+          exclude &&
+          trustedApple(id) === trustedApple(exclude.calendar) &&
+          resource ===
+            trustedApple(
+              exclude.resource + ".ics",
+              trustedApple(exclude.calendar),
+            )
+        ) {
+          const details = uniqueFocusProps(row, ["getetag", "calendar-data"]);
+          check(
+            !excluded && details.getetag === exclude.etag,
+            "incomplete_busy",
+            503,
+          );
+          excluded = true;
+          continue;
+        }
         out.push(...expandedBusy(data[0], zone, [a, b]));
       }
     }
+    if (exclude) check(excluded, "incomplete_busy", 503);
     return out;
   }
 }

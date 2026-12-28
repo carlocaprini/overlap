@@ -345,6 +345,13 @@ test("owner idle and absolute deadlines, verifier rotation and MCP expiry reject
     now - 60 * 86400000,
   );
   await db.exec("INSERT INTO holds VALUES('scheduled','link',?,30,0,0)", now);
+  for (const table of [
+    "focus_intents",
+    "focus_ops",
+    "focus_holds",
+    "focus_blocks",
+  ])
+    await db.exec("DROP TABLE " + table);
   await db.exec("DELETE FROM migrations WHERE version>=3");
   const replacement = randomBytes(18).toString("base64url");
   await mf.setOptions(options(verifier(replacement)));

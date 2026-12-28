@@ -1,6 +1,7 @@
 import { stopConfirmations } from "./confirmation-store";
 import {
   Apple,
+  ConditionalRejection,
   RejectedWrite,
   DestinationDenied,
   ProviderThrottle,
@@ -13,11 +14,25 @@ import {
   type Provider,
   type Source,
 } from "../providers/calendar";
+import {
+  GoogleFocus,
+  verifiesFocusEvent,
+  verifiesFocusTombstone,
+  type FocusEventIntent,
+} from "../providers/focus-google";
+import {
+  AppleFocus,
+  verifiesAppleFocus,
+  type AppleFocusIntent,
+  type AppleFocusObservation,
+} from "../providers/focus-apple";
+import type { FocusDriver, FocusIntent } from "./focus";
 import { z } from "zod";
 import { mailScopes, hasMailScopes } from "../providers/gmail";
 import type { Interval } from "../domain/availability";
 import {
   bounded,
+  canonical,
   check,
   digest,
   Fault,
@@ -38,6 +53,17 @@ export interface Settings {
   LOCAL_FIXTURES?: string;
   READINESS_TOKEN?: string;
 }
+const googleFocusIntent = (intent: FocusIntent): FocusEventIntent => ({
+  id: intent.event,
+  block: intent.block,
+  operation: intent.operation,
+  destination: intent.calendar,
+  start: intent.start,
+  duration: intent.duration,
+  title: intent.title,
+  objective: intent.objective,
+  etag: intent.etag,
+});
 interface Row {
   provider: "google" | "icloud";
   identity: string;
@@ -52,6 +78,8 @@ interface DirectorySource extends Source {
   available: boolean;
   writeDenied?: boolean;
   writeGeneration?: number;
+  focusWritable?: boolean;
+  focusGeneration?: number;
 }
 interface Credential {
   refresh?: string;
@@ -69,6 +97,7 @@ type Grant = {
 };
 export class Connections {
   refresh?: Promise<Google>;
+  private availabilityFailures = 0;
   // Reads can finish out of order. An earlier success cannot clear newer permission evidence.
   private observationOrder = 0;
   private sourceObservations = new Map<string, number>();
@@ -78,6 +107,10 @@ export class Connections {
     public env: Settings,
     private onUnavailable: (onlyDestination?: string) => void = () => {},
   ) {}
+  private unavailable(destination?: string) {
+    this.availabilityFailures++;
+    this.onUnavailable(destination);
+  }
   get synthetic() {
     return (
       this.env.LOCAL_FIXTURES === "true" &&
@@ -143,6 +176,8 @@ export class Connections {
       if (provider === "google" && !credential.write)
         check(
           !this.db.config().file.host.calendars.destination &&
+            this.db.config().file.host.focus.destination?.provider !==
+              "google" &&
             !this.requiresWriteGrant(),
           "destination_dependencies",
           409,
@@ -240,6 +275,120 @@ export class Connections {
       );
       this.directoryHealth(provider, directory, row.generation, generation);
       this.recordRevision(provider, "discover");
+    });
+  }
+  async authorizeIcloudFocus(
+    id: string,
+    revision: number,
+    request: string,
+    authorize: () => void,
+  ) {
+    const fingerprint = await digest(
+      canonical({ action: "authorize_icloud_focus", id, revision, request }),
+    );
+    const replay = () => {
+      const prior = this.db.one<{
+        actor: string;
+        fingerprint: string;
+        result: string;
+      }>("SELECT * FROM requests WHERE id=?", request);
+      if (!prior) return undefined;
+      check(
+        prior.actor === "owner" && prior.fingerprint === fingerprint,
+        "request_conflict",
+        409,
+      );
+      return JSON.parse(prior.result) as { revision: number };
+    };
+    authorize();
+    const previous = replay();
+    if (previous) return previous;
+    const config = this.db.config();
+    check(config.revision === revision, "stale_revision", 409);
+    check(
+      config.file.host.calendars.icloud.includes(id),
+      "focus_destination_not_selected",
+      409,
+    );
+    const row = this.row("icloud");
+    check(
+      row && typeof row.identity === "string" && row.identity.length > 0,
+      "focus_destination_unavailable",
+      409,
+    );
+    const source = (JSON.parse(row.sources) as DirectorySource[]).find(
+      (s) =>
+        s.id === id &&
+        s.available === true &&
+        typeof s.external === "string" &&
+        s.external.length > 0,
+    );
+    check(source, "focus_destination_unavailable", 409);
+    if (!this.synthetic) {
+      const credential = await this.credentials(row);
+      check(credential.password, "focus_destination_unavailable", 409);
+      const eligible = await this.withProvider(
+        "icloud",
+        () =>
+          new Apple(row.identity, credential.password!).focusEligible(
+            source.external,
+          ),
+        "directory",
+      );
+      check(eligible, "focus_destination_unavailable", 409);
+    }
+    return this.db.tx(() => {
+      authorize();
+      this.db.writable();
+      const duplicate = replay();
+      if (duplicate) return duplicate;
+      const current = this.row("icloud"),
+        currentConfig = this.db.config();
+      check(
+        currentConfig.revision === revision &&
+          current?.generation === row.generation &&
+          current.sources === row.sources &&
+          current.health === row.health &&
+          current.checked === row.checked,
+        "stale_revision",
+        409,
+      );
+      check(
+        currentConfig.file.host.calendars.icloud.includes(id),
+        "focus_destination_not_selected",
+        409,
+      );
+      const sources = JSON.parse(current.sources) as DirectorySource[];
+      const selected = sources.find(
+        (s) =>
+          s.id === id &&
+          s.available === true &&
+          typeof s.external === "string" &&
+          s.external.length > 0,
+      );
+      check(selected, "focus_destination_unavailable", 409);
+      selected.focusWritable = true;
+      selected.focusGeneration = current.generation;
+      this.db.run(
+        "UPDATE connections SET sources=? WHERE provider='icloud' AND generation=?",
+        JSON.stringify(sources),
+        current.generation,
+      );
+      this.db.run(
+        "INSERT INTO focus_authorizations VALUES('icloud',?,1) ON CONFLICT(provider) DO UPDATE SET generation=excluded.generation,enabled=1",
+        current.generation,
+      );
+      this.health("icloud", "verified");
+      this.recordRevision("icloud", "authorize_focus");
+      const result = { revision: this.db.config().revision };
+      this.db.run(
+        "INSERT INTO requests VALUES(?,?,?,?)",
+        request,
+        "owner",
+        fingerprint,
+        JSON.stringify(result),
+      );
+      return result;
     });
   }
   private recordRevision(
@@ -736,7 +885,7 @@ export class Connections {
   requiresWriteGrant() {
     return Boolean(
       this.db.one(
-        "SELECT 1 FROM bookings WHERE (state IN ('confirmed','pending') AND start+duration*60000>?) OR id IN(SELECT booking FROM ops WHERE phase NOT IN ('done','failed')) LIMIT 1",
+        "SELECT 1 FROM bookings WHERE (state IN ('confirmed','pending') AND start+duration*60000>?) OR id IN(SELECT booking FROM ops WHERE phase NOT IN ('done','failed')) UNION ALL SELECT 1 FROM focus_blocks b JOIN focus_holds h ON h.block=b.id WHERE b.provider='google' LIMIT 1",
         Date.now(),
       ),
     );
@@ -746,6 +895,15 @@ export class Connections {
       const { revision: rev, file } = this.db.config();
       check(rev === revision, "stale_revision", 409);
       check(provider === "google" || provider === "icloud", "invalid_provider");
+      check(
+        file.host.focus.destination?.provider !== provider &&
+          !this.db.one(
+            "SELECT 1 FROM focus_blocks b JOIN focus_holds h ON h.block=b.id WHERE b.provider=? LIMIT 1",
+            provider,
+          ),
+        "focus_destination_in_use",
+        409,
+      );
       check(
         !file.host.calendars[provider].length &&
           (provider !== "google" || !file.host.calendars.destination),
@@ -762,6 +920,8 @@ export class Connections {
       ) as DirectorySource[])
         this.sourceObservations.delete(source.id);
       this.db.run("DELETE FROM connections WHERE provider=?", provider);
+      if (provider === "icloud")
+        this.db.run("DELETE FROM focus_authorizations WHERE provider='icloud'");
       this.db.run("DELETE FROM connection_success WHERE provider=?", provider);
       if (provider === "google") this.db.pruneDestinations();
       this.recordRevision(provider, "disconnect");
@@ -786,10 +946,31 @@ export class Connections {
         ...r,
         nextRetry: this.retryAt(r.provider, r.generation) || null,
         sources: (JSON.parse(r.sources) as DirectorySource[]).map(
-          ({ id, label, owner, available, writeDenied }) => ({
+          ({
+            id,
+            label,
+            owner,
+            available,
+            writeDenied,
+            focusWritable,
+            focusGeneration,
+          }) => ({
             id,
             label,
             owner: owner && !writeDenied,
+            focusWritable:
+              r.health !== "verified" || available !== true
+                ? false
+                : r.provider === "google"
+                  ? owner && !writeDenied && available === true
+                  : focusWritable === true &&
+                    focusGeneration === r.generation &&
+                    Boolean(
+                      this.db.one(
+                        "SELECT 1 FROM focus_authorizations WHERE provider='icloud' AND enabled=1 AND generation=?",
+                        r.generation,
+                      ),
+                    ),
             available,
             health: writeDenied
               ? "permission_lost"
@@ -821,10 +1002,14 @@ export class Connections {
       this.sourceHealth(id, "permission_lost");
       if (this.db.config().file.host.calendars.destination === id)
         this.health("google", "permission_lost");
-      else this.onUnavailable(id);
+      else this.unavailable(id);
     }
   }
-  async provider(destination: string): Promise<Provider> {
+  async provider(
+    destination: string,
+    additionalDestinations: string[] = [],
+    exclude?: FocusIntent,
+  ): Promise<Provider> {
     if (this.synthetic) return this.mock();
     const generation = this.epoch("google");
     const google = await this.google();
@@ -847,18 +1032,22 @@ export class Connections {
             return result;
           } catch (e) {
             if (this.db.config().bookingRevision === bookingRevision) {
+              const failedDestination =
+                failures.size === 1 ? [...failures][0] : null;
               const historicalOnly =
                 provider === "google" &&
-                destination !== c.destination &&
-                failures.size === 1 &&
-                failures.has(destination) &&
-                (!c.google.includes(destination) ||
+                failedDestination !== null &&
+                failedDestination !== c.destination &&
+                [destination, ...additionalDestinations].includes(
+                  failedDestination,
+                ) &&
+                (!c.google.includes(failedDestination) ||
                   (e instanceof Fault &&
                     [
                       "destination_permission_lost",
                       "destination_not_owned",
                     ].includes(e.code)));
-              if (historicalOnly) this.onUnavailable(destination);
+              if (historicalOnly) this.unavailable(failedDestination!);
               else
                 this.health(
                   provider,
@@ -878,7 +1067,12 @@ export class Connections {
           }
         };
         const googleIds = [
-          ...new Set([...c.google, c.destination, destination]),
+          ...new Set([
+            ...c.google,
+            c.destination,
+            destination,
+            ...additionalDestinations,
+          ]),
         ];
         const source = (id: string, complete: boolean) => {
           if (!complete) failures.add(id);
@@ -893,7 +1087,11 @@ export class Connections {
           const directory: DirectorySource[] = JSON.parse(
             this.row("google")?.sources ?? "[]",
           );
-          for (const required of new Set([c.destination, destination])) {
+          for (const required of new Set([
+            c.destination,
+            destination,
+            ...additionalDestinations,
+          ])) {
             const entry = directory.find((s) => s.id === required);
             if (
               entry &&
@@ -935,15 +1133,34 @@ export class Connections {
           );
           const unseen = new Set(sources.values());
           try {
-            return await google.busy(
-              [...sources.keys()],
-              range,
-              (external, complete) => {
-                const id = sources.get(external)!;
-                unseen.delete(id);
-                source(id, complete);
-              },
+            const excluded =
+              exclude?.provider === "google" ? exclude : undefined;
+            const other = [...sources.keys()].filter(
+              (id) => !excluded || id !== excluded.calendar,
             );
+            const busy = other.length
+              ? await google.busy(other, range, (external, complete) => {
+                  const id = sources.get(external)!;
+                  unseen.delete(id);
+                  source(id, complete);
+                })
+              : [];
+            if (excluded) {
+              check(
+                sources.get(excluded.calendar) === excluded.source,
+                "focus_destination_unavailable",
+                409,
+              );
+              busy.push(
+                ...(await new GoogleFocus(google).busyExcluding(
+                  googleFocusIntent(excluded),
+                  range,
+                )),
+              );
+              unseen.delete(excluded.source);
+              source(excluded.source, true);
+            }
+            return busy;
           } catch (error) {
             for (const id of unseen) source(id, false);
             throw error;
@@ -962,6 +1179,13 @@ export class Connections {
                     [this.external("icloud", id)],
                     range,
                     file.host.profile.zone,
+                    exclude?.provider === "icloud" && exclude.source === id
+                      ? {
+                          calendar: exclude.calendar,
+                          resource: exclude.event,
+                          etag: exclude.etag,
+                        }
+                      : undefined,
                   )),
                 );
                 source(id, true);
@@ -1010,6 +1234,361 @@ export class Connections {
       },
     };
   }
+  private guestDestinations() {
+    return this.db
+      .rows<{ destination: string }>(
+        "SELECT DISTINCT b.destination FROM bookings b JOIN holds h ON h.booking=b.id WHERE h.start+h.duration*60000+h.after*60000>? OR EXISTS (SELECT 1 FROM ops o WHERE o.booking=b.id AND o.phase NOT IN ('done','failed')) ORDER BY b.destination",
+        Date.now(),
+      )
+      .map((row) => row.destination);
+  }
+  async focusBusy(range: Interval, exclude?: FocusIntent): Promise<Interval[]> {
+    const snapshot = this.db.config(),
+      calendars = snapshot.file.host.calendars;
+    const googleGeneration = this.epoch("google"),
+      icloudGeneration = this.epoch("icloud"),
+      failureGeneration = this.availabilityFailures,
+      historical = this.guestDestinations();
+    const intervals: Interval[] = [];
+    if (exclude) {
+      const target = this.db.focusDestination(snapshot.file, {
+        provider: exclude.provider,
+        id: exclude.source,
+      });
+      check(
+        target.account === exclude.account &&
+          target.calendar === exclude.calendar,
+        "focus_destination_unavailable",
+        409,
+      );
+    }
+    if (!this.synthetic && !calendars.destination)
+      check(historical.length === 0, "focus_destination_unavailable", 503);
+    if (this.synthetic) intervals.push(...(await this.mock().busy(range)));
+    // The existing guest coverage path checks selected sources as well as a
+    // particular guest destination. Include each still-protected historical
+    // destination so switching the current calendar cannot hide its events.
+    else if (calendars.destination) {
+      const destinations = [...new Set([calendars.destination, ...historical])];
+      check(destinations.length <= 24, "coverage_limit", 503);
+      intervals.push(
+        ...(await (
+          await this.provider(calendars.destination, destinations, exclude)
+        ).busy(range)),
+      );
+    } else {
+      if (calendars.google.length) {
+        const google = await this.google();
+        const ids = calendars.google
+          .filter(
+            (id) => !(exclude?.provider === "google" && exclude.source === id),
+          )
+          .map((id) => this.external("google", id));
+        intervals.push(
+          ...(await this.withProvider("google", async () => {
+            const busy = ids.length ? await google.busy(ids, range) : [];
+            if (exclude?.provider === "google")
+              busy.push(
+                ...(await new GoogleFocus(google).busyExcluding(
+                  googleFocusIntent(exclude),
+                  range,
+                )),
+              );
+            return busy;
+          })),
+        );
+      }
+      if (calendars.icloud.length) {
+        const row = this.row("icloud");
+        check(row, "provider_unavailable", 503);
+        const credential = await this.credentials(row);
+        check(credential.password, "provider_unavailable", 503);
+        const apple = new Apple(row.identity, credential.password);
+        for (const id of calendars.icloud)
+          intervals.push(
+            ...(await this.withProvider("icloud", () =>
+              apple.busy(
+                [this.external("icloud", id)],
+                range,
+                snapshot.file.host.profile.zone,
+                exclude?.provider === "icloud" && exclude.source === id
+                  ? {
+                      calendar: exclude.calendar,
+                      resource: exclude.event,
+                      etag: exclude.etag,
+                    }
+                  : undefined,
+              ),
+            )),
+          );
+      }
+    }
+    check(
+      this.db.config().bookingRevision === snapshot.bookingRevision &&
+        this.epoch("google") === googleGeneration &&
+        this.epoch("icloud") === icloudGeneration &&
+        this.availabilityFailures === failureGeneration &&
+        JSON.stringify(this.guestDestinations()) === JSON.stringify(historical),
+      "stale_revision",
+      409,
+    );
+    return intervals;
+  }
+  async verifyFocusCoverage(revision: number, authorize: () => void) {
+    const snapshot = this.db.config();
+    check(snapshot.revision === revision, "stale_revision", 409);
+    const observation = ++this.observationOrder;
+    const googleGeneration = this.epoch("google"),
+      icloudGeneration = this.epoch("icloud"),
+      failureGeneration = this.availabilityFailures,
+      historical = this.guestDestinations();
+    const now = Date.now();
+    await this.focusBusy([now, now + 60000]);
+    this.db.tx(() => {
+      authorize();
+      check(
+        this.db.config().revision === revision &&
+          this.epoch("google") === googleGeneration &&
+          this.epoch("icloud") === icloudGeneration &&
+          this.availabilityFailures === failureGeneration &&
+          JSON.stringify(this.guestDestinations()) ===
+            JSON.stringify(historical),
+        "stale_revision",
+        409,
+      );
+      if (
+        snapshot.file.host.calendars.google.length ||
+        snapshot.file.host.calendars.destination
+      )
+        this.health("google", "verified", observation);
+      if (snapshot.file.host.calendars.icloud.length)
+        this.health("icloud", "verified", observation);
+    });
+    return { verified: true };
+  }
+  async focusDriver(snapshot: FocusIntent): Promise<FocusDriver> {
+    const destination = { provider: snapshot.provider, id: snapshot.source };
+    const initial = this.db.focusDestination(
+      this.db.config().file,
+      destination,
+    );
+    check(
+      initial.account === snapshot.account &&
+        initial.calendar === snapshot.calendar,
+      "focus_destination_unavailable",
+      409,
+    );
+    const guard = () => {
+      const current = this.db.focusDestination(
+        this.db.config().file,
+        destination,
+      );
+      check(
+        current.account === snapshot.account &&
+          current.calendar === snapshot.calendar &&
+          current.generation === initial.generation,
+        "stale_grant",
+        409,
+      );
+    };
+    if (this.synthetic) return this.mockFocus(snapshot, guard);
+    const row = this.row(snapshot.provider);
+    check(
+      row &&
+        row.identity === snapshot.account &&
+        row.generation === initial.generation,
+      "focus_destination_unavailable",
+      409,
+    );
+    const credential = await this.credentials(row);
+    guard();
+    if (snapshot.provider === "google") {
+      check(credential.write === true, "focus_destination_unavailable", 409);
+      const google = await this.google();
+      check(
+        await google.owns(snapshot.calendar),
+        "focus_destination_unavailable",
+        409,
+      );
+      guard();
+      const adapter = new GoogleFocus(google);
+      const convert = googleFocusIntent;
+      return {
+        observe: async (intent) => {
+          guard();
+          const value = await this.withProvider("google", () =>
+            adapter.observe(convert(intent)),
+          );
+          guard();
+          return value
+            ? {
+                matches: verifiesFocusEvent(value, convert(intent)),
+                cancelled: value.cancelled,
+                tombstone: verifiesFocusTombstone(value, convert(intent)),
+                movedStart:
+                  Number.isSafeInteger(value.start) &&
+                  verifiesFocusEvent(value, {
+                    ...convert(intent),
+                    start: value.start,
+                  })
+                    ? value.start
+                    : undefined,
+                etag: value.etag,
+                raw: value,
+              }
+            : null;
+        },
+        write: async (kind, intent) => {
+          guard();
+          await this.withProvider(
+            "google",
+            () => adapter.write(kind, convert(intent)),
+            "mutation",
+          );
+          guard();
+        },
+      };
+    }
+    check(credential.password, "focus_destination_unavailable", 409);
+    const apple = new Apple(row.identity, credential.password);
+    check(
+      await this.withProvider(
+        "icloud",
+        () => apple.focusEligible(snapshot.calendar),
+        "directory",
+      ),
+      "focus_destination_unavailable",
+      409,
+    );
+    guard();
+    const adapter = new AppleFocus(apple);
+    const convert = (intent: FocusIntent): AppleFocusIntent => ({
+      resource: intent.event,
+      block: intent.block,
+      operation: intent.operation,
+      calendar: intent.calendar,
+      start: intent.start,
+      duration: intent.duration,
+      title: intent.title,
+      objective: intent.objective,
+      created: intent.created,
+      etag: intent.etag,
+    });
+    return {
+      observe: async (intent) => {
+        guard();
+        const value = await this.withProvider("icloud", () =>
+          adapter.observe(convert(intent)),
+        );
+        guard();
+        return value
+          ? {
+              matches: verifiesAppleFocus(value, convert(intent)),
+              cancelled: false,
+              movedStart:
+                Number.isSafeInteger(value.start) &&
+                verifiesAppleFocus(value, {
+                  ...convert(intent),
+                  start: value.start,
+                })
+                  ? value.start
+                  : undefined,
+              etag: value.etag,
+              raw: value,
+            }
+          : null;
+      },
+      write: async (kind, intent, previous) => {
+        guard();
+        await this.withProvider(
+          "icloud",
+          () =>
+            adapter.write(
+              kind,
+              convert(intent),
+              previous
+                ? {
+                    expected: convert(previous.intent),
+                    observation: previous.observation
+                      .raw as AppleFocusObservation,
+                  }
+                : undefined,
+            ),
+          "mutation",
+        );
+        guard();
+      },
+    };
+  }
+  private mockFocus(snapshot: FocusIntent, guard: () => void): FocusDriver {
+    this.db.run(
+      "CREATE TABLE IF NOT EXISTS fixture_focus_events(id TEXT PRIMARY KEY,body TEXT NOT NULL)",
+    );
+    const id = [
+      snapshot.provider,
+      snapshot.account,
+      snapshot.calendar,
+      snapshot.event,
+    ].join(":");
+    const read = () => {
+      const row = this.db.one<{ body: string }>(
+        "SELECT body FROM fixture_focus_events WHERE id=?",
+        id,
+      );
+      return row ? (JSON.parse(row.body) as FocusIntent) : null;
+    };
+    return {
+      observe: async (intent) => {
+        guard();
+        const value = read();
+        if (!value) return null;
+        const matches =
+          value.block === intent.block &&
+          value.operation === intent.operation &&
+          value.event === intent.event &&
+          value.start === intent.start &&
+          value.duration === intent.duration &&
+          value.title === intent.title &&
+          value.objective === intent.objective;
+        const identity =
+          value.block === intent.block &&
+          value.operation === intent.operation &&
+          value.event === intent.event &&
+          value.duration === intent.duration &&
+          value.title === intent.title &&
+          value.objective === intent.objective;
+        return {
+          matches,
+          cancelled: false,
+          movedStart: identity ? value.start : undefined,
+          etag: value.etag,
+          raw: value,
+        };
+      },
+      write: async (kind, intent, previous) => {
+        guard();
+        const old = read();
+        if (kind === "create") check(!old, "write_uncertain", 503);
+        else if (
+          !old ||
+          !previous ||
+          previous.observation.etag !== old.etag ||
+          old.block !== intent.block
+        )
+          throw new ConditionalRejection("prior_event_changed", 409);
+        if (kind === "cancel")
+          this.db.run("DELETE FROM fixture_focus_events WHERE id=?", id);
+        else {
+          const next = { ...intent, etag: '"' + crypto.randomUUID() + '"' };
+          this.db.run(
+            "INSERT OR REPLACE INTO fixture_focus_events VALUES(?,?)",
+            id,
+            JSON.stringify(next),
+          );
+        }
+      },
+    };
+  }
   sourceHealth(
     id: string,
     health: string,
@@ -1037,7 +1616,7 @@ export class Connections {
       (provider === "google" ||
         this.db.config().file.host.calendars.icloud.length)
     )
-      this.onUnavailable();
+      this.unavailable();
     const now = Date.now();
     this.db.run(
       "UPDATE connections SET health=?,checked=? WHERE provider=?",

@@ -1391,3 +1391,208 @@ test("public paths keep locale and metadata coherent and reject unknown routes",
     expect(response.headers()["x-robots-tag"]).toContain("noindex");
   }
 });
+
+test("owner focus scheduling retains a lost request across session expiry", async ({
+  page,
+  baseURL,
+}) => {
+  await page.goto("/admin");
+  await page
+    .getByLabel("Owner password")
+    .fill(process.env.OVERLAP_TEST_PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+  const state = async () =>
+    (await page.request.get("/api/v1/admin/state")).json();
+  let current = await state();
+  const post = async (path: string, data: unknown) => {
+    const response = await page.request.post("/api/v1/admin/" + path, {
+      data,
+      headers: { Origin: baseURL!, "X-CSRF": current.csrf },
+    });
+    expect(response.status(), await response.text()).toBe(200);
+    return response.json();
+  };
+  if (
+    !current.health.some(
+      (item: { provider: string }) => item.provider === "google",
+    )
+  ) {
+    await post("fixture", {});
+    current = await state();
+  }
+  const google = current.health.find(
+    (item: { provider: string }) => item.provider === "google",
+  );
+  const source = google.sources.find(
+    (item: { owner: boolean; available: boolean }) =>
+      item.owner && item.available,
+  );
+  const file = await (await page.request.get("/api/v1/admin/export")).json();
+  file.host.calendars.google = [source.id];
+  file.host.calendars.destination = source.id;
+  await post("config", { revision: current.revision, dry: false, file });
+  await page.reload();
+  await page.getByRole("button", { name: "Focus time", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Verify selected calendar coverage" })
+    .click();
+  await expect(
+    page.getByText(
+      "Selected calendar coverage verified. Choose an eligible destination.",
+    ),
+  ).toBeVisible();
+  current = await state();
+  const focusFile = await (
+    await page.request.get("/api/v1/admin/export")
+  ).json();
+  focusFile.host.focus = {
+    ...focusFile.host.focus,
+    enabled: true,
+    destination: { provider: "google", id: source.id },
+    weekly: Array.from({ length: 7 }, () => [[0, 1440]]),
+    dayCount: 3,
+  };
+  await post("config", {
+    revision: current.revision,
+    dry: false,
+    file: focusFile,
+  });
+  await page.reload();
+  await page.getByRole("button", { name: "Focus time", exact: true }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+  await page.getByLabel("Date", { exact: true }).focus();
+  await expect(page.getByLabel("Date", { exact: true })).toBeFocused();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  expect(
+    (await new AxeBuilder({ page }).analyze()).violations.map(
+      (violation) => violation.id,
+    ),
+  ).toEqual([]);
+  const date = Temporal.Now.plainDateISO("UTC").add({ days: 1 }).toString();
+  await page.getByLabel("Date", { exact: true }).fill(date);
+  await page.getByRole("button", { name: "Check focus times" }).focus();
+  await page.keyboard.press("Enter");
+  await page.locator('input[name="focus-start"]').first().check();
+  await page.getByLabel("Duration").selectOption("45");
+  await expect(page.locator('input[name="focus-start"]')).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Create focus block" }),
+  ).toBeDisabled();
+  await page.getByRole("button", { name: "Check focus times" }).click();
+  await page.locator('input[name="focus-start"]').first().check();
+  let originalRequest = "";
+  await page.route(
+    "**/admin/tools/create_focus_block",
+    async (route) => {
+      originalRequest = route.request().postDataJSON().request;
+      const response = await route.fetch();
+      expect(response.ok()).toBeTruthy();
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await page.getByRole("button", { name: "Create focus block" }).click();
+  await expect(
+    page.getByRole("button", { name: "Retry the same request" }),
+  ).toBeVisible();
+  await page.route(
+    "**/admin/tools/create_focus_block",
+    (route) => route.fulfill({ status: 401, json: { error: "unauthorized" } }),
+    { times: 1 },
+  );
+  await page.getByRole("button", { name: "Retry the same request" }).click();
+  await page
+    .getByLabel("Owner password")
+    .fill(process.env.OVERLAP_TEST_PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Focus time", exact: true }),
+  ).toBeVisible();
+  let replayRequest = "";
+  await page.route(
+    "**/admin/tools/create_focus_block",
+    async (route) => {
+      replayRequest = route.request().postDataJSON().request;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await page.getByRole("button", { name: "Retry the same request" }).click();
+  await expect(page.getByText("Focus block: confirmed.")).toBeVisible();
+  expect(replayRequest).toBe(originalRequest);
+  current = await state();
+  const blocks = await post("tools/list_focus_blocks", {
+    limit: 50,
+    offset: 0,
+  });
+  expect(
+    blocks.items.filter(
+      (item: { operationId: string }) => item.operationId === originalRequest,
+    ),
+  ).toHaveLength(1);
+
+  // A response lost before admission must be clearable after a definitive
+  // stale-revision replay; no new UUID is issued while the result is unknown.
+  await page.getByRole("button", { name: "Check focus times" }).click();
+  await page.locator('input[name="focus-start"]').first().check();
+  await page.route(
+    "**/admin/tools/create_focus_block",
+    (route) => route.abort(),
+    { times: 1 },
+  );
+  await page.getByRole("button", { name: "Create focus block" }).click();
+  await expect(
+    page.getByRole("button", { name: "Retry the same request" }),
+  ).toBeVisible();
+  current = await state();
+  const revised = await (await page.request.get("/api/v1/admin/export")).json();
+  revised.host.focus.dayCount = 4;
+  await post("config", {
+    revision: current.revision,
+    dry: false,
+    file: revised,
+  });
+  await page.getByRole("button", { name: "Retry the same request" }).click();
+  await expect(
+    page.getByRole("button", { name: "Retry the same request" }),
+  ).toHaveCount(0);
+  await expect(page.getByText(/focus request was rejected/i)).toBeVisible();
+
+  // Simulate an external calendar edit through the local fixture only, then
+  // reconcile the recorded block through the same owner controls and routes.
+  current = await state();
+  const movedStart =
+    blocks.items.find(
+      (item: { operationId: string }) => item.operationId === originalRequest,
+    ).start +
+    60 * 60000;
+  const blockId = blocks.items.find(
+    (item: { operationId: string }) => item.operationId === originalRequest,
+  ).id;
+  await post("fixture/focus-move", { id: blockId, start: movedStart });
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Focus time", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Refresh blocks" }).click();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Cancel block" }).first().click();
+  await expect(
+    page.getByText(/needs review before its reserved time/),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Inspect external move" }).click();
+  const accept = page.getByRole("button", { name: /Accept move to/ });
+  await expect(accept).toBeVisible();
+  page.once("dialog", (dialog) => dialog.accept());
+  await accept.click();
+  await expect(page.getByText("Focus block: confirmed.")).toBeVisible();
+  current = await state();
+  const inspected = await post("tools/get_focus_block", { id: blockId });
+  expect(inspected.block.start).toBe(movedStart);
+});

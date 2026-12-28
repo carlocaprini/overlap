@@ -2,6 +2,7 @@ import { stopConfirmations } from "./confirmation-store";
 import { generatedMeeting } from "../domain/meeting";
 import {
   emptyConfig,
+  defaultFocusPolicy,
   fileSchema,
   localDate,
   type Config,
@@ -40,6 +41,26 @@ export class Store {
   migrate() {
     this.tx(() => {
       this.migrateLedger();
+      this.migrateFocusLedger();
+      this.run(
+        "CREATE TABLE IF NOT EXISTS focus_authorizations(provider TEXT PRIMARY KEY CHECK(provider='icloud'),generation INTEGER NOT NULL,enabled INTEGER NOT NULL CHECK(enabled IN (0,1))) STRICT",
+      );
+      this.run(
+        "CREATE TABLE IF NOT EXISTS focus_revision(singleton INTEGER PRIMARY KEY CHECK(singleton=1),revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 9007199254740991)) STRICT",
+      );
+      this.run("INSERT OR IGNORE INTO focus_revision VALUES(1,1)");
+      this.installFocusRevisionTriggers();
+      const currentConfig = this.one<{ body: string }>(
+        "SELECT body FROM config WHERE singleton=1",
+      );
+      if (currentConfig) {
+        const parsed = JSON.parse(currentConfig.body);
+        if (parsed.schemaVersion === 1)
+          this.run(
+            "UPDATE config SET body=? WHERE singleton=1",
+            JSON.stringify(fileSchema.parse(parsed)),
+          );
+      }
       for (const prefix of ["", "incoming_"]) {
         for (const [table, column, definition] of [
           ["bookings", "stat_owner", "INTEGER NOT NULL DEFAULT 0"],
@@ -122,6 +143,45 @@ export class Store {
             ),
           );
         }
+        for (const table of [
+          "focus_blocks",
+          "focus_holds",
+          "focus_ops",
+          "focus_intents",
+        ]) {
+          if (
+            this.one(
+              "SELECT 1 FROM sqlite_master WHERE name=?",
+              "incoming_" + table,
+            )
+          )
+            continue;
+          const definition = this.one<{ sql: string }>(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
+            table,
+          )!.sql;
+          this.run(
+            definition
+              .replace(
+                /^CREATE TABLE "?\w+"?/i,
+                "CREATE TABLE incoming_" + table,
+              )
+              .replace(
+                /REFERENCES (focus_blocks|focus_ops)/gi,
+                "REFERENCES incoming_$1",
+              ),
+          );
+          for (const index of this.rows<{ sql: string }>(
+            "SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL",
+            table,
+          ))
+            this.run(
+              index.sql.replace(
+                /INDEX (\w+) ON (\w+)/i,
+                "INDEX incoming_$1 ON incoming_$2",
+              ),
+            );
+        }
       }
       if (
         !this.one("SELECT 1 FROM pragma_table_info('audit') WHERE name='error'")
@@ -151,7 +211,11 @@ export class Store {
       "SELECT max(version) v FROM migrations",
     )?.v;
     check(
-      !version || version === 1 || version === 2 || version === 3,
+      !version ||
+        version === 1 ||
+        version === 2 ||
+        version === 3 ||
+        version === 4,
       "unsupported_schema",
       503,
     );
@@ -196,7 +260,7 @@ export class Store {
       this.run(
         "INSERT INTO connection_success SELECT provider,generation,checked FROM connections WHERE health='verified' AND checked IS NOT NULL ON CONFLICT(provider) DO UPDATE SET generation=excluded.generation,checked=excluded.checked WHERE excluded.generation<>connection_success.generation OR excluded.checked>connection_success.checked",
       );
-    if (version === 3) return;
+    if (version === 3 || version === 4) return;
     this.run(
       "CREATE TABLE IF NOT EXISTS destinations(id TEXT PRIMARY KEY,account TEXT NOT NULL,calendar TEXT NOT NULL)",
     );
@@ -260,6 +324,23 @@ export class Store {
         INSERT INTO migrations VALUES(1),(2),(3)`);
     this.run("INSERT INTO config VALUES(1,1,?)", JSON.stringify(emptyConfig()));
   }
+  private migrateFocusLedger() {
+    const version = this.one<{ version: number }>(
+      "SELECT max(version) AS version FROM migrations",
+    )?.version;
+    if (version === 4) return;
+    check(version === 3, "unsupported_schema", 503);
+    this
+      .run(`CREATE TABLE focus_blocks(id TEXT PRIMARY KEY,version INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','confirmed','cancelled','failed','needs_review')),start INTEGER NOT NULL,duration INTEGER NOT NULL CHECK(duration IN (30,45,60)),before INTEGER NOT NULL CHECK(before BETWEEN 0 AND 240),after INTEGER NOT NULL CHECK(after BETWEEN 0 AND 240),provider TEXT NOT NULL CHECK(provider IN ('google','icloud')),account TEXT NOT NULL,calendar TEXT NOT NULL,source TEXT NOT NULL,event TEXT NOT NULL,title TEXT,objective TEXT,etag TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,ended INTEGER,UNIQUE(provider,account,calendar,event)) STRICT;
+      CREATE TABLE focus_holds(block TEXT NOT NULL REFERENCES focus_blocks(id) DEFERRABLE INITIALLY DEFERRED,start INTEGER NOT NULL,duration INTEGER NOT NULL CHECK(duration IN (30,45,60)),before INTEGER NOT NULL CHECK(before BETWEEN 0 AND 240),after INTEGER NOT NULL CHECK(after BETWEEN 0 AND 240),PRIMARY KEY(block,start)) STRICT;
+      CREATE INDEX focus_holds_start ON focus_holds(start);
+      CREATE TABLE focus_ops(id TEXT PRIMARY KEY,block TEXT NOT NULL REFERENCES focus_blocks(id),kind TEXT NOT NULL CHECK(kind IN ('create','move','cancel')),actor TEXT NOT NULL,fingerprint TEXT NOT NULL,target INTEGER NOT NULL,revision INTEGER NOT NULL,phase TEXT NOT NULL CHECK(phase IN ('prepared','intent','review','done','failed')),attempt INTEGER NOT NULL DEFAULT 0,due INTEGER NOT NULL,fence INTEGER NOT NULL DEFAULT 0,dispatch_etag TEXT NOT NULL DEFAULT '',delete_ack INTEGER NOT NULL DEFAULT 0,error TEXT NOT NULL DEFAULT '') STRICT;
+      CREATE UNIQUE INDEX focus_ops_active ON focus_ops(block) WHERE phase NOT IN ('done','failed');
+      CREATE INDEX focus_ops_due ON focus_ops(phase,due);
+      CREATE TABLE focus_intents(digest TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,block TEXT NOT NULL REFERENCES focus_blocks(id),operation TEXT NOT NULL REFERENCES focus_ops(id),expires INTEGER) STRICT;
+      CREATE TABLE IF NOT EXISTS focus_authorizations(provider TEXT PRIMARY KEY CHECK(provider='icloud'),generation INTEGER NOT NULL,enabled INTEGER NOT NULL CHECK(enabled IN (0,1))) STRICT;
+      INSERT INTO migrations VALUES(4)`);
+  }
   private openMeasurement(
     link: string,
     zone: string,
@@ -318,6 +399,31 @@ export class Store {
       409,
     );
   }
+  focusRevision() {
+    return this.one<{ revision: number }>(
+      "SELECT revision FROM focus_revision WHERE singleton=1",
+    )!.revision;
+  }
+  installFocusRevisionTriggers() {
+    this.run("DROP TRIGGER IF EXISTS focus_revision_connections_update");
+    this.run(
+      "CREATE TRIGGER focus_revision_connections_update AFTER UPDATE ON connections WHEN OLD.identity IS NOT NEW.identity OR OLD.generation IS NOT NEW.generation OR OLD.sources IS NOT NEW.sources OR OLD.health IS NOT NEW.health BEGIN UPDATE focus_revision SET revision=revision+1 WHERE singleton=1; END",
+    );
+    for (const table of [
+      "config",
+      "holds",
+      "focus_holds",
+      "connections",
+      "connection_epochs",
+      "focus_authorizations",
+    ])
+      for (const action of ["INSERT", "UPDATE", "DELETE"]) {
+        if (table === "connections" && action === "UPDATE") continue;
+        this.run(
+          `CREATE TRIGGER IF NOT EXISTS focus_revision_${table}_${action.toLowerCase()} AFTER ${action} ON ${table} BEGIN UPDATE focus_revision SET revision=revision+1 WHERE singleton=1; END`,
+        );
+      }
+  }
   config() {
     const row = this.one<{
       revision: number;
@@ -326,7 +432,7 @@ export class Store {
     }>(
       "SELECT c.body,c.revision,coalesce(r.booking_revision,c.revision) bookingRevision FROM config c LEFT JOIN booking_revisions r ON r.singleton=c.singleton AND r.owner_revision=c.revision WHERE c.singleton=1",
     )!;
-    const file = JSON.parse(row.body) as Config;
+    const file = fileSchema.parse(JSON.parse(row.body));
     for (const link of file.links)
       link.config.meeting ??= { ...generatedMeeting };
     return {
@@ -380,8 +486,75 @@ export class Store {
     )
       this.audit(actor, action, "", "denied");
   }
-  save(
+  focusDestination(
     file: Config,
+    destination: NonNullable<Config["host"]["focus"]["destination"]>,
+  ) {
+    check(
+      file.host.calendars[destination.provider].includes(destination.id),
+      "focus_destination_not_selected",
+      409,
+    );
+    const { provider, id } = destination;
+    const connection = this.one<{
+      generation: number;
+      identity: string;
+      health: string;
+      sources: string;
+    }>(
+      "SELECT generation,identity,health,sources FROM connections WHERE provider=?",
+      provider,
+    );
+    const source = (
+      JSON.parse(connection?.sources ?? "[]") as {
+        id: string;
+        owner?: boolean;
+        available?: boolean;
+        external?: string;
+        writeDenied?: boolean;
+        focusWritable?: boolean;
+        focusGeneration?: number;
+      }[]
+    ).find((row) => row.id === id);
+    check(
+      connection &&
+        connection.health === "verified" &&
+        typeof connection.identity === "string" &&
+        connection.identity.length > 0 &&
+        source &&
+        source.available === true &&
+        typeof source.external === "string" &&
+        source.external.length > 0,
+      "focus_destination_unavailable",
+      409,
+    );
+    if (provider === "google")
+      check(
+        source.owner === true && !source.writeDenied,
+        "focus_destination_unavailable",
+        409,
+      );
+    else
+      check(
+        source.focusWritable === true &&
+          source.focusGeneration === connection.generation &&
+          this.one(
+            "SELECT 1 FROM focus_authorizations WHERE provider='icloud' AND enabled=1 AND generation=?",
+            connection.generation,
+          ),
+        "focus_destination_unavailable",
+        409,
+      );
+    return {
+      provider,
+      source: id,
+      account: connection.identity,
+      calendar: source.external,
+      generation: connection.generation,
+    };
+  }
+  save(
+    input: unknown,
     revision: number,
     actor: string,
     action: string,
@@ -389,10 +562,42 @@ export class Store {
     record?: { resource: string; correlation: string },
   ) {
     this.writable();
-    file = fileSchema.parse(file);
+    const raw = input as {
+      schemaVersion?: unknown;
+      host?: {
+        focus?: { destination?: { provider?: unknown; id?: unknown } | null };
+        calendars?: { google?: unknown; icloud?: unknown };
+      };
+    } | null;
+    const legacyInput = raw?.schemaVersion === 1;
+    const destination = raw?.host?.focus?.destination;
+    if (
+      raw?.schemaVersion === 2 &&
+      destination &&
+      (destination.provider === "google" ||
+        destination.provider === "icloud") &&
+      typeof destination.id === "string"
+    ) {
+      const selected = raw.host?.calendars?.[destination.provider];
+      if (Array.isArray(selected))
+        check(
+          selected.includes(destination.id),
+          "focus_destination_not_selected",
+          409,
+        );
+    }
+    const file = fileSchema.parse(input);
     return this.tx(() => {
       const previous = this.config();
       check(previous.revision === revision, "stale_revision", 409);
+      if (legacyInput)
+        check(
+          canonical(previous.file.host.focus) ===
+            canonical(defaultFocusPolicy()) &&
+            !this.one("SELECT 1 FROM focus_holds LIMIT 1"),
+          "unsupported_schema",
+          409,
+        );
       check(
         previous.file.links.every((l) => file.links.some((n) => n.id === l.id)),
         "disable_links_instead",
@@ -400,7 +605,9 @@ export class Store {
       if (file.host.profile.zone !== previous.file.host.profile.zone) {
         check(
           !this.one("SELECT 1 FROM holds LIMIT 1") &&
+            !this.one("SELECT 1 FROM focus_holds LIMIT 1") &&
             !previous.file.host.schedule.overrides.length &&
+            !previous.file.host.focus.overrides.length &&
             !previous.file.links.some(
               (l) => l.config.schedule.overrides.length,
             ),
@@ -409,6 +616,27 @@ export class Store {
         );
       }
       const c = file.host.calendars;
+      for (const required of this.rows<{
+        provider: "google" | "icloud";
+        source: string;
+      }>(
+        "SELECT DISTINCT b.provider,b.source FROM focus_blocks b JOIN focus_holds h ON h.block=b.id",
+      ))
+        check(
+          c[required.provider].includes(required.source),
+          "focus_destination_in_use",
+          409,
+        );
+      const focus = file.host.focus;
+      if (
+        focus.destination &&
+        (focus.enabled ||
+          canonical(focus.destination) !==
+            canonical(previous.file.host.focus.destination)) &&
+        canonical(focus) !== canonical(previous.file.host.focus)
+      ) {
+        this.focusDestination(file, focus.destination);
+      }
       for (const provider of ["google", "icloud"] as const) {
         const ids = [
           ...c[provider].filter(
@@ -457,6 +685,7 @@ export class Store {
           "paused",
           "schedule",
           "calendars",
+          "focus",
         ] as const)
           if (
             JSON.stringify(file.host[section]) !==

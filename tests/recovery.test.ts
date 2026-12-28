@@ -176,10 +176,16 @@ test("multipart encrypted archive restores a consistent ledger beyond 10,000 row
   db.run(
     "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10100) INSERT INTO requests SELECT 'r'||i,'actor','fp',json_object('text', printf('%0400d',i)) FROM n",
   );
-  const measuredAt=Date.now()-1000;
-  db.run("INSERT INTO stat_windows(link,start,zone,first_day,generation) VALUES('link',?,'UTC','2026-03-28',1)",measuredAt);
+  const measuredAt = Date.now() - 1000;
+  db.run(
+    "INSERT INTO stat_windows(link,start,zone,first_day,generation) VALUES('link',?,'UTC','2026-03-28',1)",
+    measuredAt,
+  );
   db.run("INSERT INTO stat_days VALUES('link','2026-03-28',2,1)");
-  db.run("INSERT INTO stat_visits VALUES('link','temporary',1,?)",Date.now()+86400000);
+  db.run(
+    "INSERT INTO stat_visits VALUES('link','temporary',1,?)",
+    Date.now() + 86400000,
+  );
   const dest = store();
   const writtenBefore = db.one<{ n: number }>("SELECT total_changes() n")!.n;
   const exported = await archivePart(db, key, "export-start", {}, ok);
@@ -212,9 +218,19 @@ test("multipart encrypted archive restores a consistent ledger beyond 10,000 row
     if (page === 0) await part("import-page", { page, envelope });
   }
   await part("import-end");
-  assert.deepEqual(Object.values(dest.one("SELECT visits,details FROM stat_days WHERE link='link'")!),[2,1]);
-  assert.ok(dest.one("SELECT 1 FROM stat_windows WHERE start=? AND end IS NOT NULL",measuredAt));
-  assert.equal(dest.rows("SELECT * FROM stat_visits").length,0);
+  assert.deepEqual(
+    Object.values(
+      dest.one("SELECT visits,details FROM stat_days WHERE link='link'")!,
+    ),
+    [2, 1],
+  );
+  assert.ok(
+    dest.one(
+      "SELECT 1 FROM stat_windows WHERE start=? AND end IS NOT NULL",
+      measuredAt,
+    ),
+  );
+  assert.equal(dest.rows("SELECT * FROM stat_visits").length, 0);
   assert.ok(dest.one("SELECT 1 FROM requests WHERE id='r1'"));
   assert.ok(
     !dest.one("SELECT 1 FROM requests WHERE id='after' OR result='changed'"),
@@ -369,7 +385,7 @@ test("restoring a prior snapshot unlinks guest replay data in both isolated form
     const exported = await backupOperation(copy, env, "/admin/backup", {}, ok);
     const decoded = await unseal<{
       snapshot: { ops: { actor: string; fingerprint: string }[] };
-    }>(env.CREDENTIAL_KEY, "overlap-backup-v1", exported.envelope!);
+    }>(env.CREDENTIAL_KEY, "overlap-backup-v2", exported.envelope!);
     assert.ok(
       decoded.snapshot.ops.every(
         (op) => op.actor === "guest" && op.fingerprint === "",
@@ -431,7 +447,7 @@ test("expired guest replay tombstones are unlinked; active sessions and unresolv
   const { unseal } = await import("../src/runtime/security");
   const archive = await unseal<{
     snapshot: { ops: { id: string; actor: string; fingerprint: string }[] };
-  }>(env.CREDENTIAL_KEY, "overlap-backup-v1", envelope);
+  }>(env.CREDENTIAL_KEY, "overlap-backup-v2", envelope);
   for (const row of [a, b]) {
     assert.equal(ledger.operation(row.operation)?.actor, "guest");
     assert.equal(ledger.operation(row.operation)?.fingerprint, "");
@@ -506,7 +522,7 @@ test("both archive formats retain a used destination without retaining an unrela
   };
   const plain = await unseal<{
     snapshot: { destinations: { calendar: string }[] };
-  }>(env.CREDENTIAL_KEY, "overlap-backup-v1", v1.envelope);
+  }>(env.CREDENTIAL_KEY, "overlap-backup-v2", v1.envelope);
   assert.deepEqual(
     plain.snapshot.destinations.map((x) => x.calendar),
     ["used-calendar"],
@@ -520,7 +536,7 @@ test("both archive formats retain a used destination without retaining an unrela
   )) as { manifest: string; pages: number };
   const manifest = await unseal<{ id: string }>(
     env.CREDENTIAL_KEY,
-    "archive-manifest-v2",
+    "archive-manifest-v3",
     start.manifest,
   );
   const references = [];
@@ -534,7 +550,7 @@ test("both archive formats retain a used destination without retaining an unrela
     )) as { envelope: string };
     const values = await unseal<{ body: string; category: string }[]>(
       env.CREDENTIAL_KEY,
-      "archive-v2:" + manifest.id + ":" + page,
+      "archive-v3:" + manifest.id + ":" + page,
       envelope,
     );
     references.push(

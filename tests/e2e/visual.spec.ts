@@ -108,22 +108,40 @@ test("weekly inheritance conversion saves independent copied and empty schedules
     return { id: `link-${index}`, key: `synthetic${index}`, config };
   });
   const state = {
-    host, links, health: [], csrf: "test", revision: 1,
+    host,
+    links,
+    health: [],
+    csrf: "test",
+    revision: 1,
     usage: { day: null, week: null },
-    agenda: { asOf: 1, until: 2, today: [], next: null, review: 0, firstReview: null },
-    upcoming: [], recoveryCount: 0, recovery: [],
+    agenda: {
+      asOf: 1,
+      until: 2,
+      today: [],
+      next: null,
+      review: 0,
+      firstReview: null,
+    },
+    upcoming: [],
+    recoveryCount: 0,
+    recovery: [],
   };
-  let saved: {
-    revision: number;
-    host: typeof host.schedule.weekly;
-    links: { id: string; weekly: typeof host.schedule.weekly | null }[];
-  } | undefined;
-  await page.route("**/api/v1/admin/state*", (route) => route.fulfill({ json: state }));
+  let saved:
+    | {
+        revision: number;
+        host: typeof host.schedule.weekly;
+        links: { id: string; weekly: typeof host.schedule.weekly | null }[];
+      }
+    | undefined;
+  await page.route("**/api/v1/admin/state*", (route) =>
+    route.fulfill({ json: state }),
+  );
   await page.route("**/api/v1/admin/weekly", async (route) => {
     saved = route.request().postDataJSON();
     state.host.schedule.weekly = saved!.host;
     for (const link of saved!.links) {
-      state.links.find((item) => item.id === link.id)!.config.schedule.weekly = link.weekly;
+      state.links.find((item) => item.id === link.id)!.config.schedule.weekly =
+        link.weekly;
     }
     state.revision++;
     await route.fulfill({ json: { revision: state.revision, changed: true } });
@@ -145,13 +163,24 @@ test("weekly inheritance conversion saves independent copied and empty schedules
   await dialog.getByRole("button", { name: "Start empty" }).click();
   await expect(page.getByLabel("Empty (enabled, custom hours)")).toBeVisible();
   await layer.selectOption({ label: "Host" });
-  await page.getByRole("button", { name: /Host 09:00–17:00, Monday/ }).first().click();
+  await page
+    .getByRole("button", { name: /Host 09:00–17:00, Monday/ })
+    .first()
+    .click();
   await page.getByLabel("Start time").fill("10:00");
   await page.getByRole("button", { name: "Update interval" }).click();
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect.poll(() => state.revision).toBe(2);
   expect(saved?.revision).toBe(1);
-  expect(saved?.host).toEqual([[[600, 1020]], [[600, 720]], [], [], [], [], []]);
+  expect(saved?.host).toEqual([
+    [[600, 1020]],
+    [[600, 720]],
+    [],
+    [],
+    [],
+    [],
+    [],
+  ]);
   expect(saved?.links).toEqual([
     { id: "link-0", weekly: [[[540, 1020]], [[600, 720]], [], [], [], [], []] },
     { id: "link-1", weekly: [[], [], [], [], [], [], []] },
@@ -523,7 +552,9 @@ test("weekly interval deletion announces the affected draft window", async ({
   await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
-  await expect(page.getByRole("button", { name: "Delete interval" })).toBeFocused();
+  await expect(
+    page.getByRole("button", { name: "Delete interval" }),
+  ).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByLabel("Start time")).toBeFocused();
   await expect(page.locator(".weekly-overview [role=status]")).toHaveText(
@@ -1399,7 +1430,10 @@ test.describe("guest-local dates and language preference", () => {
     await expect(page).toHaveURL(/\/$/);
     await expect(page.locator("html")).toHaveAttribute("lang", "en");
     await page.reload();
-    await page.locator(".home-hero").getByRole("link", { name: /Try the demo/ }).click();
+    await page
+      .locator(".home-hero")
+      .getByRole("link", { name: /Try the demo/ })
+      .click();
     await expect(
       page.getByRole("button", { name: /Pick earliest time/ }),
     ).toBeVisible();
@@ -2448,7 +2482,9 @@ test("localized homepage referral links match in server and hydrated HTML", asyn
       const document = new DOMParser().parseFromString(source, "text/html");
       return [
         document.querySelector("#business a")?.getAttribute("href"),
-        document.querySelector(".home-footer a[href^='https://carlocaprini.com/']")?.getAttribute("href"),
+        document
+          .querySelector(".home-footer a[href^='https://carlocaprini.com/']")
+          ?.getAttribute("href"),
       ];
     }, html);
     expect(serverLinks).toEqual(links[lang]);
@@ -2498,10 +2534,17 @@ test("homepage navigation, preferences and static content work across viewports"
       ),
     ).toBe(true);
     await expect(page.locator(".home-hero img")).toBeVisible();
-    expect(await page.locator(".home-hero img").evaluate((image) => {
-      const bounds = image.getBoundingClientRect();
-      return bounds.width > 0 && bounds.height > 0 && bounds.left >= 0 && bounds.right <= innerWidth;
-    })).toBe(true);
+    expect(
+      await page.locator(".home-hero img").evaluate((image) => {
+        const bounds = image.getBoundingClientRect();
+        return (
+          bounds.width > 0 &&
+          bounds.height > 0 &&
+          bounds.left >= 0 &&
+          bounds.right <= innerWidth
+        );
+      }),
+    ).toBe(true);
   }
   await expect(
     page.getByRole("banner").getByRole("link", { name: "GitHub", exact: true }),
@@ -2514,7 +2557,10 @@ test("homepage navigation, preferences and static content work across viewports"
   ).toBeInViewport();
   await expect(
     footer.getByRole("link", { name: "Carlo Caprini" }),
-  ).toHaveAttribute("href", "https://carlocaprini.com/?utm_source=overlap&utm_medium=referral&utm_campaign=public_pages&utm_content=home_it_creator");
+  ).toHaveAttribute(
+    "href",
+    "https://carlocaprini.com/?utm_source=overlap&utm_medium=referral&utm_campaign=public_pages&utm_content=home_it_creator",
+  );
   await footer.getByRole("combobox", { name: "Tema" }).selectOption("dark");
   await expect(page.locator("html")).toHaveAttribute("data-mode", "dark");
   await footer.getByRole("combobox", { name: "Lingua" }).selectOption("en");
@@ -2524,7 +2570,7 @@ test("homepage navigation, preferences and static content work across viewports"
   await expect(
     page.locator(".home-hero").getByRole("link", { name: "Try the demo" }),
   ).toHaveAttribute("href", "/demo/");
-  await expect(page).toHaveTitle("Overlap | Open-source self-hosted scheduling with Google & iCloud");
+  await expect(page).toHaveTitle("Overlap — booking links and focus time");
   await expect(
     page.getByRole("link", { name: "Read the installation guide" }),
   ).toHaveAttribute("href", "/guides/install/");
@@ -2560,9 +2606,15 @@ test("homepage navigation, preferences and static content work across viewports"
   await expect(
     page.getByRole("heading", { name: "Manual installation" }),
   ).toBeVisible();
-  await page.getByRole("link", { name: "connect your agent and list your booking links" }).click();
+  await page
+    .getByRole("link", {
+      name: "connect your agent and list your booking links",
+    })
+    .click();
   await expect(page).toHaveURL(/\/guides\/mcp\/$/);
-  await expect(page.getByRole("heading", { name: "List your booking links" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "List your booking links" }),
+  ).toBeVisible();
   const privateShell = await page.request.get("/admin");
   expect(await privateShell.text()).not.toContain('class="home-footer"');
 });
@@ -2772,7 +2824,11 @@ test("homepage mobile navigation and demo work without animation", async ({
     const first = await phones.nth(0).boundingBox();
     const second = await phones.nth(1).boundingBox();
     expect(second!.y).toBeGreaterThan(first!.y + first!.height);
-    await expect(page.getByRole("link", { name: "Apri la consulenza a dimensione intera" })).toHaveAttribute("href", "/home-fixtures/consultation-it.png");
+    await expect(
+      page.getByRole("link", {
+        name: "Apri la consulenza a dimensione intera",
+      }),
+    ).toHaveAttribute("href", "/home-fixtures/consultation-it.png");
     await page.getByText("Menu", { exact: true }).focus();
     await page.keyboard.press("Enter");
     await page
@@ -3597,7 +3653,9 @@ test("weekly hours copy replaces selected draft days and supports cancellation",
   );
   await page.setViewportSize({ width: 320, height: 800 });
   await page.goto("/admin");
-  await page.getByRole("combobox", { name: "Control Center section" }).selectOption("Availability");
+  await page
+    .getByRole("combobox", { name: "Control Center section" })
+    .selectOption("Availability");
   const copy = page.getByRole("button", { name: "Copy hours for Monday" });
   await copy.focus();
   await page.keyboard.press("Enter");
@@ -3642,172 +3700,319 @@ test("weekly hours copy replaces selected draft days and supports cancellation",
     page.getByLabel("Window start, Tuesday, interval 2"),
   ).toHaveCount(0);
   await page.getByRole("button", { name: "Copy hours for Wednesday" }).click();
-  const closedDialog = page.getByRole("dialog", { name: "Copy hours from Wednesday" });
+  const closedDialog = page.getByRole("dialog", {
+    name: "Copy hours from Wednesday",
+  });
   await expect(closedDialog.getByText("Closed", { exact: true })).toBeVisible();
   await closedDialog.getByRole("button", { name: "All days" }).click();
-  await closedDialog.getByRole("button", { name: "Apply", exact: true }).click();
-  await expect(page.getByLabel("Window start, Monday, interval 1")).toHaveCount(0);
+  await closedDialog
+    .getByRole("button", { name: "Apply", exact: true })
+    .click();
+  await expect(page.getByLabel("Window start, Monday, interval 1")).toHaveCount(
+    0,
+  );
   await page.getByRole("button", { name: "Discard changes" }).click();
-  await expect(page.getByLabel("Window start, Monday, interval 1")).toHaveValue("09:00");
+  await expect(page.getByLabel("Window start, Monday, interval 1")).toHaveValue(
+    "09:00",
+  );
 });
 
-test("weekly copies persist through host and link editors", async ({ page }) => {
+test("weekly copies persist through host and link editors", async ({
+  page,
+}) => {
   const { host } = emptyConfig();
   host.schedule.weekly = [[[540, 720]], [], [], [], [], [], []];
   const config = defaultLink();
   config.text.en.title = "Example";
   let stale = false;
   const state = {
-    host, links: [{ id: "sample", key: "example", config }], health: [],
-    csrf: "test", usage: { day: null, week: null },
-    agenda: { asOf: 1, until: 2, today: [], next: null, review: 0, firstReview: null },
-    upcoming: [], recoveryCount: 0, recovery: [], revision: 1,
+    host,
+    links: [{ id: "sample", key: "example", config }],
+    health: [],
+    csrf: "test",
+    usage: { day: null, week: null },
+    agenda: {
+      asOf: 1,
+      until: 2,
+      today: [],
+      next: null,
+      review: 0,
+      firstReview: null,
+    },
+    upcoming: [],
+    recoveryCount: 0,
+    recovery: [],
+    revision: 1,
   };
-  await page.route("**/api/v1/admin/state*", route => route.fulfill({ json: state }));
-  await page.route("**/api/v1/admin/tools/update_availability_policy", async route => {
-    const body = route.request().postDataJSON();
-    expect(body.revision).toBe(state.revision);
-    if (stale) return route.fulfill({ status: 409, json: { error: "stale_revision" } });
-    state.host.schedule = body.schedule;
-    state.revision++;
-    await route.fulfill({json:{revision:state.revision}});
-  });
-  await page.route("**/api/v1/admin/tools/update_booking_link", async route => {
-    const body = route.request().postDataJSON();
-    expect(body.revision).toBe(state.revision);
-    state.links[0].config = body.patch;
-    state.revision++;
-    await route.fulfill({json:{revision:state.revision}});
-  });
+  await page.route("**/api/v1/admin/state*", (route) =>
+    route.fulfill({ json: state }),
+  );
+  await page.route(
+    "**/api/v1/admin/tools/update_availability_policy",
+    async (route) => {
+      const body = route.request().postDataJSON();
+      expect(body.revision).toBe(state.revision);
+      if (stale)
+        return route.fulfill({
+          status: 409,
+          json: { error: "stale_revision" },
+        });
+      state.host.schedule = body.schedule;
+      state.revision++;
+      await route.fulfill({ json: { revision: state.revision } });
+    },
+  );
+  await page.route(
+    "**/api/v1/admin/tools/update_booking_link",
+    async (route) => {
+      const body = route.request().postDataJSON();
+      expect(body.revision).toBe(state.revision);
+      state.links[0].config = body.patch;
+      state.revision++;
+      await route.fulfill({ json: { revision: state.revision } });
+    },
+  );
   await page.goto("/admin");
-  await page.getByRole("button",{name:"Availability",exact:true}).click();
-  await page.getByRole("button",{name:"Copy hours for Monday"}).click();
-  let dialog = page.getByRole("dialog",{name:"Copy hours from Monday"});
-  await dialog.getByLabel("Tuesday", {exact:false}).check();
-  await dialog.getByRole("button",{name:"Apply",exact:true}).click();
-  await expect(page.getByRole("status").filter({hasText:"Copied hours to Tuesday"})).toBeVisible();
-  await page.getByRole("button",{name:"Copy hours for Monday"}).click();
+  await page.getByRole("button", { name: "Availability", exact: true }).click();
+  await page.getByRole("button", { name: "Copy hours for Monday" }).click();
+  let dialog = page.getByRole("dialog", { name: "Copy hours from Monday" });
+  await dialog.getByLabel("Tuesday", { exact: false }).check();
+  await dialog.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Copied hours to Tuesday" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Copy hours for Monday" }).click();
   await expect(page.getByText("Copied hours to Tuesday.")).toHaveCount(0);
-  await dialog.getByLabel("Tuesday", {exact:false}).check();
-  await dialog.getByRole("button",{name:"Apply",exact:true}).click();
+  await dialog.getByLabel("Tuesday", { exact: false }).check();
+  await dialog.getByRole("button", { name: "Apply", exact: true }).click();
   await expect(page.getByText("Copied hours to Tuesday.")).toBeVisible();
-  await page.getByRole("button",{name:"Save availability"}).click();
-  await expect.poll(()=>state.revision).toBe(2);
+  await page.getByRole("button", { name: "Save availability" }).click();
+  await expect.poll(() => state.revision).toBe(2);
   await page.reload();
-  await page.getByRole("button",{name:"Availability",exact:true}).click();
-  await expect(page.getByLabel("Window start, Tuesday, interval 1")).toHaveValue("09:00");
+  await page.getByRole("button", { name: "Availability", exact: true }).click();
+  await expect(
+    page.getByLabel("Window start, Tuesday, interval 1"),
+  ).toHaveValue("09:00");
   stale = true;
-  await page.getByRole("button",{name:"Copy hours for Monday"}).click();
-  dialog = page.getByRole("dialog",{name:"Copy hours from Monday"});
-  await dialog.getByLabel("Wednesday", {exact:false}).check();
-  await dialog.getByRole("button",{name:"Apply",exact:true}).click();
-  await page.getByRole("button",{name:"Save availability"}).click();
-  await expect(page.getByText("stale revision", {exact:false})).toBeVisible();
-  await expect(page.getByLabel("Window start, Wednesday, interval 1")).toHaveValue("09:00");
-  await page.getByRole("button",{name:"Discard changes"}).click();
-  await page.getByRole("button",{name:"Links",exact:true}).click();
-  await page.getByRole("button",{name:"Edit",exact:true}).click();
-  await page.getByRole("button",{name:"Scheduling",exact:true}).click();
+  await page.getByRole("button", { name: "Copy hours for Monday" }).click();
+  dialog = page.getByRole("dialog", { name: "Copy hours from Monday" });
+  await dialog.getByLabel("Wednesday", { exact: false }).check();
+  await dialog.getByRole("button", { name: "Apply", exact: true }).click();
+  await page.getByRole("button", { name: "Save availability" }).click();
+  await expect(
+    page.getByText("stale revision", { exact: false }),
+  ).toBeVisible();
+  await expect(
+    page.getByLabel("Window start, Wednesday, interval 1"),
+  ).toHaveValue("09:00");
+  await page.getByRole("button", { name: "Discard changes" }).click();
+  await page.getByRole("button", { name: "Links", exact: true }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByRole("button", { name: "Scheduling", exact: true }).click();
   await expect(page.getByLabel("Inherit host hours")).toBeChecked();
-  await expect(page.getByRole("button",{name:"Copy hours for Monday"})).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Copy hours for Monday" }),
+  ).toHaveCount(0);
   await page.getByLabel("Inherit host hours").uncheck();
-  await page.getByRole("button",{name:"Add window for Monday"}).click();
-  await page.getByRole("button",{name:"Copy hours for Monday"}).click();
-  dialog = page.getByRole("dialog",{name:"Copy hours from Monday"});
-  await dialog.getByLabel("Friday", {exact:false}).check();
-  await dialog.getByRole("button",{name:"Apply",exact:true}).click();
-  await page.getByRole("button",{name:"Save invitation"}).click();
-  await expect.poll(()=>state.revision).toBe(3);
+  await page.getByRole("button", { name: "Add window for Monday" }).click();
+  await page.getByRole("button", { name: "Copy hours for Monday" }).click();
+  dialog = page.getByRole("dialog", { name: "Copy hours from Monday" });
+  await dialog.getByLabel("Friday", { exact: false }).check();
+  await dialog.getByRole("button", { name: "Apply", exact: true }).click();
+  await page.getByRole("button", { name: "Save invitation" }).click();
+  await expect.poll(() => state.revision).toBe(3);
   expect(state.host.schedule.weekly[4]).toEqual([]);
   await page.reload();
-  await page.getByRole("button",{name:"Links",exact:true}).click();
-  await page.getByRole("button",{name:"Edit",exact:true}).click();
-  await page.getByRole("button",{name:"Scheduling",exact:true}).click();
-  await expect(page.getByLabel("Window start, Friday, interval 1")).toHaveValue("09:00");
+  await page.getByRole("button", { name: "Links", exact: true }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByRole("button", { name: "Scheduling", exact: true }).click();
+  await expect(page.getByLabel("Window start, Friday, interval 1")).toHaveValue(
+    "09:00",
+  );
 });
 
-test("owner configures localized calendar event titles independently of invitation copy", async ({page}) => {
-  const {host}=emptyConfig();
-  const config=defaultLink();
-  const state={host,links:[{id:"sample",key:"example",config}],health:[],csrf:"test",usage:{day:null,week:null},agenda:{asOf:1,until:2,today:[],next:null,review:0,firstReview:null},upcoming:[],recoveryCount:0,recovery:[],revision:1};
-  await page.route("**/api/v1/admin/state*",route=>route.fulfill({json:state}));
-  await page.route("**/api/v1/admin/tools/update_booking_link",async route=>{
-    state.links[0].config=route.request().postDataJSON().patch;
-    state.revision++;
-    await route.fulfill({json:{revision:state.revision}});
-  });
+test("owner configures localized calendar event titles independently of invitation copy", async ({
+  page,
+}) => {
+  const { host } = emptyConfig();
+  const config = defaultLink();
+  const state = {
+    host,
+    links: [{ id: "sample", key: "example", config }],
+    health: [],
+    csrf: "test",
+    usage: { day: null, week: null },
+    agenda: {
+      asOf: 1,
+      until: 2,
+      today: [],
+      next: null,
+      review: 0,
+      firstReview: null,
+    },
+    upcoming: [],
+    recoveryCount: 0,
+    recovery: [],
+    revision: 1,
+  };
+  await page.route("**/api/v1/admin/state*", (route) =>
+    route.fulfill({ json: state }),
+  );
+  await page.route(
+    "**/api/v1/admin/tools/update_booking_link",
+    async (route) => {
+      state.links[0].config = route.request().postDataJSON().patch;
+      state.revision++;
+      await route.fulfill({ json: { revision: state.revision } });
+    },
+  );
   await page.goto("/admin");
-  await page.getByRole("button",{name:"Links",exact:true}).click();
-  await page.getByRole("button",{name:"Edit",exact:true}).click();
-  const title=page.getByLabel("Calendar event title");
+  await page.getByRole("button", { name: "Links", exact: true }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  const title = page.getByLabel("Calendar event title");
   await title.fill("Call {{guest.name}} with {{host.name}}");
-  await expect(page.getByText("Preview: Call Sample Guest with Sample Host")).toBeVisible();
+  await expect(
+    page.getByText("Preview: Call Sample Guest with Sample Host"),
+  ).toBeVisible();
   await page.getByLabel("Content language").selectOption("it");
-  await expect(page.getByText("Preview: Call Sample Guest with Sample Host")).toBeVisible();
+  await expect(
+    page.getByText("Preview: Call Sample Guest with Sample Host"),
+  ).toBeVisible();
   await title.fill("Incontro {{guest.name}}");
-  await page.getByRole("button",{name:"Save invitation"}).click();
-  await expect.poll(()=>state.revision).toBe(2);
-  expect(state.links[0].config.eventTitle).toEqual({en:"Call {{guest.name}} with {{host.name}}",it:"Incontro {{guest.name}}"});
+  await page.getByRole("button", { name: "Save invitation" }).click();
+  await expect.poll(() => state.revision).toBe(2);
+  expect(state.links[0].config.eventTitle).toEqual({
+    en: "Call {{guest.name}} with {{host.name}}",
+    it: "Incontro {{guest.name}}",
+  });
   expect(state.links[0].config.text.en.title).toBe("Meeting");
   await page.reload();
-  await page.getByRole("button",{name:"Links",exact:true}).click();
-  await page.getByRole("button",{name:"Edit",exact:true}).click();
-  await expect(page.getByLabel("Calendar event title")).toHaveValue("Call {{guest.name}} with {{host.name}}");
+  await page.getByRole("button", { name: "Links", exact: true }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(page.getByLabel("Calendar event title")).toHaveValue(
+    "Call {{guest.name}} with {{host.name}}",
+  );
   await page.getByLabel("Calendar event title").fill("Bad {{guest.email}}");
-  await page.getByRole("button",{name:"Save invitation"}).click();
-  await expect(page.getByRole("alert").filter({hasText:"Check the invitation settings"})).toContainText("Use only");
+  await page.getByRole("button", { name: "Save invitation" }).click();
+  await expect(
+    page
+      .getByRole("alert")
+      .filter({ hasText: "Check the invitation settings" }),
+  ).toContainText("Use only");
   expect(state.revision).toBe(2);
   await page.getByLabel("Calendar event title").fill("");
   await page.getByLabel("Content language").selectOption("it");
   await page.getByLabel("Calendar event title").fill("");
-  await page.getByRole("button",{name:"Save invitation"}).click();
-  await expect.poll(()=>state.revision).toBe(3);
-  expect(state.links[0].config.eventTitle).toEqual({en:"",it:""});
+  await page.getByRole("button", { name: "Save invitation" }).click();
+  await expect.poll(() => state.revision).toBe(3);
+  expect(state.links[0].config.eventTitle).toEqual({ en: "", it: "" });
 });
 
-test("installed release links and private notes follow the reported version", async ({page}) => {
+test("installed release links and private notes follow the reported version", async ({
+  page,
+}) => {
   let version: string | null = "0.4.0";
-  let artifact = {version:"0.4.0",excerpt:"A public improvement.",truncated:false};
-  await page.route("**/api/v1/version",route=>route.fulfill({json:{version,commit:"hidden",deployment:"hidden"}}));
-  await page.route("**/release-notes.json",route=>route.fulfill({json:artifact}));
+  let artifact = {
+    version: "0.4.0",
+    excerpt: "A public improvement.",
+    truncated: false,
+  };
+  await page.route("**/api/v1/version", (route) =>
+    route.fulfill({
+      json: { version, commit: "hidden", deployment: "hidden" },
+    }),
+  );
+  await page.route("**/release-notes.json", (route) =>
+    route.fulfill({ json: artifact }),
+  );
   await page.goto("/");
-  await expect(page.getByRole("link",{name:"v0.4.0"})).toHaveAttribute("href","https://github.com/carlocaprini/overlap/releases/tag/v0.4.0");
-  await expect(page.getByRole("link",{name:"Changelog",exact:true})).toBeVisible();
+  await expect(page.getByRole("link", { name: "v0.4.0" })).toHaveAttribute(
+    "href",
+    "https://github.com/carlocaprini/overlap/releases/tag/v0.4.0",
+  );
+  await expect(
+    page.getByRole("link", { name: "Changelog", exact: true }),
+  ).toBeVisible();
   await page.goto("/it/");
-  await expect(page.getByRole("link",{name:"Novità",exact:true})).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Novità", exact: true }),
+  ).toBeVisible();
   await page.goto("/guides/install/");
-  await expect(page.getByRole("link",{name:"v0.4.0"})).toBeVisible();
-  const {host}=emptyConfig();
-  const state={host,links:[],health:[],csrf:"test",usage:{day:null,week:null},agenda:{asOf:1,until:2,today:[],next:null,review:0,firstReview:null},upcoming:[],recoveryCount:0,recovery:[],revision:1};
-  await page.route("**/api/v1/admin/state*",route=>route.fulfill({json:state}));
+  await expect(page.getByRole("link", { name: "v0.4.0" })).toBeVisible();
+  const { host } = emptyConfig();
+  const state = {
+    host,
+    links: [],
+    health: [],
+    csrf: "test",
+    usage: { day: null, week: null },
+    agenda: {
+      asOf: 1,
+      until: 2,
+      today: [],
+      next: null,
+      review: 0,
+      firstReview: null,
+    },
+    upcoming: [],
+    recoveryCount: 0,
+    recovery: [],
+    revision: 1,
+  };
+  await page.route("**/api/v1/admin/state*", (route) =>
+    route.fulfill({ json: state }),
+  );
   await page.goto("/admin");
-  await expect(page.getByRole("heading",{name:"What's new in v0.4.0"})).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "What's new in v0.4.0" }),
+  ).toBeVisible();
   await expect(page.getByText("A public improvement.")).toBeVisible();
-  await page.setViewportSize({width:320,height:840});
+  await page.setViewportSize({ width: 320, height: 840 });
   for (const colorScheme of ["light", "dark"] as const) {
-    await page.emulateMedia({colorScheme, reducedMotion:"reduce"});
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
     await expect(page.locator(".release-notes")).toBeVisible();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
-    expect((await new AxeBuilder({page}).include(".release-notes").analyze()).violations).toEqual([]);
+    expect(
+      await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth <=
+          document.documentElement.clientWidth,
+      ),
+    ).toBe(true);
+    expect(
+      (await new AxeBuilder({ page }).include(".release-notes").analyze())
+        .violations,
+    ).toEqual([]);
   }
-  await page.getByRole("link",{name:"Read release notes"}).focus();
+  await page.getByRole("link", { name: "Read release notes" }).focus();
   await page.keyboard.press("Tab");
-  await expect(page.getByRole("button",{name:"Dismiss"})).toBeFocused();
+  await expect(page.getByRole("button", { name: "Dismiss" })).toBeFocused();
   await page.keyboard.press("Enter");
   await page.reload();
-  await expect(page.getByRole("heading",{name:"What's new in v0.4.0"})).toHaveCount(0);
-  version="0.5.0";
-  artifact={version:"0.4.0",excerpt:"Wrong release.",truncated:false};
+  await expect(
+    page.getByRole("heading", { name: "What's new in v0.4.0" }),
+  ).toHaveCount(0);
+  version = "0.5.0";
+  artifact = { version: "0.4.0", excerpt: "Wrong release.", truncated: false };
   await page.reload();
-  await expect(page.getByRole("link",{name:"v0.5.0"})).toBeVisible();
+  await expect(page.getByRole("link", { name: "v0.5.0" })).toBeVisible();
   await expect(page.getByText("Wrong release.")).toHaveCount(0);
-  artifact={version:"0.5.0",excerpt:"<script>unsafe</script> New release.",truncated:true};
+  artifact = {
+    version: "0.5.0",
+    excerpt: "<script>unsafe</script> New release.",
+    truncated: true,
+  };
   await page.reload();
-  await expect(page.getByRole("heading",{name:"What's new in v0.5.0"})).toBeVisible();
-  await expect(page.getByText("<script>unsafe</script> New release.…")).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "What's new in v0.5.0" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("<script>unsafe</script> New release.…"),
+  ).toBeVisible();
   await expect(page.locator(".release-notes script")).toHaveCount(0);
-  version="invalid";
+  version = "invalid";
   await page.goto("/");
-  await expect(page.getByRole("link",{name:/^v\d/})).toHaveCount(0);
-  await expect(page.getByRole("link",{name:"Changelog",exact:true})).toBeVisible();
+  await expect(page.getByRole("link", { name: /^v\d/ })).toHaveCount(0);
+  await expect(
+    page.getByRole("link", { name: "Changelog", exact: true }),
+  ).toBeVisible();
 });

@@ -186,6 +186,15 @@ export class Ledger {
       to + 9 * 86400000,
     );
   }
+  physicalHolds(from: number, to: number) {
+    const guest = this.holds(from, to);
+    const focus = this.db.rows<Hold>(
+      "SELECT 'focus:'||block AS booking,'' AS link,start,duration,before,after FROM focus_holds WHERE start BETWEEN ? AND ?",
+      from - 9 * 86400000,
+      to + 9 * 86400000,
+    );
+    return { guest, all: [...guest, ...focus] };
+  }
   async available(id: string, range: Interval, moving?: string) {
     this.db.writable();
     const { bookingRevision: revision, file } = this.db.config(),
@@ -233,7 +242,8 @@ export class Ledger {
       "stale_revision",
       409,
     );
-    const now = Date.now();
+    const now = Date.now(),
+      holds = this.physicalHolds(...range);
     return {
       revision,
       until: horizonEnd(now, file.host.profile.zone, link.horizon),
@@ -244,8 +254,10 @@ export class Ledger {
         now,
         range,
         busy,
-        this.holds(...range),
+        holds.all,
         moving,
+        undefined,
+        holds.guest,
       ),
     };
   }
@@ -278,6 +290,15 @@ export class Ledger {
         );
         return true;
       }
+      check(
+        !this.db.one(
+          "SELECT 1 FROM requests WHERE id=? UNION ALL SELECT 1 FROM focus_ops WHERE id=? LIMIT 1",
+          m.request,
+          m.request,
+        ),
+        "request_conflict",
+        409,
+      );
       const { revision, bookingRevision, file } = this.db.config(),
         l = file.links.find((l) => l.id === m.link);
       check(l, "unavailable", 404);
@@ -323,6 +344,7 @@ export class Ledger {
         check(file.host.calendars.destination, "unavailable", 503);
         check(m.start && m.start % MIN === 0, "invalid_start");
         target = m.start;
+        const holds = this.physicalHolds(target, target);
         check(
           slots(
             file.host,
@@ -331,8 +353,10 @@ export class Ledger {
             Date.now(),
             [target, target + 1],
             [],
-            this.holds(target, target),
+            holds.all,
             old?.id,
+            undefined,
+            holds.guest,
           ).includes(target),
           "slot_changed",
           409,

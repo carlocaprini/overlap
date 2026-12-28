@@ -217,7 +217,7 @@ test("publication probes the configured origin and rejects incomplete readiness"
         new Headers(init.headers).get("Authorization"),
         "Bearer sample",
       );
-      return Response.json({ ready, schema: 3 });
+      return Response.json({ ready, schema: 4 });
     }
     if (u.pathname === "/api/v1/admin/state")
       return new Response(null, { status: 401 });
@@ -439,7 +439,7 @@ test("publication resumes only the exact tested upload and refuses inherited rel
         const expected = new Headers(init?.headers).get("Authorization");
         if (!installedToken || expected !== "Bearer " + installedToken)
           return new Response(null, { status: 401 });
-        return Response.json({ ready, schema: 3 });
+        return Response.json({ ready, schema: 4 });
       }
       if (u.pathname === "/api/v1/admin/state")
         return new Response(null, { status: 401 });

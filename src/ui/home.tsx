@@ -103,8 +103,26 @@ export function HomePage({
               </h2>
               <p>
                 {t(
-                  "Create personalized booking links, check availability across Google and optional iCloud calendars, and manage scheduling from a single Control Center or through MCP.",
-                  "Crea link di prenotazione personalizzati, verifica la disponibilità su Google Calendar e iCloud (facoltativo) e gestisci le prenotazioni dal Control Center o tramite MCP.",
+                  "Share booking links and reserve private focus time from one self-hosted scheduler, directly or with an authorized agent.",
+                  "Condividi link di prenotazione e riserva tempo di concentrazione da un unico strumento self-hosted, direttamente o con un agente autorizzato.",
+                )}
+              </p>
+              <p>
+                {t(
+                  "Find a 45-minute focus slot this week.",
+                  "Trova uno spazio di 45 minuti per concentrarmi questa settimana.",
+                )}
+              </p>
+              <p>
+                {t(
+                  "Choose a time and confirm it with an agent you authorize. Focus time is optional and uses your configured calendars.",
+                  "Scegli un orario e confermalo con un agente autorizzato. Il tempo di concentrazione è facoltativo e usa i calendari che hai configurato.",
+                )}
+              </p>
+              <p>
+                {t(
+                  "iCloud focus writing is experimental and has not been verified with a real account.",
+                  "La scrittura del tempo di concentrazione su iCloud è sperimentale e non è stata verificata con un account reale.",
                 )}
               </p>
               <div className="home-actions">

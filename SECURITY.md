@@ -16,6 +16,10 @@ The management secret derives from a 256-bit operator key, per-booking random sa
 
 Provider credentials use AES-GCM with random IVs and context-bound authenticated data. Dynamic authorization changes fence new writes. Apple requests only follow allowlisted HTTPS CalDAV hosts and validate redirects and resource paths before using credentials. XML entity declarations, unknown recurrence, partial source responses and ambiguous writes fail closed.
 
+## Private focus time
+
+Focus time is opt-in. The owner chooses a write-eligible calendar already selected for conflict checks and grants separate MCP scopes. Focus records and optional objectives are private to authorized callers; no guest invitation, attendee, public link or guest notification is generated. The opaque intent key is stored as a digest, not event content or audit text. Calendar sharing rules still govern visibility of event details. Holds remain protected through uncertain writes and ambiguous provider responses. iCloud focus writing is experimental and has not been verified with a real account.
+
 ## Retention and key rotation
 
 Guest contact data defaults to 90 days after meeting end or verified cancellation. The owner can set 1–365 days and perform early redaction for a completed or cancelled booking without unresolved operations. The alarm processes bounded batches. Minimal booking, usage and operation tombstones preserve replay and capacity integrity. Audit history has separate 90-day retention. Treat opaque IDs and hashes as pseudonymous. Keep backups encrypted, access controlled and short-lived. Overlap redaction does not delete copies held by Google, guests or backup operators.

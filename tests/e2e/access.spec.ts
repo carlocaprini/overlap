@@ -49,6 +49,8 @@ test("owner bootstrap, CSRF, all independent token scopes, rotation and revocati
     "calendars:write": "update_calendar_selection",
     "settings:read": "get_host_settings",
     "settings:write": "update_host_settings",
+    "focus:read": "get_focus_block",
+    "focus:write": "create_focus_block",
   };
   for (const scope of scopes) {
     const res = await issue(scope);
@@ -73,13 +75,7 @@ test("owner bootstrap, CSRF, all independent token scopes, rotation and revocati
       "links:read": ["list_booking_links", true, false, true, false],
       "links:write": ["create_booking_link", false, false, false, false],
       "bookings:cancel": ["cancel_booking", false, true, false, true],
-      "integrations:read": [
-        "get_integration_health",
-        false,
-        true,
-        false,
-        true,
-      ],
+      "integrations:read": ["get_integration_health", false, true, false, true],
       "availability:read": ["get_availability", false, true, false, true],
     } as const;
     const expected = expectedHints[scope as keyof typeof expectedHints];

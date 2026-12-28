@@ -26,6 +26,7 @@ import {
 } from "./common";
 import { Links, type Saved, type Command } from "./links";
 import { HostAvailability } from "./policy";
+import { FocusTime } from "./focus";
 import { WeeklyWorkspace } from "./weekly-workspace";
 type Health = {
   provider: "google" | "icloud";
@@ -37,6 +38,7 @@ type Health = {
     id: string;
     label: string;
     owner: boolean;
+    focusWritable: boolean;
     available: boolean;
     health: string;
     checked: number | null;
@@ -52,6 +54,7 @@ export interface State {
   };
   quarantine: boolean;
   revision: number;
+  focusRevision: number;
   host: Host;
   links: Saved[];
   health: Health[];
@@ -128,7 +131,9 @@ export function Connections({
                 : "Disconnected"}
               {h?.lastSuccess != null &&
                 " · Last success " + new Date(h.lastSuccess).toLocaleString()}
-              {provider === "icloud" ? " · Optional, read only" : ""}
+              {provider === "icloud"
+                ? " · Optional; Focus writing requires authorization"
+                : ""}
             </p>
             {h?.health === "reauth_required" && (
               <p>Reconnect this account to renew calendar access.</p>
@@ -182,6 +187,29 @@ export function Connections({
             ))}
             {provider === "google" ? (
               <>
+                {selection.destination && (
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={selection.google.includes(selection.destination)}
+                      onChange={(e) =>
+                        set({
+                          ...selection,
+                          google: e.target.checked
+                            ? [...selection.google, selection.destination!]
+                            : selection.google.filter(
+                                (id) => id !== selection.destination,
+                              ),
+                        })
+                      }
+                    />{" "}
+                    Explicitly select the booking destination for Focus time
+                    <small>
+                      Guest bookings always consider their destination, even
+                      when this option is off.
+                    </small>
+                  </label>
+                )}
                 <Field label="Booking destination">
                   <select
                     value={selection.destination ?? ""}
@@ -673,6 +701,8 @@ const scopeDescriptions: Record<Scope, string> = {
   "calendars:write": "Change conflict calendars and the booking destination",
   "settings:read": "View host profile and retention settings",
   "settings:write": "Change host profile, language and retention",
+  "focus:read": "View private focus blocks and availability",
+  "focus:write": "Create, move or cancel managed focus blocks",
 };
 function Access({ state, post }: { state: State; post: Post }) {
   const [tokens, set] = useState<Token[]>([]),
@@ -1170,6 +1200,7 @@ function ConfigFiles({ state, post }: { state: State; post: Post }) {
 const tabs = [
   "Overview",
   "Links",
+  "Focus time",
   "Availability",
   "Weekly overview",
   "Bookings",
@@ -1681,6 +1712,9 @@ export function Admin() {
                 zone={state.host.profile.zone}
                 onDirtyChange={setDirtyLink}
               />
+            )}
+            {tab === "Focus time" && (
+              <FocusTime state={state} post={post} pending={pending} />
             )}
             {tab === "Availability" && schedule && (
               <>

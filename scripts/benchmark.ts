@@ -1,7 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { scryptSync } from "node:crypto";
 import { defaultLink, emptyConfig } from "../src/domain/config";
-import { slots } from "../src/domain/availability";
+import { focusSlots, slots } from "../src/domain/availability";
 import { card } from "../src/brand/card";
 import { expandedBusy } from "../src/providers/calendar";
 const host = emptyConfig().host,
@@ -34,6 +34,27 @@ measure(
   "seven-day page (slots)",
   () =>
     slots(host, l, "sample", from, [from, from + 7 * 86400000], [], []).length,
+);
+host.focus.enabled = true;
+host.focus.weekly = Array.from({ length: 7 }, () =>
+  Array.from(
+    { length: 8 },
+    (_, i) => [i * 180, i * 180 + 165] as [number, number],
+  ),
+);
+measure(
+  "eight-day focus page, eight daily windows (slots)",
+  () =>
+    focusSlots(
+      host.profile.zone,
+      host.focus,
+      30,
+      from,
+      [from, from + 8 * 86400000],
+      [],
+      [],
+      [],
+    ).length,
 );
 measure(
   "600x315 card (PNG bytes)",

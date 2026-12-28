@@ -11,7 +11,7 @@
   <p><a href="https://overlap.carlocaprini.com/">Homepage</a> · <a href="https://overlap.carlocaprini.com/demo/">Try the demo</a> · <a href="#features">Features</a> · <a href="#self-host-overlap">Self-host</a> · <a href="#documentation">Documentation</a></p>
 </div>
 
-Overlap lets you create booking links with their own availability and rules. Guests choose a time that works for them, without creating an account.
+Create booking links for guests and reserve private focus time from the Control Center or an authorized MCP client. Guests choose a time that works for them, without creating an account.
 
 ![An Overlap demo invitation showing a week of available times](tests/e2e/visual/guest-1280-en-light.png)
 
@@ -26,6 +26,7 @@ Scheduling a meeting should be simple for the guest and leave the host in contro
 - **Invitations.** Create independently enabled links with their own fixed duration, availability and presentation. Guest invitations support English and Italian. Generate a Google Meet link, use an existing HTTPS meeting URL or allow a guest to provide one.
 - **Availability.** Set weekly hours and date exceptions, minimum notice, booking horizon, start interval and buffers. An invitation can inherit or restrict your general hours. Set daily and weekly limits by meeting count or minutes.
 - **Calendars.** Connect one Google account and, optionally, one iCloud account for read-only availability. Choose which calendars to check for conflicts. New appointments go to one owned Google calendar.
+- **Focus time.** Opt in to a separate private focus schedule and choose an eligible calendar explicitly selected for conflict checks. Complete calendar coverage is required. Google and iCloud can be focus destinations; iCloud focus writing is experimental and has not been verified with a real account. Provider sharing settings still govern event details.
 - **Guest booking.** Guests see times in their chosen time zone, book without an account and can reschedule or cancel through their management link. A confirmed appointment can be downloaded as a calendar file.
 - **Confirmations.** Hosts can optionally send localized booking confirmations from a connected Gmail account, enabled in Notifications and per booking link. Calendar invitations continue independently. Gmail authorization and delivery have been tested with simulated providers; live account behavior has not yet been verified. See [setup](docs/install.md#optional-gmail-confirmations) and [templates](docs/configuration.md#booking-confirmation-email).
 - **Link statistics.** Review visits, visits reaching the details step, verified confirmations and cancellations. Statistics stay in the installation and are enabled by default for new and upgraded links. The owner can turn collection off per link. Visits are not unique people. Activity under a signed-in owner session is excluded, while activity without that session can count. See [booking link statistics](docs/statistics.md).
@@ -41,14 +42,16 @@ An invitation's hours can restrict the host's general availability. The times sh
 
 ## Examples
 
-| Invitation | Example settings | Purpose |
-| --- | --- | --- |
-| Intro call | 30 minutes on Tuesday and Thursday mornings, with 24 hours' notice | Reserve a limited window for first conversations |
-| Consultation | 60 minutes, a 15-minute buffer after each meeting, and at most three meetings per day | Leave time between longer appointments |
+| Invitation   | Example settings                                                                      | Purpose                                          |
+| ------------ | ------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| Intro call   | 30 minutes on Tuesday and Thursday mornings, with 24 hours' notice                    | Reserve a limited window for first conversations |
+| Consultation | 60 minutes, a 15-minute buffer after each meeting, and at most three meetings per day | Leave time between longer appointments           |
 
 These are examples you can configure, not preinstalled templates.
 
-With a compatible agent and the necessary permissions, you can ask:
+With a compatible agent and the necessary permissions, you can ask “Find a 45-minute focus slot this week,” choose a time and confirm it. Focus time is disabled until configured by the owner. See [configuration](docs/configuration.md#focus-time) and [MCP tools and permissions](docs/mcp.md).
+
+You can also ask:
 
 > Duplicate my consultation invitation, set it to 60 minutes and leave it disabled.
 
@@ -81,16 +84,16 @@ Read the [installation guide](docs/install.md) for provider setup and the [capac
 
 ## Documentation
 
-| Task | Guide |
-| --- | --- |
-| Install and configure providers | [Installation](docs/install.md) |
-| Configure invitations and availability | [Configuration and API](docs/configuration.md) |
-| Connect an agent | [MCP tools and permissions](docs/mcp.md) |
-| Understand link statistics | [Booking link statistics](docs/statistics.md) |
-| Back up or recover an installation | [Operations and recovery](docs/operations.md) |
-| Review security and privacy | [Security and privacy](SECURITY.md) |
-| Understand capacity assumptions | [Runtime limits and measurements](docs/limits.md) |
-| Review release procedures | [Release management](docs/release.md) |
+| Task                                   | Guide                                             |
+| -------------------------------------- | ------------------------------------------------- |
+| Install and configure providers        | [Installation](docs/install.md)                   |
+| Configure invitations and availability | [Configuration and API](docs/configuration.md)    |
+| Connect an agent                       | [MCP tools and permissions](docs/mcp.md)          |
+| Understand link statistics             | [Booking link statistics](docs/statistics.md)     |
+| Back up or recover an installation     | [Operations and recovery](docs/operations.md)     |
+| Review security and privacy            | [Security and privacy](SECURITY.md)               |
+| Understand capacity assumptions        | [Runtime limits and measurements](docs/limits.md) |
+| Review release procedures              | [Release management](docs/release.md)             |
 
 ## Contributing
 

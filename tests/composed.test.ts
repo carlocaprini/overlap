@@ -552,6 +552,19 @@ test("selected Google and Apple sources protect display and commit; historical d
   assert.equal(moved.error, "slot_changed");
   assert.equal(ledger.booking(b.id)?.start, start);
   assert.deepEqual(writes, ["insert"]);
+  // Focus coverage includes the protected old destination without degrading
+  // the current guest calendar when only the old source is unavailable.
+  missingOriginal = true;
+  await assert.rejects(
+    service.focusBusy([target, target + 60000]),
+    /incomplete_busy/,
+  );
+  assert.equal(service.row("google")?.health, "verified");
+  assert.deepEqual(
+    (await ledger.available(id, [target + 60000, target + 60001])).slots,
+    [],
+  );
+  missingOriginal = false;
   let enteredNew!: () => void, releaseNew!: () => void;
   const enteredGate = new Promise<void>((r) => (enteredNew = r)),
     doneGate = new Promise<void>((r) => (releaseNew = r));
