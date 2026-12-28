@@ -17,11 +17,13 @@ test("localized public demo works without API traffic and supports reduced motio
       calls.push(r.url());
   });
   await page.goto("/?lang=it");
-  await expect(page.getByRole("link", { name: /Prova la demo/ })).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Prova la demo", exact: true }),
+  ).toBeVisible();
   expect(
     (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
   ).toEqual([]);
-  await page.getByRole("link", { name: /Prova la demo/ }).click();
+  await page.getByRole("link", { name: "Prova la demo", exact: true }).click();
   const firstSlot = Number(
     await page.locator("[data-slot]").first().getAttribute("data-slot"),
   );

@@ -36,6 +36,7 @@ export function HomePage({
     <>
       <a href="#how-it-works">{t("How it works", "Come funziona")}</a>
       <a href="#availability">{t("Availability", "Disponibilità")}</a>
+      <a href="#focus-time">{t("Focus time", "Tempo di concentrazione")}</a>
       <a href="#business">{t("For businesses", "Per le aziende")}</a>
       <a href={repo}>GitHub</a>
       <a className="home-cta" href={demo}>
@@ -47,22 +48,22 @@ export function HomePage({
     [
       t("Connect calendars", "Collega i calendari"),
       t(
-        "Choose the Google and optional iCloud calendars Overlap checks for conflicts. New appointments go to your selected Google calendar.",
-        "Scegli i calendari Google e, se vuoi, iCloud che Overlap controlla per individuare gli impegni. I nuovi appuntamenti vengono aggiunti al calendario Google selezionato.",
+        "Select the Google and optional iCloud calendars Overlap checks for conflicts. Guest appointments go to your chosen Google calendar.",
+        "Seleziona i calendari Google e, se vuoi, iCloud che Overlap controlla per individuare gli impegni. Gli appuntamenti degli ospiti vengono aggiunti al calendario Google scelto.",
       ),
     ],
     [
       t("Set your rules", "Imposta le tue regole"),
       t(
-        "Define your hours, exceptions and limits, then tailor individual invitations.",
-        "Definisci orari, eccezioni e limiti, poi adatta i singoli inviti.",
+        "Set your hours and limits for guest bookings and, separately, focus time.",
+        "Imposta orari e limiti per le prenotazioni degli ospiti e, separatamente, per il tempo di concentrazione.",
       ),
     ],
     [
-      t("Share an invitation", "Condividi un invito"),
+      t("Share or focus", "Condividi o concentrati"),
       t(
-        "Send a link. Your guest chooses a suitable time and books without creating an account.",
-        "Invia un link. Chi lo riceve sceglie un orario e prenota senza creare un account.",
+        "Share an invitation with a guest, or reserve focus time yourself or with an authorized agent.",
+        "Condividi un invito con un ospite oppure riserva tempo di concentrazione direttamente o con un agente autorizzato.",
       ),
     ],
   ];
@@ -97,32 +98,14 @@ export function HomePage({
               </h1>
               <h2>
                 {t(
-                  "Share your availability, on your terms.",
-                  "Condividi la tua disponibilità, alle tue condizioni.",
+                  "Booking links for guests. Focus time with your agent.",
+                  "Link di prenotazione per gli ospiti. Tempo di concentrazione con il tuo agente.",
                 )}
               </h2>
               <p>
                 {t(
-                  "Share booking links and reserve private focus time from one self-hosted scheduler, directly or with an authorized agent.",
-                  "Condividi link di prenotazione e riserva tempo di concentrazione da un unico strumento self-hosted, direttamente o con un agente autorizzato.",
-                )}
-              </p>
-              <p>
-                {t(
-                  "Find a 45-minute focus slot this week.",
-                  "Trova uno spazio di 45 minuti per concentrarmi questa settimana.",
-                )}
-              </p>
-              <p>
-                {t(
-                  "Choose a time and confirm it with an agent you authorize. Focus time is optional and uses your configured calendars.",
-                  "Scegli un orario e confermalo con un agente autorizzato. Il tempo di concentrazione è facoltativo e usa i calendari che hai configurato.",
-                )}
-              </p>
-              <p>
-                {t(
-                  "iCloud focus writing is experimental and has not been verified with a real account.",
-                  "La scrittura del tempo di concentrazione su iCloud è sperimentale e non è stata verificata con un account reale.",
+                  "Share a booking link with guests, or use an authorized MCP agent to reserve private focus time for your work.",
+                  "Condividi un link di prenotazione con i tuoi ospiti oppure usa un agente MCP autorizzato per riservare tempo di concentrazione privato al tuo lavoro.",
                 )}
               </p>
               <div className="home-actions">
@@ -142,18 +125,12 @@ export function HomePage({
             </div>
             <figure className="home-figure">
               <img
-                src={`/home-fixtures/intro-${lang}.png`}
+                src={`/home-fixtures/consultation-${lang}.png`}
                 alt={t(
-                  "A simulated 30-minute invitation with available times in UTC.",
-                  "Un invito simulato di 30 minuti con orari disponibili in UTC.",
+                  "A consultation booking page showing 60-minute appointments and available times.",
+                  "Pagina di prenotazione per una consulenza di 60 minuti con gli orari disponibili.",
                 )}
               />
-              <figcaption>
-                {t(
-                  "Simulated data. The demo sends no emails and creates no calendar events.",
-                  "Dati simulati. La demo non invia email e non crea eventi nel calendario.",
-                )}
-              </figcaption>
             </figure>
           </section>
         </div>
@@ -174,73 +151,54 @@ export function HomePage({
             ))}
           </div>
         </section>
-        <section className="home-block home-wrap">
-          <h2>
-            {t(
-              "An invitation for every conversation",
-              "Un invito per ogni conversazione",
-            )}
-          </h2>
-          <p className="home-lede">
-            {t(
-              "Create booking links with different durations, availability and presentation.",
-              "Crea link di prenotazione con durate, disponibilità e presentazioni diverse.",
-            )}
-          </p>
-          <div className="home-examples">
-            <article>
-              <h3>{t("Intro call", "Prima conversazione")}</h3>
-              <figure className="home-figure">
-                <img
-                  src={`/home-fixtures/intro-${lang}.png`}
-                  alt={t(
-                    "Simulated intro call: five 30-minute starts on Tuesday in UTC.",
-                    "Prima conversazione simulata: cinque orari da 30 minuti di martedì in UTC.",
-                  )}
-                />
-                <figcaption>
-                  {t(
-                    "Synthetic example · Tuesday and Thursday, 10:00–12:30 · 24 hours’ notice",
-                    "Esempio simulato · martedì e giovedì, 10:00–12:30 · 24 ore di preavviso",
-                  )}
-                  {" · "}
-                  <a href={`/home-fixtures/intro-${lang}.png`}>
-                    {t(
-                      "View intro call at full size",
-                      "Apri la prima conversazione a dimensione intera",
-                    )}
-                  </a>
-                </figcaption>
-              </figure>
-            </article>
-            <article>
-              <h3>{t("Consultation", "Consulenza")}</h3>
-              <figure className="home-figure">
-                <img
-                  src={`/home-fixtures/consultation-${lang}.png`}
-                  alt={t(
-                    "Simulated consultation: eight available 60-minute starts on Tuesday in UTC.",
-                    "Consulenza simulata: otto orari disponibili da 60 minuti di martedì in UTC.",
-                  )}
-                />
-                <figcaption>
-                  {t(
-                    "Synthetic example · Tuesday and Thursday, 10:00–13:00 · 15-minute after-buffer · maximum three meetings a day",
-                    "Esempio simulato · martedì e giovedì, 10:00–13:00 · 15 minuti di pausa dopo · massimo tre incontri al giorno",
-                  )}
-                  {" · "}
-                  <a href={`/home-fixtures/consultation-${lang}.png`}>
-                    {t(
-                      "View consultation at full size",
-                      "Apri la consulenza a dimensione intera",
-                    )}
-                  </a>
-                </figcaption>
-              </figure>
-            </article>
+        <section id="focus-time" className="home-agent home-dark">
+          <div className="home-wrap home-split">
+            <div>
+              <h2>
+                {t(
+                  "Focus time, with your agent",
+                  "Tempo di concentrazione, con il tuo agente",
+                )}
+              </h2>
+              <p>
+                {t(
+                  "Tell an authorized MCP agent what you want to work on. It can find an available time and reserve a private block with a title and an optional objective.",
+                  "Di’ a un agente MCP autorizzato su cosa vuoi lavorare. Può trovare un orario disponibile e riservare un blocco privato con un titolo e un obiettivo facoltativo.",
+                )}
+              </p>
+              <p>
+                {t(
+                  "Overlap checks all calendars you explicitly selected for availability and existing reservations against your focus rules. The block goes to your chosen eligible Google or iCloud calendar, which must also be selected for availability; it does not create a guest link or send an invitation.",
+                  "Overlap verifica tutti i calendari che hai selezionato esplicitamente per la disponibilità e le prenotazioni esistenti rispetto alle tue regole di concentrazione. Il blocco viene aggiunto al calendario Google o iCloud idoneo che hai scelto, che deve essere selezionato anche per la disponibilità; non crea link per ospiti né invia inviti.",
+                )}
+              </p>
+              <p>
+                {t(
+                  "iCloud focus writing is experimental; compatibility with iCloud accounts is not yet verified.",
+                  "La scrittura del tempo di concentrazione su iCloud è sperimentale; la compatibilità con gli account iCloud non è ancora verificata.",
+                )}
+              </p>
+              <a href="/guides/mcp/" hrefLang="en">
+                {t("Read the MCP guide", "Leggi la guida MCP (in inglese)")}
+              </a>
+            </div>
+            <div className="home-dialogue">
+              <blockquote>
+                {t(
+                  "“Find 45 minutes this week; title: Prepare proposal; objective: outline the next steps.”",
+                  "«Trova 45 minuti questa settimana; titolo: Prepara la proposta; obiettivo: definire i prossimi passi.»",
+                )}
+              </blockquote>
+              <blockquote>
+                {t(
+                  "“I found a time that fits your focus rules and selected calendars. Shall I reserve it?”",
+                  "«Ho trovato un orario compatibile con le tue regole di concentrazione e i calendari selezionati. Vuoi che lo riservi?»",
+                )}
+              </blockquote>
+            </div>
           </div>
         </section>
-        <section id="availability" className="home-block home-wrap home-split">
+        <section id="availability" className="home-block home-wrap">
           <div>
             <h2>
               {t(
@@ -250,9 +208,18 @@ export function HomePage({
             </h2>
             <p>
               {t(
-                "Start with your general hours and tailor each invitation. Overlap checks your chosen calendars and shows times that fit your rules.",
-                "Parti dalla tua disponibilità generale e adatta ogni invito. Overlap controlla i calendari scelti e mostra gli orari compatibili con le tue regole.",
+                "Overlap checks every calendar you explicitly selected for availability, along with existing reservations. Guest invitations and focus time use separate rules while protecting the same time.",
+                "Overlap controlla tutti i calendari che hai selezionato esplicitamente per la disponibilità e le prenotazioni esistenti. Gli inviti per gli ospiti e il tempo di concentrazione seguono regole separate, proteggendo gli stessi orari.",
               )}
+            </p>
+            <p>
+              {t(
+                "If required calendar coverage is unavailable, Overlap cannot offer verified times.",
+                "Se la copertura dei calendari richiesti non è disponibile, Overlap non può proporre orari verificati.",
+              )}
+            </p>
+            <p>
+              {t("For guest bookings:", "Per le prenotazioni degli ospiti:")}
             </p>
             <ul className="home-features">
               <li>
@@ -287,28 +254,6 @@ export function HomePage({
               )}
             </p>
           </div>
-          <figure className="home-figure">
-            <img
-              src="/home-fixtures/availability.png"
-              alt={t(
-                "Synthetic Control Center host availability, weekly hours and booking limits.",
-                "Disponibilità generale sintetica nel Control Center: orari settimanali e limiti di prenotazione.",
-              )}
-            />
-            <figcaption>
-              {t(
-                "Synthetic Control Center example · interface in English",
-                "Esempio simulato del Control Center · interfaccia in inglese",
-              )}
-              {" · "}
-              <a href="/home-fixtures/availability.png">
-                {t(
-                  "View availability at full size",
-                  "Apri la disponibilità a dimensione intera",
-                )}
-              </a>
-            </figcaption>
-          </figure>
         </section>
         <section className="home-block home-wrap home-split">
           <div>
@@ -326,7 +271,7 @@ export function HomePage({
               )}
             </p>
             <a className="button primary" href={demo}>
-              {t("Try a simulated booking", "Prova una prenotazione simulata")}
+              {t("Try the booking demo", "Prova la demo di prenotazione")}
             </a>
           </div>
           <div className="home-phones">
@@ -334,26 +279,14 @@ export function HomePage({
               <img
                 src={`/home-fixtures/mobile-${lang}.png`}
                 alt={t(
-                  "Simulated mobile time selection.",
-                  "Scelta simulata dell’orario su cellulare.",
-                )}
-              />
-              <figcaption>
-                {t("Simulated time selection", "Scelta simulata dell’orario")}
-              </figcaption>
-            </figure>
-            <figure className="home-figure">
-              <img
-                src={`/home-fixtures/receipt-${lang}.png`}
-                alt={t(
-                  "Separate simulated confirmed booking with calendar download.",
-                  "Conferma simulata separata con download per il calendario.",
+                  "Guest booking page on a phone showing available times.",
+                  "Pagina di prenotazione su telefono con gli orari disponibili.",
                 )}
               />
               <figcaption>
                 {t(
-                  "Separate simulated confirmation",
-                  "Conferma simulata separata",
+                  "Choose a time on your phone.",
+                  "Scegli un orario dal telefono.",
                 )}
               </figcaption>
             </figure>
@@ -393,36 +326,6 @@ export function HomePage({
                 "Leggi la guida alle statistiche (in inglese)",
               )}
             </a>
-          </div>
-        </section>
-        <section className="home-agent home-dark">
-          <div className="home-wrap home-split">
-            <div>
-              <h2>{t("Work with your agent", "Lavora con il tuo agente")}</h2>
-              <p>
-                {t(
-                  "Use Overlap’s built-in MCP server to manage invitations and availability with an agent. Choose its permissions and revoke access when you need to.",
-                  "Usa il server MCP integrato per gestire inviti e disponibilità con un agente. Scegli i permessi e revoca l’accesso quando vuoi.",
-                )}
-              </p>
-              <a href="/guides/mcp/" hrefLang="en">
-                {t("Read the MCP guide", "Leggi la guida MCP (in inglese)")}
-              </a>
-            </div>
-            <div className="home-dialogue">
-              <blockquote>
-                {t(
-                  "“Duplicate my consultation invitation, set it to 60 minutes and leave it disabled.”",
-                  "«Duplica il mio invito per le consulenze, impostalo a 60 minuti e lascialo disattivato.»",
-                )}
-              </blockquote>
-              <blockquote>
-                {t(
-                  "“A disabled 60-minute copy is ready to review.”",
-                  "«La copia disattivata da 60 minuti è pronta da controllare.»",
-                )}
-              </blockquote>
-            </div>
           </div>
         </section>
         <section className="home-block home-wrap home-split">
