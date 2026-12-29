@@ -8,12 +8,14 @@ interface Appointment {
   duration: number;
   meet?: string;
   meeting?: MeetingView;
+  exportAllowed?: boolean;
   version: number;
   operation?: { phase: string; kind?: string };
 }
 
 export function canExport(appointment: Appointment) {
   return (
+    appointment.exportAllowed !== false &&
     appointment.state === "confirmed" &&
     (appointment.operation?.phase === "done" ||
       (appointment.operation?.phase === "failed" &&
@@ -71,7 +73,14 @@ export function calendarFile(
   ];
   const external =
     appointment.meeting?.method === "custom_url" && appointment.meeting.url;
-  if (external && validMeetingUrl(external))
+  if (appointment.meeting?.method === "in_person") {
+    const location = [appointment.meeting.venue, appointment.meeting.address]
+      .filter(Boolean)
+      .join("\n");
+    if (location) lines.push("LOCATION:" + escapeText(location));
+    if (appointment.meeting.instructions)
+      lines.push("DESCRIPTION:" + escapeText(appointment.meeting.instructions));
+  } else if (external && validMeetingUrl(external))
     lines.push(
       "URL:" + new URL(external).href,
       "LOCATION:" + escapeText(external),

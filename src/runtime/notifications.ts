@@ -156,6 +156,7 @@ export class Notifications {
         duration: b.duration,
         manage: this.ledger.origin + "/manage#" + secret,
         meet: meeting?.url,
+        meeting,
       });
       raw = mime(
         j.sender,

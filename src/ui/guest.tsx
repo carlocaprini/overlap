@@ -63,6 +63,7 @@ interface Receipt {
   duration: number;
   meet: string;
   meeting?: MeetingView;
+  exportAllowed?: boolean;
   conference?: string;
   management?: string;
   csrf: string;
@@ -184,7 +185,7 @@ function Challenge({
 }
 const sample = defaultLink();
 sample.enabled = true;
-sample.meeting.allowGuestOverride = true;
+sample.meeting = { method: "google_meet", allowGuestOverride: true };
 sample.notice = 30;
 sample.before = 10;
 sample.after = 10;
@@ -298,7 +299,9 @@ export function Guest({
     [checkingChange, setCheckingChange] = useState(false);
   const [override, setOverride] = useState(false),
     [meetingInput, setMeetingInput] = useState("");
-  const meetingPolicy = preview?.meeting ?? invite?.meeting;
+  const meetingPolicy = preview
+    ? publicMeeting(preview.meeting)
+    : invite?.meeting;
   const useOverride = Boolean(meetingPolicy?.allowGuestOverride && override);
   const guestForm = useRef<HTMLFormElement>(null);
   const fieldPrefix = useId();
@@ -1075,7 +1078,8 @@ export function Guest({
     await sendChange(change.input);
   }
   const selectedMethod = receipt
-    ? receipt.meeting?.method
+    ? (receipt.meeting?.method ??
+      (receipt.exportAllowed === undefined ? "google_meet" : undefined))
     : useOverride
       ? "custom_url"
       : meetingPolicy?.method;
@@ -1087,7 +1091,23 @@ export function Guest({
             "Meeting link provided by the host",
             "Link fornito dall’organizzatore",
           )
-      : "Google Meet";
+      : selectedMethod === "in_person"
+        ? t("In person", "Di persona")
+        : selectedMethod === "google_meet"
+          ? "Google Meet"
+          : "—";
+  const physical = receipt
+    ? !busy &&
+      !checkingChange &&
+      !pendingChange.current &&
+      receipt.operation?.phase === "done" &&
+      receipt.state === "confirmed" &&
+      receipt.meeting?.method === "in_person"
+      ? receipt.meeting
+      : undefined
+    : meetingPolicy?.method === "in_person"
+      ? meetingPolicy
+      : undefined;
   const meetingChoice = (
     <fieldset>
       <legend>{t("Meeting location", "Luogo dell’incontro")}</legend>
@@ -1179,7 +1199,7 @@ export function Guest({
                 source: "guest_override",
                 url: meetingInput.trim(),
               }
-            : undefined,
+            : { method: "google_meet", source: "host_default" },
         conference: useOverride ? "not_applicable" : undefined,
         csrf: "",
         revision: 1,
@@ -1607,6 +1627,36 @@ export function Guest({
               <dt>{t("Where", "Dove")}</dt>
               <dd>{meetingLabel}</dd>
             </div>
+            {physical?.venue && (
+              <div>
+                <dt>{t("Venue", "Luogo")}</dt>
+                <dd
+                  style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
+                >
+                  {physical.venue}
+                </dd>
+              </div>
+            )}
+            {physical?.address && (
+              <div>
+                <dt>{t("Address", "Indirizzo")}</dt>
+                <dd
+                  style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
+                >
+                  {physical.address}
+                </dd>
+              </div>
+            )}
+            {physical?.instructions && (
+              <div>
+                <dt>{t("Arrival instructions", "Indicazioni per l’arrivo")}</dt>
+                <dd
+                  style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
+                >
+                  {physical.instructions}
+                </dd>
+              </div>
+            )}
           </dl>
           {demo && <p className="small demo-notice">{demoNotice}</p>}
         </aside>
@@ -1779,7 +1829,7 @@ export function Guest({
                         )}
                       </p>
                     </>
-                  ) : receipt.meet ? (
+                  ) : selectedMethod !== "google_meet" ? null : receipt.meet ? (
                     <a className="button" rel="noreferrer" href={receipt.meet}>
                       {t("Join Google Meet", "Partecipa con Google Meet")}
                     </a>
@@ -1801,25 +1851,29 @@ export function Guest({
                             )}
                     </p>
                   )}
-                  {canExport(receipt) && !error && (
-                    <>
-                      <button
-                        disabled={busy}
-                        onClick={() => void act(() => exportFile(receipt))}
-                      >
-                        {t(
-                          "Add to calendar (.ics)",
-                          "Aggiungi al calendario (.ics)",
-                        )}
-                      </button>
-                      <p className="small">
-                        {t(
-                          "If you receive a Google Calendar invitation, accept it there. Importing this file too may add a duplicate.",
-                          "Se ricevi un invito Google Calendar, accettalo lì. Importare anche questo file potrebbe duplicare l’appuntamento.",
-                        )}
-                      </p>
-                    </>
-                  )}
+                  {canExport(receipt) &&
+                    !error &&
+                    !busy &&
+                    !checkingChange &&
+                    !pendingChange.current && (
+                      <>
+                        <button
+                          disabled={busy}
+                          onClick={() => void act(() => exportFile(receipt))}
+                        >
+                          {t(
+                            "Add to calendar (.ics)",
+                            "Aggiungi al calendario (.ics)",
+                          )}
+                        </button>
+                        <p className="small">
+                          {t(
+                            "If you receive a Google Calendar invitation, accept it there. Importing this file too may add a duplicate.",
+                            "Se ricevi un invito Google Calendar, accettalo lì. Importare anche questo file potrebbe duplicare l’appuntamento.",
+                          )}
+                        </p>
+                      </>
+                    )}
                   {receipt.management && !manage && (
                     <div className="actions">
                       <a

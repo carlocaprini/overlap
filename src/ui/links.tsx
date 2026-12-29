@@ -177,6 +177,9 @@ export function Links({
           revision: baseRevision,
           id: edit,
           patch: draft,
+          acknowledgeMeetingTransition:
+            JSON.parse(initialDraft.current).meeting?.method === "in_person" &&
+            draft.meeting.method !== "in_person",
         });
     } catch (error) {
       if (
@@ -412,17 +415,27 @@ export function Links({
                 <select
                   value={draft.meeting.method}
                   onChange={(e) => {
-                    const allowGuestOverride = draft.meeting.allowGuestOverride;
+                    const allowGuestOverride =
+                      draft.meeting.method === "in_person"
+                        ? false
+                        : draft.meeting.allowGuestOverride;
                     set({
                       ...draft,
                       meeting:
-                        e.target.value === "custom_url"
+                        e.target.value === "in_person"
                           ? {
-                              method: "custom_url",
-                              url: "",
-                              allowGuestOverride,
+                              method: "in_person",
+                              address: "",
+                              venue: undefined,
+                              instructions: undefined,
                             }
-                          : { method: "google_meet", allowGuestOverride },
+                          : e.target.value === "custom_url"
+                            ? {
+                                method: "custom_url",
+                                url: "",
+                                allowGuestOverride,
+                              }
+                            : { method: "google_meet", allowGuestOverride },
                     });
                   }}
                 >
@@ -430,6 +443,7 @@ export function Links({
                     Automatically generate Google Meet
                   </option>
                   <option value="custom_url">Custom meeting URL</option>
+                  <option value="in_person">In person</option>
                 </select>
               </Field>
               {draft.meeting.method === "custom_url" && (
@@ -443,7 +457,9 @@ export function Links({
                         ...draft,
                         meeting: {
                           method: "custom_url",
-                          allowGuestOverride: draft.meeting.allowGuestOverride,
+                          allowGuestOverride:
+                            draft.meeting.method === "custom_url" &&
+                            draft.meeting.allowGuestOverride,
                           url: e.target.value,
                         },
                       })
@@ -451,22 +467,77 @@ export function Links({
                   />
                 </Field>
               )}
-              <label>
-                <input
-                  type="checkbox"
-                  checked={draft.meeting.allowGuestOverride}
-                  onChange={(e) =>
-                    set({
-                      ...draft,
-                      meeting: {
-                        ...draft.meeting,
-                        allowGuestOverride: e.target.checked,
-                      },
-                    })
-                  }
-                />{" "}
-                Allow guests to provide their own meeting link
-              </label>
+              {draft.meeting.method === "in_person" && (
+                <>
+                  <p>
+                    The venue, address and arrival instructions are visible to
+                    anyone who opens this booking link. Do not include secrets
+                    or access codes.
+                  </p>
+                  <Field label="Venue">
+                    <input
+                      value={draft.meeting.venue ?? ""}
+                      onChange={(e) =>
+                        set({
+                          ...draft,
+                          meeting: {
+                            ...draft.meeting,
+                            venue: e.target.value,
+                          } as Link["meeting"],
+                        })
+                      }
+                    />
+                  </Field>
+                  <Field label="Address">
+                    <input
+                      required
+                      value={draft.meeting.address}
+                      onChange={(e) =>
+                        set({
+                          ...draft,
+                          meeting: {
+                            ...draft.meeting,
+                            address: e.target.value,
+                          } as Link["meeting"],
+                        })
+                      }
+                    />
+                  </Field>
+                  <Field label="Arrival instructions">
+                    <textarea
+                      value={draft.meeting.instructions ?? ""}
+                      onChange={(e) =>
+                        set({
+                          ...draft,
+                          meeting: {
+                            ...draft.meeting,
+                            instructions: e.target.value,
+                          } as Link["meeting"],
+                        })
+                      }
+                    />
+                  </Field>
+                </>
+              )}
+              {draft.meeting.method !== "in_person" && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={draft.meeting.allowGuestOverride}
+                    onChange={(e) => {
+                      if (draft.meeting.method === "in_person") return;
+                      set({
+                        ...draft,
+                        meeting: {
+                          ...draft.meeting,
+                          allowGuestOverride: e.target.checked,
+                        },
+                      });
+                    }}
+                  />{" "}
+                  Allow guests to provide their own meeting link
+                </label>
+              )}
               <button
                 type="button"
                 onClick={() =>

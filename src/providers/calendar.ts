@@ -60,6 +60,7 @@ export interface EventIntent {
   guest: Guest;
   title: string;
   externalUrl?: string;
+  physicalLocation?: string;
   description: string;
   etag: string;
 }
@@ -73,6 +74,7 @@ export interface Observation {
   etag: string;
   meet: string;
   location?: string;
+  description?: string;
   nativeConference?: boolean;
   conference?: "ready" | "pending" | "failed";
   cancelled: boolean;
@@ -277,6 +279,7 @@ export class Google {
       start?: { dateTime: string };
       end?: { dateTime: string };
       location?: string;
+      description?: string;
       hangoutLink?: string;
       attendees?: { email: string }[];
       conferenceData?: {
@@ -305,6 +308,7 @@ export class Google {
       email: e.attendees?.length === 1 ? e.attendees[0].email : "",
       cancelled: e.status === "cancelled",
       location: e.location,
+      description: e.description,
       nativeConference: Boolean(e.conferenceData || e.hangoutLink),
       meet: video?.uri ?? "",
       conference: video
@@ -315,7 +319,11 @@ export class Google {
     };
   }
   async write(kind: string, i: EventIntent) {
-    check(kind !== "repair" || !i.externalUrl, "repair_not_applicable", 409);
+    check(
+      kind !== "repair" || (!i.externalUrl && !i.physicalLocation),
+      "repair_not_applicable",
+      409,
+    );
     const time = {
       start: { dateTime: new Date(i.start).toISOString() },
       end: { dateTime: new Date(i.start + i.duration * 60000).toISOString() },
@@ -350,9 +358,11 @@ export class Google {
             guestsCanInviteOthers: false,
             ...time,
             ...marker,
-            ...(i.externalUrl
-              ? { location: i.externalUrl }
-              : { conferenceData }),
+            ...(i.physicalLocation
+              ? { location: i.physicalLocation }
+              : i.externalUrl
+                ? { location: i.externalUrl }
+                : { conferenceData }),
           }
         : kind === "move"
           ? { ...time, ...marker }

@@ -29,6 +29,41 @@ function deferred<T>() {
 const allow = () => {};
 const sender = "host@example.invalid";
 const guest = "guest@example.invalid";
+test("physical details remain plain text in both localized custom confirmations", () => {
+  for (const lang of ["en", "it"] as const) {
+    const message = renderEmail(
+      emailTemplate(
+        { enabled: true, body: { [lang]: "Custom message" } },
+        undefined,
+        lang,
+      ),
+      {
+        lang,
+        name: "Guest",
+        host: "Host",
+        title: "Meeting",
+        zone: "UTC",
+        start: Date.UTC(2030, 0, 1),
+        duration: 30,
+        manage: "https://example.invalid/manage#sample",
+        meeting: {
+          method: "in_person",
+          source: "host_default",
+          venue: "Example Hall",
+          address: "1 Example Street",
+          instructions: "Use <side> entrance\nRing once",
+        },
+      },
+    );
+    assert.match(message.text, /1 Example Street/);
+    assert.match(message.text, /Use <side> entrance\nRing once/);
+    assert.match(message.html, /&lt;side&gt;/);
+    assert.doesNotMatch(
+      message.text,
+      /meeting link is unavailable|link per l’incontro non è disponibile/,
+    );
+  }
+});
 const env = () => ({
   PUBLIC_ORIGIN: "https://booking.example.invalid",
   CAPABILITY_KEY: random(),

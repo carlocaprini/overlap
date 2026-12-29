@@ -266,8 +266,8 @@ export function HomePage({
             </p>
             <p>
               {t(
-                "Invitations are available in English and Italian. Depending on your settings, use Google Meet, an existing meeting link or an optional link supplied by your guest.",
-                "Gli inviti sono disponibili in italiano e inglese. In base alle impostazioni puoi usare Google Meet, un link esistente o un link fornito da chi prenota.",
+                "Invitations are available in English and Italian. Depending on your settings, use Google Meet, an existing meeting link, a link supplied by your guest, or an in-person location visible on the invitation.",
+                "Gli inviti sono disponibili in italiano e inglese. In base alle impostazioni puoi usare Google Meet, un link esistente, un link fornito da chi prenota o un luogo per un incontro di persona visibile nell’invito.",
               )}
             </p>
             <a className="button primary" href={demo}>

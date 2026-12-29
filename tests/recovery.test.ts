@@ -255,6 +255,86 @@ test("multipart encrypted archive restores a consistent ledger beyond 10,000 row
   assert.throws(() => dest.writable(), /quarantine/);
 });
 
+test("isolated backup and archive quarantine physical booking details", async () => {
+  const { db, ledger, input } = fixture();
+  const env = {
+    PUBLIC_ORIGIN: ledger.origin,
+    CAPABILITY_KEY: ledger.key,
+    CREDENTIAL_KEY: random(),
+  };
+  const { archivePart } = await import("../src/runtime/archive");
+  const settings = db.config();
+  settings.file.links[0].config.meeting = {
+    method: "in_person",
+    address: "Current Example Address",
+    venue: undefined,
+    instructions: undefined,
+  };
+  db.save(settings.file, settings.revision, "owner", "setup");
+  const booking = await ledger.submit(input(), "guest", "status", ok);
+  const changed = db.config();
+  changed.file.links[0].config.meeting = {
+    method: "in_person",
+    address: "New Example Address",
+    venue: undefined,
+    instructions: undefined,
+  };
+  db.save(changed.file, changed.revision, "owner", "edit");
+  const { envelope } = await backupOperation(db, env, "/admin/backup", {}, ok);
+  const manifest = (await archivePart(
+    db,
+    env.CREDENTIAL_KEY,
+    "export-start",
+    {},
+    ok,
+  )) as { manifest: string; pages: number };
+  const copies = [store(), store()];
+  await backupOperation(
+    copies[0],
+    env,
+    "/admin/restore",
+    { envelope, confirmIsolation: true },
+    ok,
+  );
+  const part = (action: string, fields = {}) =>
+    archivePart(
+      copies[1],
+      env.CREDENTIAL_KEY,
+      action,
+      { manifest: manifest.manifest, ...fields },
+      ok,
+    );
+  await part("import-start", { confirmIsolation: true });
+  for (let page = 0; page < manifest.pages; page++) {
+    const chunk = (await archivePart(
+      db,
+      env.CREDENTIAL_KEY,
+      "export-page",
+      { manifest: manifest.manifest, page },
+      ok,
+    )) as { envelope: string };
+    await part("import-page", { page, envelope: chunk.envelope });
+  }
+  await part("import-end");
+  for (const copy of copies) {
+    assert.equal(
+      copy.config().file.links[0].config.meeting.method,
+      "in_person",
+    );
+    assert.equal(
+      copy.one<{ guest: string }>(
+        "SELECT guest FROM bookings WHERE id=?",
+        booking.id,
+      )?.guest,
+      "{}",
+    );
+    assert.doesNotMatch(
+      JSON.stringify(copy.rows("SELECT * FROM bookings")),
+      /Current Example Address/,
+    );
+  }
+});
+
 test("restoring a prior snapshot unlinks guest replay data in both isolated formats", async () => {
   const { db, ledger, provider, input } = fixture();
   const env = {
@@ -265,7 +345,10 @@ test("restoring a prior snapshot unlinks guest replay data in both isolated form
   const { archivePart } = await import("../src/runtime/archive");
   const { unseal } = await import("../src/runtime/security");
   const settings = db.config();
-  settings.file.links[0].config.meeting.allowGuestOverride = true;
+  settings.file.links[0].config.meeting = {
+    method: "google_meet",
+    allowGuestOverride: true,
+  };
   db.save(settings.file, settings.revision, "owner", "setup");
   const draft = random();
   provider.beforeBusy = async () => {

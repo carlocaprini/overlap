@@ -192,6 +192,84 @@ test("MCP link parity, exact replay, read/write separation and all-or-nothing up
     );
     assert.deepEqual(await tools[name].call(edit), output);
   }
+  const physical = db.config();
+  physical.file.links.find((l) => l.id === first.data.id)!.config.meeting = {
+    method: "in_person",
+    address: "1 Example Street",
+    venue: "Example Hall",
+    instructions: "Side entrance",
+  };
+  db.save(physical.file, physical.revision, "owner", "edit");
+  const transition = {
+    id: first.data.id,
+    revision: db.config().revision,
+    request: crypto.randomUUID(),
+    patch: { meeting: { method: "google_meet", allowGuestOverride: false } },
+  };
+  await assert.rejects(
+    tools.update_booking_link.call(transition),
+    /meeting_transition_confirmation_required/,
+  );
+  const confirmed = { ...transition, acknowledgeMeetingTransition: true };
+  const result = await tools.update_booking_link.call(confirmed);
+  assert.deepEqual(await tools.update_booking_link.call(confirmed), result);
+  await assert.rejects(
+    tools.update_booking_link.call({ ...confirmed, patch: { note: true } }),
+    /request_conflict/,
+  );
+  const physicalAgain = db.config();
+  physicalAgain.file.links.find((l) => l.id === first.data.id)!.config.meeting =
+    physical.file.links.find((l) => l.id === first.data.id)!.config.meeting;
+  db.save(physicalAgain.file, physicalAgain.revision, "owner", "edit");
+  const edit = {
+    id: first.data.id,
+    revision: db.config().revision,
+    request: crypto.randomUUID(),
+    patch: { note: true },
+  };
+  const response = await tools.update_booking_link.call(edit);
+  assert.doesNotMatch(
+    JSON.stringify(response),
+    /Example Street|Example Hall|Side entrance/,
+  );
+  assert.deepEqual(await tools.update_booking_link.call(edit), response);
+  const prior = db.one<{ result: string }>(
+    "SELECT result FROM requests WHERE id=?",
+    edit.request,
+  )!;
+  const altered = JSON.parse(prior.result);
+  altered.unexpected = "private marker";
+  altered.data.unexpected = "private marker";
+  altered.data.config.unexpected = "private marker";
+  altered.data.config.text.en.unexpected = "private marker";
+  db.run(
+    "UPDATE requests SET result=? WHERE id=?",
+    JSON.stringify(altered),
+    edit.request,
+  );
+  assert.deepEqual(await tools.update_booking_link.call(edit), response);
+  const statusRequest = {
+    id: first.data.id,
+    revision: db.config().revision,
+    request: crypto.randomUUID(),
+    enabled: false,
+  };
+  const statusResult = await tools.set_booking_link_status.call(statusRequest);
+  const savedStatus = db.one<{ result: string }>(
+    "SELECT result FROM requests WHERE id=?",
+    statusRequest.request,
+  )!;
+  const alteredStatus = JSON.parse(savedStatus.result);
+  alteredStatus.data.unexpected = "private marker";
+  db.run(
+    "UPDATE requests SET result=? WHERE id=?",
+    JSON.stringify(alteredStatus),
+    statusRequest.request,
+  );
+  assert.deepEqual(
+    await tools.set_booking_link_status.call(statusRequest),
+    statusResult,
+  );
 });
 
 test("the password verification slot releases on success and failure", async () => {

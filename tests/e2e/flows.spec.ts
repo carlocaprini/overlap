@@ -65,6 +65,12 @@ test("localized public demo works without API traffic and supports reduced motio
   await expect(
     page.getByRole("heading", { name: "Prenotazione annullata" }),
   ).toBeVisible();
+  await page.goto("/it/demo");
+  await page.getByRole("button", { name: /Scegli il primo/ }).click();
+  await page.getByLabel("Nome", { exact: true }).fill("Demo Guest");
+  await page.getByLabel("Email", { exact: true }).fill("demo@example.invalid");
+  await page.getByRole("button", { name: "Conferma prenotazione" }).click();
+  await expect(page.getByText("Meet è simulato in questa demo.")).toBeVisible();
   expect(calls).toEqual([]);
   expect(
     await page.evaluate(

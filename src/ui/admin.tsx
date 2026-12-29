@@ -577,13 +577,22 @@ function Bookings({
               )}
               {b.meeting && (
                 <p>
-                  {b.meeting.method === "custom_url"
-                    ? "Custom meeting URL"
-                    : "Google Meet"}{" "}
+                  {b.meeting.method === "in_person"
+                    ? "In person"
+                    : b.meeting.method === "custom_url"
+                      ? "Custom meeting URL"
+                      : "Google Meet"}{" "}
                   ·{" "}
                   {b.meeting.source === "guest_override"
                     ? "Guest override"
                     : "Host default"}
+                </p>
+              )}
+              {b.meeting?.method === "in_person" && (
+                <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+                  {[b.meeting.venue, b.meeting.address, b.meeting.instructions]
+                    .filter(Boolean)
+                    .join("\n")}
                 </p>
               )}
               {b.meeting?.method === "custom_url" && b.meeting.url && (
@@ -612,7 +621,7 @@ function Bookings({
                   </button>
                   {!b.meet &&
                     b.guest.email &&
-                    b.meeting?.method !== "custom_url" && (
+                    b.meeting?.method === "google_meet" && (
                       <button
                         onClick={() =>
                           void post("/repair", {
@@ -1038,6 +1047,8 @@ function ConfigFiles({ state, post }: { state: State; post: Post }) {
   const [file, setFile] = useState(""),
     [checked, setChecked] = useState(""),
     [validatedRevision, setValidatedRevision] = useState(0),
+    [meetingTransitions, setMeetingTransitions] = useState<string[]>([]),
+    [acknowledged, setAcknowledged] = useState(false),
     [message, setMsg, messageTone] = useNoticeMessage();
   async function apply(dry: boolean) {
     try {
@@ -1046,7 +1057,17 @@ function ConfigFiles({ state, post }: { state: State; post: Post }) {
         revision: dry ? state.revision : validatedRevision,
         dry,
         file: data,
-      })) as { revision: number; changed: boolean; changes?: string[] };
+        meetingTransitions: dry ? [] : acknowledged ? meetingTransitions : [],
+      })) as {
+        revision: number;
+        changed: boolean;
+        changes?: string[];
+        meetingTransitions?: string[];
+      };
+      if (dry) {
+        setMeetingTransitions(result.meetingTransitions ?? []);
+        setAcknowledged(false);
+      }
       setValidatedRevision(result.revision);
       setChecked(dry ? file : "");
       setMsg(
@@ -1138,14 +1159,30 @@ function ConfigFiles({ state, post }: { state: State; post: Post }) {
           onChange={(e) => {
             setFile(e.target.value);
             setChecked("");
+            setMeetingTransitions([]);
+            setAcknowledged(false);
           }}
         />
       </Field>
+      {checked === file && meetingTransitions.length > 0 && (
+        <label>
+          <input
+            type="checkbox"
+            checked={acknowledged}
+            onChange={(e) => setAcknowledged(e.target.checked)}
+          />{" "}
+          Confirm changing the meeting method for these links:{" "}
+          {meetingTransitions.join(", ")}
+        </label>
+      )}
       <div className="actions">
         <button onClick={() => void apply(true)}>Check changes</button>
         <button
           disabled={
-            !file || checked !== file || validatedRevision !== state.revision
+            !file ||
+            checked !== file ||
+            validatedRevision !== state.revision ||
+            (meetingTransitions.length > 0 && !acknowledged)
           }
           onClick={() => void apply(false)}
         >

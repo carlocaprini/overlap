@@ -46,9 +46,11 @@ The operation input uses `kind` for the action and `confirmed: true` for explici
 
 ### Meeting location
 
-Each invitation can generate Google Meet or use an existing HTTPS meeting URL. In **Links → Invitation → Meeting location**, choose the default and optionally allow guests to provide their own meeting link. Existing links generate Meet with guest overrides disabled. New bookings use the revised setting. A guest who reschedules keeps the meeting link chosen for the original booking.
+Each invitation can generate Google Meet, use an existing HTTPS meeting URL, or specify an in-person location. In **Links → Invitation → Meeting location**, choose the default; online methods can optionally allow guests to provide their own meeting link. Existing links generate Meet with guest overrides disabled. New bookings use the revised setting. A guest who reschedules keeps the meeting details chosen for the original booking.
 
-Configuration files retain schema version 1. The optional `meeting` object accepts `method` (`google_meet` or `custom_url`) and a boolean `allowGuestOverride`. Include `url` for a custom default. Treat exported configuration as private. Room URLs can contain access parameters.
+Configuration exports use schema version 2; versions 1 and 2 can be imported. The optional `meeting` object accepts `google_meet` or `custom_url` with a boolean `allowGuestOverride`, and `url` for a custom default. The `in_person` method instead requires an `address` and accepts optional `venue` and `instructions` as plain text. The venue, address and arrival instructions are visible to anyone who opens the booking link. Do not include secrets or access codes. Calendar recipients and anyone they forward details to can also see them. Treat exported configuration as private; room URLs can contain access parameters.
+
+Changing a link away from in-person requires an explicit confirmation, including when applying an imported configuration. Changes affect future bookings; existing confirmed bookings retain their saved details until cancellation or redaction. Previously sent calendar invitations and downloaded files cannot be recalled by Overlap. After creating in-person state, downgrading to older software is unsupported. Stop writes and retain a tested backup from before the feature for recovery; restoring it rolls back later changes and does not undo external events.
 
 ### Booking confirmation email
 

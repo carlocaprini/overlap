@@ -1,6 +1,10 @@
 import { deliveryStatus } from "../runtime/confirmation-store";
 import { hostEmail } from "../domain/email";
-import { meetingUrl, publicMeeting } from "../domain/meeting";
+import {
+  inPersonMeeting,
+  meetingUrl,
+  meetingSettings,
+} from "../domain/meeting";
 import { z } from "zod";
 import {
   calendars,
@@ -90,11 +94,14 @@ const mutateLink = z
       .optional(),
     eventTitle: linkSchema.shape.eventTitle.unwrap().partial().optional(),
     meeting: z
-      .strictObject({
-        method: z.enum(["google_meet", "custom_url"]).optional(),
-        allowGuestOverride: z.boolean().optional(),
-        url: meetingUrl.optional(),
-      })
+      .union([
+        inPersonMeeting,
+        z.strictObject({
+          method: z.enum(["google_meet", "custom_url"]).optional(),
+          allowGuestOverride: z.boolean().optional(),
+          url: meetingUrl.optional(),
+        }),
+      ])
       .optional(),
     theme: linkSchema.shape.theme.partial().optional(),
     schedule: schedule
@@ -157,30 +164,93 @@ export function catalog(
   async function edit(
     action: string,
     scope: Scope,
-    input: { revision: number; request: string; id?: string },
+    input: {
+      revision: number;
+      request: string;
+      id?: string;
+      acknowledgeMeetingTransition?: boolean;
+    },
     apply: (f: Config) => unknown,
   ) {
     function project(result: { data: unknown }) {
       if (scope !== "links:write" || actor.canReadLinks()) return result;
       const link = result.data as {
+        id?: string;
+        statistics?: boolean;
         config?: Config["links"][number]["config"];
       };
-      if (
-        !link.config ||
-        (!link.config.confirmationEmail &&
-          link.config.meeting?.method !== "custom_url")
-      )
-        return result;
-      const config = { ...link.config };
-      delete config.confirmationEmail;
+      const pick = (value: object, keys: string[]) =>
+        Object.fromEntries(
+          keys
+            .filter((key) => Object.hasOwn(value, key))
+            .map((key) => [key, (value as Record<string, unknown>)[key]]),
+        );
+      if (!link.config)
+        return {
+          ...pick(result, ["revision", "changed"]),
+          data: pick(link, ["id", "enabled"]),
+        };
+      const config = link.config;
+      const copyKeys = [
+        "title",
+        "description",
+        "welcome",
+        "socialTitle",
+        "socialDescription",
+        "imageAlt",
+        "image",
+      ];
+      const projected = {
+        ...pick(config, [
+          "slug",
+          "enabled",
+          "shareLocale",
+          "preview",
+          "note",
+          "duration",
+          "step",
+          "notice",
+          "horizon",
+          "before",
+          "after",
+        ]),
+        text: {
+          en: pick(config.text.en, copyKeys),
+          it: pick(config.text.it, copyKeys),
+        },
+        ...(config.eventTitle
+          ? { eventTitle: pick(config.eventTitle, ["en", "it"]) }
+          : {}),
+        theme: pick(config.theme, ["version", "preset"]),
+        schedule: {
+          weekly: config.schedule.weekly,
+          overrides: config.schedule.overrides.map((row) =>
+            pick(row, ["from", "through", "windows"]),
+          ),
+          limits: pick(config.schedule.limits, [
+            "dayCount",
+            "weekCount",
+            "dayMinutes",
+            "weekMinutes",
+          ]),
+        },
+      };
       return {
-        ...result,
+        ...pick(result, ["revision", "changed"]),
         data: {
-          ...link,
+          ...pick(link, ["id", "statistics"]),
           config: {
-            ...config,
+            ...projected,
             ...(config.meeting
-              ? { meeting: publicMeeting(config.meeting) }
+              ? {
+                  meeting: {
+                    method: config.meeting.method,
+                    allowGuestOverride:
+                      config.meeting.method === "in_person"
+                        ? false
+                        : config.meeting.allowGuestOverride,
+                  },
+                }
               : {}),
           },
         },
@@ -205,13 +275,21 @@ export function catalog(
       const { file } = db.config(),
         data = apply(file);
       const result = project({
-        ...db.save(file, input.revision, actor.id, action, false, {
-          resource:
-            scope === "links:write"
-              ? z.object({ id: uuid }).parse(data).id
-              : (input.id ?? "configuration"),
-          correlation: input.request,
-        }),
+        ...db.save(
+          file,
+          input.revision,
+          actor.id,
+          action,
+          false,
+          {
+            resource:
+              scope === "links:write"
+                ? z.object({ id: uuid }).parse(data).id
+                : (input.id ?? "configuration"),
+            correlation: input.request,
+          },
+          input.acknowledgeMeetingTransition && input.id ? [input.id] : [],
+        ),
         data,
       });
       db.run(
@@ -274,11 +352,22 @@ export function catalog(
     "links:write",
     "Patch link settings. Omitted top-level fields retain their values. Supplying confirmationEmail replaces the entire email policy. To toggle sending and preserve translations, read the current policy with get_booking_link and send it back with enabled changed.",
     change,
-    { ...base, ...id, patch: mutateLink },
+    {
+      ...base,
+      ...id,
+      patch: mutateLink,
+      acknowledgeMeetingTransition: z.boolean().optional(),
+    },
     (v) =>
       edit("edit_link", "links:write", v, (f) => {
         const l = link(f, v.id);
         const merged = mergePatch(l.config, v.patch) as typeof l.config;
+        if (
+          v.patch.meeting &&
+          (l.config.meeting.method === "in_person" ||
+            v.patch.meeting.method === "in_person")
+        )
+          merged.meeting = meetingSettings.parse(v.patch.meeting);
         if (v.patch.confirmationEmail)
           merged.confirmationEmail = v.patch.confirmationEmail;
         if (merged.meeting.method === "google_meet")
@@ -592,6 +681,13 @@ export function catalog(
     duration: b.duration,
     confirmationEmail: deliveryStatus(db, b.id),
     ...bookingContact(b),
+    ...(bookingContact(b).meeting?.method === "in_person" &&
+    db.one<{ phase: string }>(
+      "SELECT phase FROM ops WHERE booking=? ORDER BY rowid DESC LIMIT 1",
+      b.id,
+    )?.phase !== "done"
+      ? { meeting: undefined }
+      : {}),
     presentation: JSON.parse(b.snapshot),
     meet: b.meet,
     destination: b.destination,

@@ -2,13 +2,151 @@ import { canonical, digest } from "../src/runtime/security";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { defaultLink, linkSchema } from "../src/domain/config";
-import { meetingUrl } from "../src/domain/meeting";
+import { inPersonMeeting, meetingUrl } from "../src/domain/meeting";
 import { Ledger, bookingContact } from "../src/runtime/bookings";
 import { fixture } from "./support";
 
 const ok = () => {};
 const hostUrl = "https://room.example.invalid/host?token=sample";
 const guestUrl = "https://room.example.invalid/guest?token=sample#join";
+test("physical meeting fields are bounded plain text", () => {
+  const input = { method: "in_person", address: "  1 Example Street  " };
+  assert.deepEqual(inPersonMeeting.parse(input), {
+    method: "in_person",
+    address: "1 Example Street",
+  });
+  assert.equal(
+    inPersonMeeting.parse({ ...input, venue: "  " }).venue,
+    undefined,
+  );
+  assert.equal(
+    canonical(inPersonMeeting.parse(input)),
+    canonical(inPersonMeeting.parse({ ...input, venue: "  " })),
+  );
+  assert.equal(
+    inPersonMeeting.parse({ ...input, instructions: "First\nSecond" })
+      .instructions,
+    "First\nSecond",
+  );
+  for (const invalid of [
+    { ...input, address: " " },
+    { ...input, address: "a".repeat(301) },
+    { ...input, venue: "a".repeat(121) },
+    { ...input, instructions: "a".repeat(1001) },
+    { ...input, address: "a\nb" },
+    { ...input, instructions: "a\rb" },
+    { ...input, address: "\ud800" },
+    { ...input, allowGuestOverride: true },
+  ])
+    assert.equal(inPersonMeeting.safeParse(invalid).success, false);
+  assert.equal(
+    inPersonMeeting.safeParse({ ...input, address: "😀".repeat(300) }).success,
+    true,
+  );
+});
+
+test("physical bookings retain their private location through uncertain writes and moves", async () => {
+  const { db, input, ledger, provider } = fixture();
+  const initial = db.config();
+  initial.file.links[0].config.meeting = inPersonMeeting.parse({
+    method: "in_person",
+    venue: "Example Hall",
+    address: "1 Example Street",
+    instructions: "Use the side entrance",
+  });
+  db.save(initial.file, initial.revision, "owner", "setup");
+  provider.afterWrite = async () => {
+    throw Error("lost response");
+  };
+  const result = await ledger.submit(input(), "guest", "status", ok);
+  const booking = () => ledger.booking(result.id)!;
+  assert.equal(result.phase, "intent");
+  assert.equal((await ledger.view(booking(), false)).meeting, undefined);
+  assert.equal((await ledger.view(booking(), false)).exportAllowed, false);
+  const event = provider.events.get(booking().event)!;
+  assert.equal(event.location, "Example Hall\n1 Example Street");
+  assert.match(event.description!, /Use the side entrance/);
+  const original = event.description;
+  const updated = db.config();
+  updated.file.links[0].config.meeting = inPersonMeeting.parse({
+    method: "in_person",
+    address: "2 Example Street",
+  });
+  db.save(updated.file, updated.revision, "owner", "edit");
+  event.location = "2 Example Street";
+  await ledger.execute(result.operation);
+  assert.equal(ledger.operation(result.operation)?.phase, "intent");
+  event.location = "Example Hall\n1 Example Street";
+  event.description = "incorrect";
+  await ledger.execute(result.operation);
+  assert.equal(ledger.operation(result.operation)?.phase, "intent");
+  assert.ok(db.one("SELECT 1 FROM holds WHERE booking=?", result.id));
+  event.description = original;
+  event.nativeConference = true;
+  await ledger.execute(result.operation);
+  assert.equal(ledger.operation(result.operation)?.phase, "intent");
+  event.nativeConference = false;
+  await ledger.execute(result.operation);
+  assert.equal(
+    (await ledger.view(booking(), false)).meeting?.address,
+    "1 Example Street",
+  );
+  assert.equal(
+    (await ledger.view(booking(), false)).conference,
+    "not_applicable",
+  );
+  const changed = db.config();
+  changed.file.links[0].config.meeting = {
+    method: "google_meet",
+    allowGuestOverride: false,
+  };
+  assert.throws(
+    () => db.save(changed.file, changed.revision, "owner", "edit"),
+    /meeting_transition_confirmation_required/,
+  );
+  const legacy = structuredClone(changed.file) as unknown as {
+    links: { config: { meeting?: unknown } }[];
+  };
+  delete legacy.links[0].config.meeting;
+  assert.throws(
+    () =>
+      db.save(legacy, changed.revision, "owner", "edit", false, undefined, [
+        booking().link,
+      ]),
+    /meeting_transition_confirmation_required/,
+  );
+  assert.deepEqual(
+    db.save(changed.file, changed.revision, "owner", "edit", true)
+      .meetingTransitions,
+    [booking().link],
+  );
+  db.save(changed.file, changed.revision, "owner", "edit", false, undefined, [
+    booking().link,
+  ]);
+  provider.afterWrite = undefined;
+  const change = (kind: "move" | "cancel") =>
+    ledger.submit(
+      {
+        ...input(90),
+        kind,
+        guest: undefined,
+        booking: result.id,
+        version: booking().version,
+      },
+      "owner",
+      "",
+      ok,
+    );
+  assert.equal((await change("move")).phase, "done");
+  assert.equal(
+    (await ledger.view(booking(), false)).meeting?.address,
+    "1 Example Street",
+  );
+  assert.equal((await change("cancel")).phase, "done");
+  assert.equal((await ledger.view(booking(), false)).meeting, undefined);
+  ledger.redact(result.id, "owner");
+  assert.doesNotMatch(JSON.stringify(booking()), /Example Street/);
+});
 test("legacy links use generated Meet and shared URL validation preserves access parameters", () => {
   const { meeting, ...legacy } = defaultLink();
   assert.deepEqual(linkSchema.parse(legacy).meeting, meeting);
@@ -51,7 +189,10 @@ test("override permission, revision and canonical replay precede durable allocat
   assert.equal(provider.writes, 0);
   assert.equal(db.rows("SELECT * FROM holds").length, 0);
   const { revision, file } = db.config();
-  file.links[0].config.meeting.allowGuestOverride = true;
+  file.links[0].config.meeting = {
+    method: "google_meet",
+    allowGuestOverride: true,
+  };
   db.save(file, revision, "owner", "edit");
   await assert.rejects(
     ledger.submit(request, "guest", "status", ok),

@@ -770,10 +770,19 @@ export class HostObject extends DurableObject<Env> {
             revision: z.number().int(),
             dry: z.boolean(),
             file: z.unknown(),
+            meetingTransitions: z.array(z.uuid()).max(128).optional(),
           })
           .parse(v);
         return json(
-          this.db.save(q.file, q.revision, "owner", "file_apply", q.dry),
+          this.db.save(
+            q.file,
+            q.revision,
+            "owner",
+            "file_apply",
+            q.dry,
+            undefined,
+            q.meetingTransitions,
+          ),
         );
       }
       if (p === "/admin/weekly") {
