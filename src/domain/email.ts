@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { validMeetingUrl } from "./meeting";
+import type { MeetingView } from "./meeting";
 
 export const variables = [
   "guest.name",
@@ -143,6 +144,7 @@ export interface EmailDetails {
   duration: number;
   manage: string;
   meet?: string;
+  meeting?: MeetingView;
 }
 export function renderEmail(template: Template, d: EmailDetails) {
   const w = words[d.lang],
@@ -190,7 +192,23 @@ export function renderEmail(template: Template, d: EmailDetails) {
     text: details.join("\n"),
     html: "<p>" + details.map(escape).join("<br>") + "</p>",
   });
-  if (d.meet && validMeetingUrl(d.meet)) action(w.join, d.meet);
+  if (d.meeting?.method === "in_person") {
+    const labels =
+      d.lang === "it"
+        ? ["Luogo", "Indirizzo", "Indicazioni per l’arrivo"]
+        : ["Venue", "Address", "Arrival instructions"];
+    const fields = [d.meeting.venue, d.meeting.address, d.meeting.instructions];
+    fields.forEach((value, index) => {
+      if (value)
+        sections.push({
+          text: labels[index] + ": " + value,
+          html:
+            "<p>" +
+            escape(labels[index] + ": " + value).replaceAll("\n", "<br>") +
+            "</p>",
+        });
+    });
+  } else if (d.meet && validMeetingUrl(d.meet)) action(w.join, d.meet);
   else sections.push({ text: w.missing, html: "<p>" + w.missing + "</p>" });
   action(w.manage, d.manage);
   content(template.signature);

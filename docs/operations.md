@@ -50,6 +50,8 @@ The Overview groups appointments by the host's local day. Today includes meeting
 
 For a custom meeting, Overlap records the chosen URL before writing the event. Confirmation requires the expected event location and absence of native conference data. Investigate discrepancies through booking recovery. Rescheduling retains the chosen URL. Polling and repair apply only to generated Meet. During authorized live validation, inspect the attendee invitation for the external location, management link and absence of an automatically added Meet conference.
 
+For an in-person meeting, the saved location and arrival instructions are recorded before the event write. Confirmation requires the expected location and description and no native conference. Uncertain or mismatched writes retain their protected allocation for reconciliation. Rescheduling retains the original location. Invitations and calendar sharing can expose these details; external copies are not erased by cancellation or redaction.
+
 ## Confirmation email delivery and privacy
 
 Control Center → Notifications shows the verified mailbox and number of confirmations needing attention. Booking details show the outcome. A queued job runs after Calendar confirms the first creation. Overlap rechecks consent, link settings, the current verified time and the management capability before sending. A missing meeting URL appears as a localized instruction to check the booking. Gmail acceptance confirms API submission only.

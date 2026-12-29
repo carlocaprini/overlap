@@ -81,9 +81,28 @@ function bookingDetails(b: Booking) {
   };
   return { guest, meeting, eventTitle };
 }
-export function bookingContact(b: Booking) {
+export function bookingContact(b: Booking): {
+  guest: Guest;
+  meeting: MeetingView | undefined;
+} {
   const { guest, meeting } = bookingDetails(b);
   if (!guest.email) return { guest, meeting: undefined };
+  if (meeting?.method === "in_person")
+    return {
+      guest,
+      meeting:
+        b.state === "confirmed"
+          ? {
+              method: "in_person" as const,
+              source: "host_default" as const,
+              address: meeting.address,
+              ...(meeting.venue ? { venue: meeting.venue } : {}),
+              ...(meeting.instructions
+                ? { instructions: meeting.instructions }
+                : {}),
+            }
+          : undefined,
+    };
   const url = b.state === "confirmed" ? meeting?.url || b.meet : undefined;
   return {
     guest,
@@ -378,20 +397,25 @@ export class Ledger {
         );
         const { meetingUrl: override, ...guest } = m.guest;
         check(
-          !override || link.meeting.allowGuestOverride,
+          !override ||
+            (link.meeting.method !== "in_person" &&
+              link.meeting.allowGuestOverride),
           "override_not_allowed",
           403,
         );
         const url =
           override ??
           (link.meeting.method === "custom_url" ? link.meeting.url : undefined);
-        const meeting: MeetingView | undefined = url
-          ? {
-              method: "custom_url",
-              source: override ? "guest_override" : "host_default",
-              url,
-            }
-          : undefined;
+        const meeting: MeetingView | undefined =
+          link.meeting.method === "in_person"
+            ? { ...link.meeting, source: "host_default" }
+            : url
+              ? {
+                  method: "custom_url",
+                  source: override ? "guest_override" : "host_default",
+                  url,
+                }
+              : undefined;
         this.db.rememberDestination(file.host.calendars.destination!);
         const titles = link.eventTitle;
         const template =
@@ -467,6 +491,10 @@ export class Ledger {
       duration: b.duration,
       guest,
       externalUrl: meeting?.url,
+      physicalLocation:
+        meeting?.method === "in_person"
+          ? [meeting.venue, meeting.address].filter(Boolean).join("\n")
+          : undefined,
       title: eventTitle ?? snapshot.title,
       description:
         (guest.locale === "it"
@@ -475,7 +503,20 @@ export class Ledger {
         "\n" +
         this.origin +
         "/manage#" +
-        token,
+        token +
+        (meeting?.method === "in_person" && meeting.instructions
+          ? "\n\n" +
+            (guest.locale === "it"
+              ? "Indicazioni per l’arrivo"
+              : "Arrival instructions") +
+            "\n" +
+            meeting.instructions
+              .replaceAll("&", "&amp;")
+              .replaceAll("<", "&lt;")
+              .replaceAll(">", "&gt;")
+              .replaceAll('"', "&quot;")
+              .replaceAll("'", "&#39;")
+          : ""),
       etag: b.etag,
     };
   }
@@ -491,6 +532,11 @@ export class Ledger {
       e.email.toLowerCase() === i.guest.email.toLowerCase() &&
       (!i.externalUrl ||
         (e.location === i.externalUrl && !e.nativeConference && !e.meet)) &&
+      (!i.physicalLocation ||
+        (e.location === i.physicalLocation &&
+          e.description === i.description &&
+          !e.nativeConference &&
+          !e.meet)) &&
       e.etag
     );
   }
@@ -681,11 +727,12 @@ export class Ledger {
             b.id,
           );
         if (o.kind !== "cancel") {
-          const state = i.externalUrl
-            ? "not_applicable"
-            : observed!.meet
-              ? "ready"
-              : (observed!.conference ?? "pending");
+          const state =
+            i.externalUrl || i.physicalLocation
+              ? "not_applicable"
+              : observed!.meet
+                ? "ready"
+                : (observed!.conference ?? "pending");
           this.db.run(
             "INSERT INTO conference VALUES(?,?,0,?) ON CONFLICT(booking) DO UPDATE SET state=excluded.state,attempt=0,due=excluded.due",
             b.id,
@@ -997,7 +1044,15 @@ export class Ledger {
       zone: guest.zone,
       locale: guest.locale as Locale,
       presentation: JSON.parse(b.snapshot),
-      meeting,
+      meeting:
+        meeting?.method === "in_person" && op.phase !== "done"
+          ? undefined
+          : meeting,
+      exportAllowed: Boolean(
+        guest.email &&
+        (bookingDetails(b).meeting?.method !== "in_person" ||
+          op.phase === "done"),
+      ),
       meet: b.meet,
       conference:
         this.db.one<{ state: string }>(

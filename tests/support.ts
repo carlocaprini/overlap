@@ -64,7 +64,9 @@ export class Mock implements Provider {
       email: i.guest.email,
       etag: "v" + this.writes,
       meet: "",
-      location: i.externalUrl,
+      location: i.physicalLocation ?? i.externalUrl,
+      description: i.description,
+      nativeConference: false,
       cancelled: kind === "cancel",
     });
     await this.afterWrite?.();
@@ -82,7 +84,11 @@ export function fixture(path = ":memory:", collectStatistics = true) {
   link.enabled = true;
   link.notice = 0;
   link.horizon = 10;
-  file.links.push({ id, config: link, ...(collectStatistics ? {} : { statistics: false }) });
+  file.links.push({
+    id,
+    config: link,
+    ...(collectStatistics ? {} : { statistics: false }),
+  });
   file.host.paused = false;
   file.host.calendars.destination = "destination";
   file.host.schedule.weekly = Array.from({ length: 7 }, () => [[0, 1440]]);

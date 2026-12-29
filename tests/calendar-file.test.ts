@@ -89,3 +89,37 @@ test("external meeting URI and location survive UTF-8 folding and text escaping"
   app.meeting.url += "\r\nATTENDEE:bad";
   assert.doesNotMatch(calendarFile(app, "en", 0)!, /ATTENDEE|LOCATION:|URL:/);
 });
+
+test("physical location and instructions are escaped and round-trip", () => {
+  const file = calendarFile(
+    {
+      ...receipt,
+      meet: "",
+      meeting: {
+        method: "in_person",
+        source: "host_default",
+        venue: "Example, Hall",
+        address: "1 Example Street",
+        instructions: "First; then\nsecond",
+      },
+    },
+    "en",
+    0,
+  )!;
+  const event = new ICAL.Component(ICAL.parse(file)).getFirstSubcomponent(
+    "vevent",
+  )!;
+  assert.equal(
+    event.getFirstPropertyValue("location"),
+    "Example, Hall\n1 Example Street",
+  );
+  assert.equal(
+    event.getFirstPropertyValue("description"),
+    "First; then\nsecond",
+  );
+  assert.equal(event.getFirstPropertyValue("url"), null);
+  assert.equal(
+    calendarFile({ ...receipt, exportAllowed: false }, "en", 0),
+    null,
+  );
+});

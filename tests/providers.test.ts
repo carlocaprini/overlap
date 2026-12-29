@@ -99,6 +99,16 @@ test("owned Google writes set stable event and conference IDs, conditional ETag 
     new Google("fixture").write("repair", { ...intent, externalUrl }),
     /repair_not_applicable/,
   );
+  const physicalLocation = "Example Hall\n1 Example Street";
+  await new Google("fixture").write("create", { ...intent, physicalLocation });
+  const physical = JSON.parse(String(calls.at(-1)!.init.body));
+  assert.equal(physical.location, physicalLocation);
+  assert.equal(physical.description, intent.description);
+  assert.equal(physical.conferenceData, undefined);
+  await assert.rejects(
+    new Google("fixture").write("repair", { ...intent, physicalLocation }),
+    /repair_not_applicable/,
+  );
 });
 test("Google observation retains actual external location and detects any native conference", async (t) => {
   const event = {

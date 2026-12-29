@@ -1666,7 +1666,9 @@ export class Connections {
           email: i.guest.email,
           etag: random(),
           meet: "",
-          location: i.externalUrl,
+          location: i.physicalLocation ?? i.externalUrl,
+          description: i.description,
+          nativeConference: false,
           cancelled: kind === "cancel",
         };
         this.db.run(

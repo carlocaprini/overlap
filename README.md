@@ -23,7 +23,7 @@ Scheduling a meeting should be simple for the guest and leave the host in contro
 
 ## Features
 
-- **Invitations.** Create independently enabled links with their own fixed duration, availability and presentation. Guest invitations support English and Italian. Generate a Google Meet link, use an existing HTTPS meeting URL or allow a guest to provide one.
+- **Invitations.** Create independently enabled links with their own fixed duration, availability and presentation. Guest invitations support English and Italian. Generate a Google Meet link, use an existing HTTPS meeting URL, allow a guest to provide one, or specify an in-person location.
 - **Availability.** Set weekly hours and date exceptions, minimum notice, booking horizon, start interval and buffers. An invitation can inherit or restrict your general hours. Set daily and weekly limits by meeting count or minutes.
 - **Calendars.** Connect one Google account and, optionally, one iCloud account for read-only availability. Choose which calendars to check for conflicts. New appointments go to one owned Google calendar.
 - **Focus time.** Opt in to a separate private focus schedule and choose an eligible calendar explicitly selected for conflict checks. Complete calendar coverage is required. Google and iCloud can be focus destinations; iCloud focus writing is experimental and has not been verified with a real account. Provider sharing settings still govern event details.

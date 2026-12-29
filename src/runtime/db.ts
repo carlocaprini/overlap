@@ -560,6 +560,7 @@ export class Store {
     action: string,
     dry = false,
     record?: { resource: string; correlation: string },
+    transitions: string[] = [],
   ) {
     this.writable();
     const raw = input as {
@@ -590,6 +591,39 @@ export class Store {
     return this.tx(() => {
       const previous = this.config();
       check(previous.revision === revision, "stale_revision", 409);
+      const exits = previous.file.links
+        .filter(
+          (old) =>
+            old.config.meeting.method === "in_person" &&
+            file.links.some(
+              (next) =>
+                next.id === old.id &&
+                next.config.meeting.method !== "in_person",
+            ),
+        )
+        .map((link) => link.id);
+      if (!dry && exits.length) {
+        const rawLinks = (
+          input as {
+            links?: {
+              id?: string;
+              config?: { meeting?: { method?: string } };
+            }[];
+          }
+        ).links;
+        check(
+          exits.every((id) => {
+            const next = file.links.find((row) => row.id === id)!;
+            return (
+              transitions.includes(id) &&
+              rawLinks?.find((row) => row.id === id)?.config?.meeting
+                ?.method === next.config.meeting.method
+            );
+          }),
+          "meeting_transition_confirmation_required",
+          409,
+        );
+      }
       if (legacyInput)
         check(
           canonical(previous.file.host.focus) ===
@@ -697,7 +731,12 @@ export class Store {
           if (!old || canonical(l) !== canonical(old))
             changes.push("links." + l.id);
         }
-        return { revision, changed: changes.length > 0, changes };
+        return {
+          revision,
+          changed: changes.length > 0,
+          changes,
+          meetingTransitions: exits,
+        };
       }
       if (
         previous.file.host.confirmationEmail?.enabled &&
